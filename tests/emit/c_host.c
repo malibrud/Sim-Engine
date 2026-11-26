@@ -3,8 +3,8 @@
  *  drivetrain built as a DLL.
  *
  *  This file is C, not C++, and it does not link the import library: it finds
- *  every function by name with GetProcAddress, which is what C#, Python and
- *  LabVIEW do underneath. What it checks:
+ *  every function by name with GetProcAddress (dlsym on POSIX, against the
+ *  .so), which is what C#, Python and LabVIEW do underneath. What it checks:
  *
  *    1. Every function se_sim.h declares is exported under its own name.
  *    2. The model and its ports, without an instance.
@@ -19,10 +19,24 @@
  *    7. The inputs file: none by default, one named and read back, `{time}`
  *       refused, and a settings file that cannot be read refused and standing.
  *
- *  Built with `cl /TC` and run by tests/run.ps1. Exit status 0 means every
- *  check passed.
+ *  Built with `cl /TC` and run by tests/run.ps1, and with cc against the .so
+ *  by tests/linux.sh. Exit status 0 means every check passed.
  * ------------------------------------------------------------------------- */
+#ifdef _WIN32
 #include <windows.h>
+typedef HMODULE lib_handle;
+#define LIB_OPEN(path)      LoadLibraryA(path)
+#define LIB_FIND(lib, name) GetProcAddress(lib, name)
+#define LIB_CLOSE(lib)      FreeLibrary(lib)
+#define LIB_DEFAULT         "build\\release\\bin\\Drivetrain.dll"
+#else
+#include <dlfcn.h>
+typedef void* lib_handle;
+#define LIB_OPEN(path)      dlopen(path, RTLD_NOW | RTLD_LOCAL)
+#define LIB_FIND(lib, name) dlsym(lib, name)
+#define LIB_CLOSE(lib)      dlclose(lib)
+#define LIB_DEFAULT         "build/release/lib/libDrivetrain.so"
+#endif
 
 #include <math.h>
 #include <stdio.h>
@@ -121,8 +135,8 @@ static int same(const char* a, const char* b) { return a && b && strcmp(a, b) ==
 static int has(const char* text, const char* part) { return text && strstr(text, part) != NULL; }
 
 int main(int argc, char** argv) {
-    const char* path = argc > 1 ? argv[1] : "build\\release\\bin\\Drivetrain.dll";
-    HMODULE dll = LoadLibraryA(path);
+    const char* path = argc > 1 ? argv[1] : LIB_DEFAULT;
+    lib_handle dll = LIB_OPEN(path);
     if (!dll) {
         fprintf(stderr, "c_host: cannot load %s\n", path);
         return 1;
@@ -131,7 +145,7 @@ int main(int argc, char** argv) {
     /* ---- 1. every function, by name ------------------------------------ */
     int missing = 0;
 #define LOAD(ret, name, args)                                                  \
-    p_##name = (ret(*) args)GetProcAddress(dll, #name);                        \
+    p_##name = (ret(*) args)LIB_FIND(dll, #name);                              \
     if (!p_##name) {                                                           \
         fprintf(stderr, "c_host: FAIL %s is not exported\n", #name);           \
         ++missing;                                                             \
@@ -272,7 +286,7 @@ int main(int argc, char** argv) {
     }
 
     p_se_destroy(NULL);
-    FreeLibrary(dll);
+    LIB_CLOSE(dll);
     if (failures == 0) printf("c_host: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

@@ -5490,9 +5490,18 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
     t << "    echo \"build: $out/lib/lib$name.a\"\n";
     t << "    echo \"build: $out/include/$name.hpp, $out/include/se_sim.h\"\n";
     t << "}\n\n";
+    // -fvisibility=hidden is not enough on its own: libstdc++ gives namespace
+    // std default visibility, so every std::string or std::vector member the
+    // model instantiates would be exported as a weak symbol beside the C
+    // interface (§12.4 says nothing else). A version script is what keeps
+    // them in; the pattern carries a --c-prefix, which renames every function.
     t << "build_dll() {\n";
-    t << "    mkdir -p \"$out/lib\" \"$out/include\"\n";
+    t << "    mkdir -p \"$out/obj\" \"$out/lib\" \"$out/include\"\n";
+    t << "    # Only the C interface leaves the library: -fvisibility=hidden alone\n";
+    t << "    # would still export the std:: templates the model instantiates.\n";
+    t << "    printf '{ global: %sse_*; local: *; };\\n' \"$cprefix\" > \"$out/obj/$name.exports\"\n";
     t << "    $CXX $flags" << model_args << " $cdefs -fPIC -fvisibility=hidden -DSE_BUILD_DLL -shared \\\n";
+    t << "        -Wl,--version-script=\"$out/obj/$name.exports\" \\\n";
     t << "        -o \"$out/lib/lib$name.so\" \"$name.cpp\" \"${name}_c.cpp\" $ldflags" << model_libs << "\n";
     t << "    cp se_sim.h \"$out/include/\"\n";
     t << "    echo \"build: $out/lib/lib$name.so, $out/include/se_sim.h\"\n";

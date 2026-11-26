@@ -22,6 +22,9 @@
 #  code that does not compile is the failure mode that matters most here, so
 #  the suite spends a compiler invocation on it.
 #
+#  Then, if WSL has g++ and clang++, tests/linux.sh compiles the same code with
+#  both, and runs the few things only Linux executes.
+#
 #      powershell -File tests\run.ps1            run the suite
 #      powershell -File tests\run.ps1 -Update    rewrite the .expected files
 #
@@ -855,6 +858,36 @@ if ($LASTEXITCODE -eq 0) {
 }
 
 
+# The cases in the suite that MUST NOT COMPILE.
+#
+# Section 10.5 put `sim` in scope of every body. That is only safe because
+# the surface it widens is NOT the one section 10.2 confines: a leaf holds
+# a plain se_rt::RunView, and preamble() shadows it with an
+# se_rt::RunControl in init() and next() alone. Section 10.6 rests on the
+# same split -- `sim.check_*` observes and is legal everywhere, `sim.require`
+# halts and is not. Nothing else here would notice a refactor that injected
+# RunControl everywhere or moved a halting member onto RunView, so these
+# assert the negative by compiling it and requiring the failure.
+#
+# Each case pins THREE conditions, because "the compile failed" on its own
+# would pass for a typo: it must fail, name the confined member on RunView,
+# and say nothing about the member on the next line -- the positive half of
+# the same claim, which has to still work.
+#
+# Kept outside tests/emit deliberately: the compile loop below builds every
+# case it finds there and expects success. Defined up here because both the
+# MSVC leg and the Linux leg (tests/linux.sh) check them.
+$cppFail = @(
+    @{ name = 'PureStop'; member = 'stop';    legal = 'time';
+       note = 'sim.stop in output() is a compile error at the .se line, and sim.time() is not' },
+    @{ name = 'PureReq';  member = 'require'; legal = 'check_near';
+       note = 'sim.require in output() is a compile error at the .se line, and sim.check_near() is not' },
+    # Section 8.3a: an output group writes through a view of its own
+    # outputs, so writing another group's is "no such member" too.
+    @{ name = 'GrpWrite'; member = 'tau_out'; legal = 'w_out'; type = 'Out_w_out';
+       note = "an output group writing another group's output is a compile error at the .se line" }
+)
+
 # -----------------------------------------------------------------------------
 #  Compile the generated C++, and run the one model with a closed form.
 # -----------------------------------------------------------------------------
@@ -908,34 +941,6 @@ if (-not $cl) {
         }
     }
 
-    # The cases in the suite that MUST NOT COMPILE.
-    #
-    # Section 10.5 put `sim` in scope of every body. That is only safe because
-    # the surface it widens is NOT the one section 10.2 confines: a leaf holds
-    # a plain se_rt::RunView, and preamble() shadows it with an
-    # se_rt::RunControl in init() and next() alone. Section 10.6 rests on the
-    # same split -- `sim.check_*` observes and is legal everywhere, `sim.require`
-    # halts and is not. Nothing else here would notice a refactor that injected
-    # RunControl everywhere or moved a halting member onto RunView, so these
-    # assert the negative by compiling it and requiring the failure.
-    #
-    # Each case pins THREE conditions, because "the compile failed" on its own
-    # would pass for a typo: it must fail, name the confined member on RunView,
-    # and say nothing about the member on the next line -- the positive half of
-    # the same claim, which has to still work.
-    #
-    # Kept outside tests/emit deliberately: the loop above compiles every case
-    # it finds there and expects success.
-    $cppFail = @(
-        @{ name = 'PureStop'; member = 'stop';    legal = 'time';
-           note = 'sim.stop in output() is a compile error at the .se line, and sim.time() is not' },
-        @{ name = 'PureReq';  member = 'require'; legal = 'check_near';
-           note = 'sim.require in output() is a compile error at the .se line, and sim.check_near() is not' },
-        # Section 8.3a: an output group writes through a view of its own
-        # outputs, so writing another group's is "no such member" too.
-        @{ name = 'GrpWrite'; member = 'tau_out'; legal = 'w_out'; type = 'Out_w_out';
-           note = "an output group writing another group's output is a compile error at the .se line" }
-    )
     foreach ($cf in $cppFail) {
         $cfOut = Join-Path $emitOut $cf.name
         if (Test-Path $cfOut) { Remove-Item -Recurse -Force $cfOut }
@@ -3009,6 +3014,65 @@ if (-not $cl) {
             Write-Host "FAIL tests/emit/c_static.c (sameHeader=$sameHeader built=$built ran=$ran)" -ForegroundColor Red
             if (-not $built) { Write-Host $out } else { Write-Host $said }
             $script:fail++
+        }
+    }
+}
+
+
+# -----------------------------------------------------------------------------
+#  Linux: the generated C++ again, with g++ and clang++, through WSL.
+# -----------------------------------------------------------------------------
+#  MSVC-clean is not g++-clean: d59e477 fixed warnings no Windows run could
+#  show. tests/linux.sh compiles sec, every model emitted above and the
+#  must-fail cases with both compilers, and runs what only Linux executes
+#  (Decay under ASan and UBSan, UDP through the POSIX sockets branch, the C
+#  interface as a .so). It reports one line per check per compiler, which are
+#  counted here like any other. Like the MSVC leg it goes looking for its
+#  compilers, and says so in one line when they are not there.
+if (-not $Update) {
+    $ErrorActionPreference = 'Continue'
+    $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
+    $haveLinux = $false
+    if ($wsl) {
+        & wsl.exe --exec sh -c 'command -v g++ && command -v clang++ && command -v gcc && command -v clang' 2>$null | Out-Null
+        $haveLinux = ($LASTEXITCODE -eq 0)
+    }
+    if (-not $haveLinux) {
+        Write-Host "skip Linux leg: no WSL distribution with g++, gcc, clang++ and clang" -ForegroundColor Yellow
+    } else {
+        # The must-fail cases are emitted by the MSVC leg, which does not run
+        # without cl.
+        foreach ($cf in $cppFail) {
+            $cfOut = Join-Path $emitOut $cf.name
+            if (-not (Test-Path (Join-Path $cfOut 'build.sh'))) {
+                New-Item -ItemType Directory -Force $cfOut | Out-Null
+                & $sec --no-color --no-default-roots --quiet --emit -I 'tests/cppfail/lib' `
+                    -o ($cfOut.Replace('\', '/')) ("tests/cppfail/" + $cf.name + ".sim")
+            }
+        }
+        # Paths relative to the checkout: the script cds there itself, so
+        # nothing has to be translated into a /mnt path on the way across.
+        $rel = { param($d) $d.Substring($root.Length + 1).Replace('\', '/') }
+        $linuxArgs = @()
+        foreach ($cf in $cppFail) {
+            $type = 'RunView'
+            if ($cf.type) { $type = $cf.type }
+            $linuxArgs += '--cppfail'
+            $linuxArgs += ((& $rel (Join-Path $emitOut $cf.name)) + ':' + $cf.member + ':' + $cf.legal + ':' + $type)
+        }
+        foreach ($name in ($emitDirs.Keys | Sort-Object)) { $linuxArgs += (& $rel $emitDirs[$name]) }
+        # --exec: no shell in between, so nothing in an argument is expanded.
+        & wsl.exe --cd $root --exec bash tests/linux.sh @linuxArgs 2>&1 | ForEach-Object {
+            $line = "$_"
+            if ($line.StartsWith('ok   ')) {
+                Write-Host $line -ForegroundColor Green
+                $script:pass++
+            } elseif ($line.StartsWith('FAIL ')) {
+                Write-Host $line -ForegroundColor Red
+                $script:fail++
+            } else {
+                Write-Host $line
+            }
         }
     }
 }
