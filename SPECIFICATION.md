@@ -3710,7 +3710,7 @@ external build tool:
 - **Generate-code and build-it are separable steps.** The compiler's contract is
   *generate code*; building it into a running simulation is an optional second
   stage.
-- **The header is the public interface, and nothing else.** `sec` writes five
+- **The header is the public interface, and nothing else.** `sec` writes six
   sources, named for the sim unless `--stem` says otherwise:
   - `<name>.hpp` declares `class Sim`: the ROOT node's settings, inputs and
     outputs as typed structs (with the record types they use), and the calls a
@@ -3725,10 +3725,15 @@ external build tool:
     A `Sim` runs once: a second `init()` is refused, and a fresh `Sim` is how
     a host runs again. Nothing outlives a `Sim`, so a program may run a model
     any number of times, or several models side by side (§15.4).
-  - `<name>.cpp` holds everything behind it: the engine runtime, the node
+  - `<name>.cpp` holds everything behind it that the model shapes: the node
     classes, `Sim::Impl` and the schedule. It is ONE translation unit — the
     whole model — which keeps the unity-build property that matters: the
     model's flat call sequence is compiled in one piece.
+  - `se_runtime.hpp` is the engine runtime, which `<name>.cpp` includes. It
+    never varies with the model, so it is kept out of the generated source,
+    and a reader of `<name>.cpp` sees only code the model produced. Its
+    include guard is named for a hash of its text, so one translation unit
+    that includes two models' sources compiles one copy.
   - `se_sim.h` and `<name>_c.cpp` are the C interface (§14.2). The header is
     the same text for every model. The source is a thin layer that uses
     `<name>.hpp` alone, with each `se_` call forwarding to the `Sim`.

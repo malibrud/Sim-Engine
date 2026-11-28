@@ -2877,7 +2877,7 @@ if (-not $cl) {
     }
 
     # tests/emit/two_models.cpp includes two public headers in one TU and
-    # links both implementations, each of which carries the engine runtime.
+    # links both implementations, each of which includes the engine runtime.
     if ($emitDirs.ContainsKey('drivetrain') -and $emitDirs.ContainsKey('Decay')) {
         $twoDir = Join-Path $root 'build\emit\two-models'
         if (Test-Path $twoDir) { Remove-Item -Recurse -Force $twoDir }

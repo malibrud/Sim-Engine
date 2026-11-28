@@ -6,8 +6,10 @@
 //      <stem>.hpp             the public interface: class Sim, with the root
 //                             node's settings, inputs and outputs, and the
 //                             configure / start / step / finish calls
-//      <stem>.cpp             everything behind it: the engine runtime, the
+//      <stem>.cpp             everything behind it that the model shapes: the
 //                             node classes, Sim::Impl and the schedule
+//      se_runtime.hpp         the engine runtime, the same in every model,
+//                             which <stem>.cpp #includes
 //      main.cpp               an example host, using <stem>.hpp alone
 //      <stem>.units.txt       the unit manifest — load-bearing, not docs (§15.6)
 //      <stem>.topology.html   the signal-flow graph, interactive: laid out in
@@ -15,8 +17,6 @@
 //                             and wiring a click away
 //      <stem>.topology.md     the same graph as a Mermaid diagram in a
 //                             markdown fence
-//      se_runtime.hpp         only with `--runtime=separate`: the runtime as
-//                             its own header, included instead of pasted
 //      build.ps1 / build.sh   the reference build (§12.4): run, exe, lib,
 //                             test, clean, all; into build/<config>/
 //
@@ -47,11 +47,6 @@ struct EmitOptions {
     // `sec --test`: the program in this file #includes <stem>.cpp itself, so
     // the build scripts compile it alone and no main.cpp is written.
     std::string unity_main;
-    // Write the runtime to se_runtime.hpp and #include it, rather than paste
-    // it into the model header. For a program that ships several models and
-    // wants the runtime as one file of its own; the pasted copies would be
-    // deduplicated by their include guard either way.
-    bool separate_runtime = false;
     bool write_build = true;
     // The topology formats (`--topology=html,mermaid`): the interactive page,
     // and the Mermaid diagram in a markdown fence. Both by default.

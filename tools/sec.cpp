@@ -29,9 +29,6 @@
 //                         if it does not exist
 //      --stem=<name>      output base name for --emit (default: the sim name)
 //      --no-main          do not write main.cpp (embed in your own host)
-//      --runtime=<how>    inline (default): paste the engine runtime into
-//                         <stem>.cpp; separate: write it as
-//                         se_runtime.hpp and #include it
 //      --no-build         do not write build.ps1 / build.sh
 //      --topology=<list>  which topology diagrams to write, comma-separated:
 //                         html (<stem>.topology.html, interactive) and
@@ -114,8 +111,6 @@ void usage(std::ostream& o) {
          "                     created if it does not exist\n"
          "  --stem=<name>      output base name for --emit (default: the sim name)\n"
          "  --no-main          do not write main.cpp\n"
-         "  --runtime=<how>    inline (default) | separate: paste the engine\n"
-         "                     runtime into <stem>.cpp, or write se_runtime.hpp\n"
          "  --no-build         do not write build.ps1 / build.sh\n"
          "  --topology=<list>  html,mermaid (default both): write\n"
          "                     <stem>.topology.html and/or <stem>.topology.md\n"
@@ -372,10 +367,6 @@ int main(int argc, char** argv) {
             emit_opt.stem = a.substr(7);
         } else if (a == "--no-main") {
             emit_opt.write_main = false;
-        } else if (a == "--runtime=inline") {
-            emit_opt.separate_runtime = false;
-        } else if (a == "--runtime=separate") {
-            emit_opt.separate_runtime = true;
         } else if (a == "--no-build") {
             emit_opt.write_build = false;
         } else if (a == "--no-topology") {

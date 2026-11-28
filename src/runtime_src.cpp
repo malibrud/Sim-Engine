@@ -2,10 +2,9 @@
 //  The fixed engine runtime, embedded so that `sec` is self-contained.
 //
 //  It is NEVER generated: it does not vary with the model, the same text
-//  serves a 3-state model and a 30,000-state one. By default it is pasted
-//  into the generated header, so the emitted model is one file that compiles
-//  on its own; `--runtime=separate` writes it beside the model as
-//  `se_runtime.hpp` instead (§15.5).
+//  serves a 3-state model and a 30,000-state one. `sec --emit` writes it
+//  beside the model as `se_runtime.hpp`, which `<stem>.cpp` #includes, so the
+//  generated source holds only what the model shapes (§12.4).
 //
 //  Editing it here changes every future emission. It is ordinary C++, parked
 //  in raw string literals only because a compiler that has to find its own
