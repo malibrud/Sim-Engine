@@ -1255,11 +1255,23 @@ void Emitter::sim_members() {
 
     if (!m_.dynamic_states) {
         o_ << "    static constexpr std::size_t n_states = " << m_.n_states << ";\n";
+        // Columns as wide as their widest entry, so `x[10]` and a long path
+        // move the whole table rather than one row.
+        auto slot_text = [](std::size_t k) {
+            return "x[" + std::to_string(k) + "] / xd[" + std::to_string(k) + "]";
+        };
+        std::size_t ws = 0, wp = 0;
+        for (const Leaf& leaf : m_.leaves)
+            for (const StateSlot& s : leaf.states)
+                if (is_cont(s)) {
+                    ws = std::max(ws, slot_text(s.slot).size());
+                    wp = std::max(wp, leaf.path.size() + 1 + s.name.size());
+                }
         for (const Leaf& leaf : m_.leaves)
             for (const StateSlot& s : leaf.states)
                 if (is_cont(s))
-                    o_ << "    //  x[" << s.slot << "] / xd[" << s.slot << "]   "
-                       << col(leaf.path + "." + s.name, 24) << s.unit.str() << "\n";
+                    o_ << "    //  " << pad(slot_text(s.slot), ws) << "   "
+                       << col(leaf.path + "." + s.name, wp + 1) << s.unit.str() << "\n";
         o_ << "    std::array<double, n_states> x{};\n";
         o_ << "    std::array<double, n_states> xd{};\n\n";
     } else {
@@ -1273,15 +1285,26 @@ void Emitter::sim_members() {
         o_ << "    //  occupies a contiguous run of slots in the SAME block: there is no\n";
         o_ << "    //  second continuous vector, because the solver's ABI is the whole\n";
         o_ << "    //  point of the first one.\n";
+        auto slot_text = [](const StateSlot& st) {
+            return "x[se_x_off_[" + std::to_string(st.off) + "]]" +
+                   (st.extent.present ? ".." : "");
+        };
+        auto path_text = [](const Leaf& leaf, const StateSlot& st) {
+            const std::string p = leaf.path.empty() ? st.name : leaf.path + "." + st.name;
+            return p + (st.extent.present ? " " + st.extent.text : "");
+        };
+        std::size_t ws = 0, wp = 0;
+        for (const Leaf& leaf : m_.leaves)
+            for (const StateSlot& st : leaf.states)
+                if (is_cont(st)) {
+                    ws = std::max(ws, slot_text(st).size());
+                    wp = std::max(wp, path_text(leaf, st).size());
+                }
         for (const Leaf& leaf : m_.leaves)
             for (const StateSlot& st : leaf.states) {
                 if (!is_cont(st)) continue;
-                const std::string p =
-                    leaf.path.empty() ? st.name : leaf.path + "." + st.name;
-                o_ << "    //  x[se_x_off_[" << st.off << "]]"
-                   << (st.extent.present ? ".." : "  ") << "   "
-                   << col(p + (st.extent.present ? " " + st.extent.text : ""), 30)
-                   << st.unit.str() << "\n";
+                o_ << "    //  " << pad(slot_text(st), ws) << "   "
+                   << col(path_text(leaf, st), wp + 1) << st.unit.str() << "\n";
             }
         o_ << "    std::size_t n_states = 0;                 // §6.2b step 4\n";
         o_ << "    double*     x  = nullptr;                 // host-provided, §15.5a\n";
@@ -1348,13 +1371,25 @@ void Emitter::sim_members() {
         // (§6.4a) is what lets this be a flat block instead.
         o_ << "    //  Array-shaped discrete states. `dis` stays a plain struct;\n";
         o_ << "    //  these get the same address-size-table treatment as `x`.\n";
+        auto slot_text = [](const StateSlot& st) {
+            return "dis_arr[se_da_off_[" + std::to_string(st.off) + "]]..";
+        };
+        auto path_text = [](const Leaf& leaf, const StateSlot& st) {
+            const std::string p = leaf.path.empty() ? st.name : leaf.path + "." + st.name;
+            return p + " " + st.extent.text;
+        };
+        std::size_t ws = 0, wp = 0;
+        for (const Leaf& leaf : m_.leaves)
+            for (const StateSlot& st : leaf.states)
+                if (is_disc(st) && st.extent.present) {
+                    ws = std::max(ws, slot_text(st).size());
+                    wp = std::max(wp, path_text(leaf, st).size());
+                }
         for (const Leaf& leaf : m_.leaves)
             for (const StateSlot& st : leaf.states) {
                 if (!is_disc(st) || !st.extent.present) continue;
-                const std::string p =
-                    leaf.path.empty() ? st.name : leaf.path + "." + st.name;
-                o_ << "    //  dis_arr[se_da_off_[" << st.off << "]]..   "
-                   << col(p + " " + st.extent.text, 30) << st.unit.str() << "\n";
+                o_ << "    //  " << pad(slot_text(st), ws) << "   "
+                   << col(path_text(leaf, st), wp + 1) << st.unit.str() << "\n";
             }
         o_ << "    std::size_t n_dstates = 0;\n";
         o_ << "    double*     dis_arr = nullptr;            // host-provided, §15.5a\n";
@@ -1391,8 +1426,10 @@ void Emitter::sim_members() {
     o_ << "    //  move them in a binary that has already been compiled. Any unit\n";
     o_ << "    //  CONVERSION still folded at elaboration, which is why nothing here\n";
     o_ << "    //  needs conversion machinery.\n";
-    std::size_t wp = 0, wt = 0;
+    std::size_t wc = 0, wi = 0, wp = 0, wt = 0;
     for (const Leaf& leaf : m_.leaves) {
+        wc = std::max(wc, leaf.node->cpp_name.size());
+        wi = std::max(wi, leaf.ident.size() + 5);   // "{{}, "
         wp = std::max(wp, quote(leaf.path.empty() ? "<root>" : leaf.path).size() + 1);
         wt = std::max(wt, quote(leaf.node->fq).size() + 1);
     }
@@ -1400,7 +1437,7 @@ void Emitter::sim_members() {
     for (const Leaf& leaf : m_.leaves) {
         mark_sections(sec, leaf, "    ");
         const std::string path = quote(leaf.path.empty() ? "<root>" : leaf.path);
-        o_ << "    " << pad(leaf.node->cpp_name, 28) << " " << pad(leaf.ident + "{{}, ", 18)
+        o_ << "    " << pad(leaf.node->cpp_name, wc) << " " << pad(leaf.ident + "{{}, ", wi)
            << pad(path + ",", wp) << " " << pad(quote(leaf.node->fq) + ",", wt)
            << " &se_run_};\n";
     }
@@ -1713,12 +1750,14 @@ void Emitter::sim_resolve_settings() {
     o_ << "\n// Settings (§6.2b). Re-runnable: start() calls it after pinning the host's\n";
     o_ << "// edits, and every derived value follows, exactly as at elaboration.\n";
     o_ << "void Sim::Impl::resolve_settings() {\n";
-    std::size_t w = 0;
-    for (const SettingSlot& s : m_.settings)
-        w = std::max(w, param_base(s.owner).size() + s.name.size() + 1);
-    for (std::size_t i = 0; i < m_.settings.size(); ++i) {
-        const SettingSlot& s = m_.settings[i];
-        const std::string lhs = param_base(s.owner) + "." + s.name;
+    // Columns as wide as their widest entry: the pin, so `se_pin_[10]` does
+    // not shift its row, and the assignment. The unit comments line up past
+    // the values, except that one long value (an expression, a string) does
+    // not push every other row's unit off to the right: past kValueCap it just
+    // keeps a gap.
+    constexpr std::size_t kValueCap = 24;
+    auto pin_text = [](std::size_t i) { return "if (!se_pin_[" + std::to_string(i) + "])"; };
+    auto rhs_of = [&](const SettingSlot& s) {
         // §7 evaluates in `double`, so every emitted expression is a `double`
         // expression -- but §5.1 lets a setting be declared `int`, `float` or
         // `bool`. The narrowing has to be SPELLED: an implicit conversion here
@@ -1730,13 +1769,22 @@ void Emitter::sim_resolve_settings() {
         // An enum needs neither (§7.2a): its expression is an enumerator or a
         // copy of a setting of the same enum, already of the member's type.
         // §7.2b — text is a string literal or a copy of a string setting.
-        const std::string rhs =
-            s.scalar == "double" || s.enm || s.is_text
-                ? render_expr(s.expr)
-                : "static_cast<" + s.scalar + ">(" + render_expr(s.expr) + ")";
-        o_ << "    if (!se_pin_[" << i << "]) " << pad(lhs, w) << " = "
-           << rhs << ";"
-           << "   // " << s.unit.str() << "\n";
+        return s.scalar == "double" || s.enm || s.is_text
+                   ? render_expr(s.expr)
+                   : "static_cast<" + s.scalar + ">(" + render_expr(s.expr) + ")";
+    };
+    std::size_t w = 0, wpin = 0, wv = 0;
+    for (std::size_t i = 0; i < m_.settings.size(); ++i) {
+        const SettingSlot& s = m_.settings[i];
+        w = std::max(w, param_base(s.owner).size() + s.name.size() + 1);
+        wpin = std::max(wpin, pin_text(i).size());
+        wv = std::max(wv, std::min(rhs_of(s).size() + 1, kValueCap));
+    }
+    for (std::size_t i = 0; i < m_.settings.size(); ++i) {
+        const SettingSlot& s = m_.settings[i];
+        const std::string lhs = param_base(s.owner) + "." + s.name;
+        o_ << "    " << pad(pin_text(i), wpin) << " " << pad(lhs, w) << " = "
+           << col(rhs_of(s) + ";", wv) << "  // " << s.unit.str() << "\n";
     }
 
     o_ << "}\n";
