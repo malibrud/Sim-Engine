@@ -4819,11 +4819,19 @@ port holds a `WheelState`, a scalar port a `double`. The view is not wire
 storage — the wire is still the producer's `Out` member, and fan-out still costs
 nothing — it is the parameter block one call reads through.
 
+**The call site names every port it fills.** The view is built with designated
+initialisers, `.port = source`, in the order of the method's signature, which is
+the order the `In_` struct declares them in and the order C++20 requires. A
+reader of the schedule sees which wire feeds which port without opening the
+node, and a designator out of order or misspelled is a compile error rather than
+a swapped wire. An unconnected input still appears, as `.port = {}`. Each call
+stays on one line, so the schedule reads one node per line.
+
 Which is why a **setting source** (§6.9.2) needs no lowering of its own. There
 are three things an input can name — a producer's `Out`, a root input in
 `sig.in`, and a setting's member — and materialising by value makes the third
 indistinguishable from the other two at the call site:
-`sfSum.output({sig.linScale.vout, se_cfg_root.grav}, sig.sfSum)`. No `Out` is
+`sfSum.output({.a = sig.linScale.vout, .b = se_cfg_root.grav}, sig.sfSum)`. No `Out` is
 invented, no schedule edge appears, and because the member is read rather than
 folded, a configuration-time override reaches the wire.
 
@@ -4836,7 +4844,7 @@ Nothing else in the generated code ever needs conversion machinery.
 **A buffer is the one input that is not copied.** Its view is
 `se_rt::buffer_view` (§5.1a) — a pointer into the producer's `Out` member, plus
 the size and capacity — built from `sig.rx.data` by an implicit conversion, so
-the call site reads `dec.output({sig.rx.data}, sig.dec)` like any other. There
+the call site reads `dec.output({.packet = sig.rx.data}, sig.dec)` like any other. There
 is nothing to convert, a buffer having no unit, and copying up to a datagram per
 reader per call would buy nothing. The reference is sound for the same reason
 the signal block is: every reader runs after its producer in the output pass

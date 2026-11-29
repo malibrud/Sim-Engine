@@ -1052,10 +1052,18 @@ std::string Emitter::source_expr(const InputSource& s, const Type* type) const {
 
 std::string Emitter::in_braces(const Leaf& leaf, const ast::Method* method) const {
     if (!method || method->params.empty()) return "{}";
+    // Designated, so the schedule names each port it fills: a reader sees
+    // `.vin = sig.x.y` without opening the node. The members are declared in
+    // signature order (the In_ struct above), which is the order C++20
+    // requires designators in; a slip there is a compile error, not a
+    // silently swapped wire.
     std::string r = "{";
-    for (std::size_t i = 0; i < method->params.size(); ++i) {
-        if (i) r += ", ";
-        r += input_expr(leaf, method->params[i]);
+    bool first = true;
+    for (const std::string& p : method->params) {
+        if (!leaf.node->input(p)) continue;   // the In_ struct skips it too
+        if (!first) r += ", ";
+        first = false;
+        r += "." + p + " = " + input_expr(leaf, p);
     }
     return r + "}";
 }
