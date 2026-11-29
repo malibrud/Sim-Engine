@@ -4800,6 +4800,18 @@ trace at all** — their settings fold to literals at elaboration and their
 hierarchy becomes name prefixes on generated members. Leaves stay classes so each
 compiles once regardless of instance count.
 
+**The hierarchy survives as comments.** Wherever the generated code lists
+leaves one after another (the schedule's passes, `Signals` and the leaf
+instances), a heading line marks where a composite or a §6.9.3 group begins,
+written as the source declares it: `// root: washout.RollDoublet`,
+`// wash: washout.Classical`, `// wash: group "Rotation Channel"`. A heading is
+printed only when it changes from the previous leaf, from the first heading that
+differs inward. When the list returns to an enclosing level, its innermost
+heading is printed again, so no leaf reads as belonging to a section it has
+already left. The tables that already give each row's full path (the state map,
+`resolve_settings`, the channel tables) carry no headings. Like groups
+themselves, the headings change nothing the model computes.
+
 ### 15.3 A wire is not its own variable
 
 A wire **coincides with the producer's `Out` storage**, owned by `Sim`. So

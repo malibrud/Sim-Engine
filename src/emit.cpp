@@ -463,6 +463,15 @@ private:
     std::string input_expr(const Leaf& leaf, const std::string& port) const;
     std::string in_braces(const Leaf& leaf, const ast::Method* method) const;
     std::string output_call(const Leaf& leaf, const NodeInfo::OutputGroup& g) const;
+    // The headings a leaf sits under once its composites are flattened, and
+    // the writer that prints them wherever a list of leaves moves from one to
+    // the next (§15.2).
+    std::vector<std::string> sections_of(const Leaf& leaf) const;
+    struct Sections {
+        std::vector<std::string> prev;
+        bool first = true;
+    };
+    void mark_sections(Sections& s, const Leaf& leaf, const char* indent);
     bool minor_step_output(const Leaf& leaf) const;
     static bool has_next(const Leaf& leaf);
     bool any_next() const;
@@ -1081,6 +1090,72 @@ std::string Emitter::output_call(const Leaf& leaf, const NodeInfo::OutputGroup& 
     return r + "});";
 }
 
+// §15.2 — flattening leaves no composite behind, so the generated lists of
+// leaves (the schedule, `Signals`, the instances) would otherwise run on with
+// nothing to say where one composite or §6.9.3 group ends and the next begins.
+// A leaf's headings, outermost first, are the root, then each composite it is
+// inside and each group it or that composite is declared in, written the way
+// the source declares them:
+//
+//     root: washout.RollDoublet
+//     wash: washout.Classical
+//     wash: group "Tilt Coordination Channel"
+//     wash.tiltLocalFilt: se.sig.ct.SecondOrderLowpass2
+//
+// The root itself as the only leaf has no headings.
+std::vector<std::string> Emitter::sections_of(const Leaf& leaf) const {
+    constexpr std::size_t npos = static_cast<std::size_t>(-1);
+    std::vector<std::string> out;
+    if (leaf.path.empty() || !m_.root) return out;
+    out.push_back("root: " + m_.root->fq);
+    const NodeInfo* owner = m_.root;
+    std::string prefix;   // the composite path walked so far
+    std::size_t at = 0;
+    for (;;) {
+        const std::size_t dot = leaf.path.find('.', at);
+        const std::string here = leaf.path.substr(0, dot);   // an instance path
+        // The groups this instance is declared in, inside its owner.
+        auto g = m_.instance_group.find(here);
+        if (g != m_.instance_group.end()) {
+            std::vector<std::string> gs;
+            for (std::size_t gi = g->second; gi != npos; gi = m_.groups[gi].parent)
+                gs.push_back((prefix.empty() ? std::string("root") : prefix) + ": group " +
+                             quote(m_.groups[gi].label));
+            out.insert(out.end(), gs.rbegin(), gs.rend());
+        }
+        if (dot == std::string::npos) break;   // `here` is the leaf
+        const std::string name = leaf.path.substr(at, dot - at);
+        const NodeInfo* inner = nullptr;
+        if (owner) {
+            auto c = owner->children.find(name);
+            if (c != owner->children.end()) inner = c->second;
+        }
+        owner = inner;
+        out.push_back(here + ": " + (owner ? owner->fq : std::string("?")));
+        prefix = here;
+        at = dot + 1;
+    }
+    return out;
+}
+
+// Print the headings that change between the previous leaf of a list and this
+// one: from the first that differs, inward. Returning to an enclosing level
+// changes nothing in the list itself, so the innermost heading is repeated
+// rather than leaving the leaf under the one it has just left.
+void Emitter::mark_sections(Sections& s, const Leaf& leaf, const char* indent) {
+    const std::vector<std::string> now = sections_of(leaf);
+    if (now == s.prev) return;
+    std::size_t k = 0;
+    while (k < now.size() && k < s.prev.size() && now[k] == s.prev[k]) ++k;
+    if (k == now.size() && k > 0) --k;
+    if (k < now.size()) {
+        if (!s.first) o_ << "\n";
+        for (std::size_t i = k; i < now.size(); ++i) o_ << indent << "// " << now[i] << "\n";
+    }
+    s.first = false;
+    s.prev = now;
+}
+
 // §10.5 — whether this leaf's `output()` is re-evaluated at the solver's minor
 // steps. A node with a `discrete` state is zero-order held across the step
 // (§9.3), so re-running it there would let `sim.time()` move
@@ -1228,9 +1303,12 @@ void Emitter::sim_members() {
         std::size_t w = 0;
         for (const Leaf& leaf : m_.leaves)
             w = std::max(w, leaf.node->cpp_name.size() + 5);
-        for (const Leaf& leaf : m_.leaves)
+        Sections sec;
+        for (const Leaf& leaf : m_.leaves) {
+            mark_sections(sec, leaf, "        ");
             o_ << "        " << pad(leaf.node->cpp_name + "::Out", w) << " " << leaf.ident
                << ";\n";
+        }
     }
     o_ << "    };\n    Signals sig{};\n\n";
 
@@ -1318,7 +1396,9 @@ void Emitter::sim_members() {
         wp = std::max(wp, quote(leaf.path.empty() ? "<root>" : leaf.path).size() + 1);
         wt = std::max(wt, quote(leaf.node->fq).size() + 1);
     }
+    Sections sec;
     for (const Leaf& leaf : m_.leaves) {
+        mark_sections(sec, leaf, "    ");
         const std::string path = quote(leaf.path.empty() ? "<root>" : leaf.path);
         o_ << "    " << pad(leaf.node->cpp_name, 28) << " " << pad(leaf.ident + "{{}, ", 18)
            << pad(path + ",", wp) << " " << pad(quote(leaf.node->fq) + ",", wt)
@@ -2032,9 +2112,11 @@ void Emitter::sim_output_pass() {
     o_ << "\n// Topological order over feedthrough edges (§8.5). A node with an empty\n";
     o_ << "// In_output is a sort root and needs no predecessor.\n";
     o_ << "void Sim::Impl::output_pass() {\n";
+    Sections sec;
     for (const Model::OutputCall& c : m_.calls) {
         if (c.group == Model::OutputCall::none) continue;
         const Leaf& leaf = m_.leaves[c.leaf];
+        mark_sections(sec, leaf, "    ");
         o_ << "    " << output_call(leaf, leaf.node->out_groups[c.group]) << "\n";
     }
     o_ << "}\n";
@@ -2048,11 +2130,13 @@ void Emitter::sim_output_pass() {
     o_ << "// value it published at the tick.\n";
     o_ << "void Sim::Impl::output_pass_minor() {\n";
     bool any = false;
+    Sections sec_minor;
     for (const Model::OutputCall& c : m_.calls) {
         if (c.group == Model::OutputCall::none) continue;
         const Leaf& leaf = m_.leaves[c.leaf];
         if (!minor_step_output(leaf)) continue;
         any = true;
+        mark_sections(sec_minor, leaf, "    ");
         o_ << "    " << output_call(leaf, leaf.node->out_groups[c.group]) << "\n";
     }
     if (!any) o_ << "    // every node is zero-order held across the step\n";
@@ -2065,9 +2149,11 @@ void Emitter::sim_derivatives() {
     o_ << "void Sim::Impl::derivatives(double t) {\n";
     o_ << "    se_run_.clock.now = t;   // the minor-step instant, §10.5\n";
     o_ << "    output_pass_minor();\n";
+    Sections sec;
     for (const Leaf& leaf : m_.leaves) {
         const ast::Method* r = leaf.node->method(ast::Method::Which::Derivative);
         if (!r || !leaf.has_continuous()) continue;
+        mark_sections(sec, leaf, "    ");
         o_ << "    " << leaf.ident << ".derivative(" << in_braces(leaf, r) << ", "
            << leaf.ident << "_der);\n";
     }
@@ -2102,9 +2188,11 @@ void Emitter::sim_next() {
     o_ << "// across the MODEL and not merely within a node (§6.4).\n";
     o_ << "void Sim::Impl::next_tick() {\n";
     o_ << "    seed_next();\n";
+    Sections sec;
     for (const Leaf& leaf : m_.leaves) {
         const ast::Method* s = leaf.node->method(ast::Method::Which::Next);
         if (!s) continue;
+        mark_sections(sec, leaf, "    ");
         std::string args = in_braces(leaf, s);
         if (!leaf.states.empty()) args += ", " + leaf.ident + "_next";
         if (!leaf.node->vars.empty()) args += ", " + leaf.ident + ".var";
