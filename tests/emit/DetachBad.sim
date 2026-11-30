@@ -1,0 +1,15 @@
+// §13.3 — SE0462: an override that cuts a link without saying so, in the root
+// block (a derived default at the root) and in a settings source (a binding
+// that reads the parent, a derived default in a leaf). SE0463: a `detach` with
+// nothing to cut, on a literal default, a literal binding, a state's initial
+// value and the run's length. See lib/detach/Detach.se for which is which.
+sim DetachBad {
+    root: detach.Detach {
+        quarter = 3.0 (kg);
+    };
+
+    step:     1 (ms);
+    duration: 10 (ms);
+
+    settings: "detachbad.settings";
+}

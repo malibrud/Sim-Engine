@@ -79,7 +79,8 @@ void dump_annotations(std::ostream& o, const std::vector<ast::Annotation>& as) {
 
 void dump_bindings(std::ostream& o, int d, const std::vector<ast::Binding>& bs) {
     for (const ast::Binding& b : bs)
-        o << indent(d) << b.name << " = " << expr_to_string(b.value.get()) << "\n";
+        o << indent(d) << (b.detach ? "detach " : "") << b.name << " = "
+          << expr_to_string(b.value.get()) << "\n";
 }
 
 }  // namespace
@@ -392,7 +393,8 @@ void dump(std::ostream& o, const ast::SimFile& f) {
 void dump(std::ostream& o, const ast::SettingsFile& f) {
     o << "settings-source\n";
     for (const ast::Override& ov : f.overrides)
-        o << indent(1) << ov.path.str() << " = " << expr_to_string(ov.value.get()) << "\n";
+        o << indent(1) << (ov.detach ? "detach " : "") << ov.path.str() << " = "
+          << expr_to_string(ov.value.get()) << "\n";
     for (const ast::RecordBlock& b : f.records) {
         o << indent(1) << "record\n";
         dump_record_body(o, 2, b);

@@ -10,8 +10,9 @@
 wheel_inertia = 0.95 (kg*m^2);
 
 // A deep override. Note the documented cost (§13.3): this DETACHES whl.inertia
-// from the flow-down above, so the wheel no longer tracks wheel_inertia.
-whl.inertia   = 1.05 (kg*m^2);
+// from the flow-down above, so the wheel no longer tracks wheel_inertia, and
+// because it does, it is written `detach`. Without it, sec refuses the line.
+detach whl.inertia = 1.05 (kg*m^2);
 
 // Unit conversion at a declarative site: declared (m), written in millimetres.
 whl.radius    = 315 (mm);

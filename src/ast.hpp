@@ -241,6 +241,7 @@ struct Binding {              // setting = expression;
     std::string name;
     ExprPtr value;
     Loc loc;
+    bool detach = false;      // §13.3 — `detach name = …;`, a sim file's root block only
 };
 
 struct Instance {             // node whl : Wheel { … };
@@ -591,6 +592,7 @@ struct Override {
     Path path;
     ExprPtr value;
     Loc loc;
+    bool detach = false;      // §13.3 — `detach path = …;`: cuts the setting's link
 };
 
 struct SettingsFile {

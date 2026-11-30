@@ -25,7 +25,7 @@ for name, res, args in [
     ("se_destroy", None, [P]),
     ("se_get", D, [P, S]),
     ("se_get_text", S, [P, S]),
-    ("se_set_text", I, [P, S, S]),
+    ("se_set_text", I, [P, S, S, I]),
     ("se_error", S, [P]),
     ("se_log_capture", None, [P, I]),
     ("se_record_clear", None, [P]),
@@ -54,7 +54,7 @@ s = dll.se_create()
 dll.se_log_capture(s, 1)
 check(dll.se_get_text(s, b"label") == b"from the sim", "se_get_text")
 check(math.isnan(dll.se_get(s, b"label")), "se_get of a string is NaN")
-check(dll.se_set_text(s, b"label", "café, \"ok\"".encode("utf-8")) == 1, "se_set_text, UTF-8")
+check(dll.se_set_text(s, b"label", "café, \"ok\"".encode("utf-8"), 0) == 1, "se_set_text, UTF-8")
 check(dll.se_get_text(s, b"label").decode("utf-8") == "café, \"ok\"", "the text comes back")
 dll.se_record_clear(s)
 check(dll.se_init(s) == 1, "se_init: " + str(dll.se_error(s)))

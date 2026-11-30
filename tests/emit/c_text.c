@@ -34,7 +34,7 @@
     X(void, se_destroy, (se_sim*))                                             \
     X(double, se_get, (se_sim*, const char*))                                  \
     X(const char*, se_get_text, (se_sim*, const char*))                        \
-    X(int, se_set_text, (se_sim*, const char*, const char*))                   \
+    X(int, se_set_text, (se_sim*, const char*, const char*, int))              \
     X(void, se_record_clear, (se_sim*))                                        \
     X(void, se_log_capture, (se_sim*, int))                                    \
     X(int, se_init, (se_sim*))                                                 \
@@ -96,7 +96,7 @@ int main(int argc, char** argv) {
     /* ---- 2. a string setting -------------------------------------------- */
     check(same(p_se_get_text(s, "label"), "from the sim"), "se_get_text");
     check(isnan(p_se_get(s, "label")), "se_get of a string is NaN");
-    check(p_se_set_text(s, "label", "x; \"y\""), "se_set_text takes the text as it is");
+    check(p_se_set_text(s, "label", "x; \"y\"", 0), "se_set_text takes the text as it is");
     check(same(p_se_get_text(s, "label"), "x; \"y\""), "and se_get_text gives it back");
     check(p_se_get_text(s, "sim.duration") == NULL, "se_get_text of a number is NULL");
 

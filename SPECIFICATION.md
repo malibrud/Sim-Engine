@@ -1084,7 +1084,8 @@ settings {
 - Derived settings behave the way a reader expects: overriding `total_mass`
   recomputes `corner_mass`; overriding `corner_mass` **pins** it — the derived
   expression no longer runs for that setting. This is the same rule at
-  elaboration and at configuration.
+  elaboration and at configuration. Because that override cuts `corner_mass`
+  off from `total_mass`, it is written `detach corner_mass = …;` (§13.3).
 - Settings are **values, not shape**. Their *names, units, types and dependency
   graph* are fixed at elaboration; their *values* are not. A setting may be
   overridden at **configuration** (§6.2b) in a binary that has already been
@@ -3887,10 +3888,38 @@ Overrides **may reach any depth**, not just the root:
 front.left.mass = 340 (kg);
 ```
 
-The cost is explicit and is the user's to own: **a deep override detaches from the
-flow-down.** Set `total_mass` and `front.left.mass` and that corner no longer
-equals total/4. A possible mitigation — warning when a deep override lands on a
-setting that a flow-down expression also drives — is noted but not required.
+The cost is the user's to own: **an override of a linked setting detaches it.**
+A setting is **linked** when something else drives it: a binding that reads the
+parent's `param.*` (§6.9.1), or a derived default that reads the node's own
+(§6.2). Set `total_mass` and `front.left.mass` and that corner no longer equals
+total/4, and a later change to `total_mass` no longer reaches it.
+
+So **the cut is said**. An override of a linked setting is written with
+`detach`, and without it the override is refused (`SE0462`):
+
+```
+detach front.left.mass = 340 (kg);   // stops following total_mass
+```
+
+A `detach` on a setting that is not linked is refused as well (`SE0463`): a
+literal default, a literal binding, a state's initial value, `sim.duration`.
+Every `detach` in a source therefore cuts something, and every cut in a source
+says so. A reader, or a script, can find each place a configuration departs
+from the relationships the model's author drew by searching for one word.
+
+Which of the two a line needs depends only on the model, never on the order of
+sources: a later source that sets a setting an earlier one detached still
+writes `detach`, because the setting is still linked in the model. The rule
+covers overrides only — the sim file's `root` block, a settings source, and the
+host's calls (§14.1). A **binding** is the author configuring a child, and may
+set any setting; a `detach` written on one is refused (`SE0463`), as is one on
+a node test's preamble (§6.13).
+
+**A cut made at generation stays a cut.** When `sec` sees the `detach`, the
+generated code keeps the link and starts the setting pinned at the override's
+value, rather than folding it to a literal. The binary still knows the setting
+is linked, so a configuration-time override of it needs `detach` as well, and a
+settings file that loads with `sec` loads with the binary.
 
 An override may target a **setting or a state**, never an **output** (outputs are
 computed). The resolver therefore only has to disambiguate setting-versus-state
@@ -4287,12 +4316,15 @@ tx.host             = "rig-pc";     // a string setting (§5.1b)
 
 ```
 settings_source  := { binding | record_section | log_section | inputs_section }
-binding          := path '=' expression ';'
+binding          := [ 'detach' ] path '=' expression ';'   // detach: §13.3
 path             := identifier { '.' identifier } [ '[' integer ']' ]
 record_section   := 'record' record_body          // §13.5
 log_section      := 'log' log_body                // §13.7
 inputs_section   := 'inputs' inputs_body          // §13.8
 ```
+
+`detach` is contextual, as the section words are: a path that begins with a
+setting named `detach` goes on with `.`, `[` or `=`, never with another name.
 
 **File and string are one grammar, two carriers.** The same text may be passed
 inline — as a command-line flag or through an API call — with no separate syntax.
@@ -4331,7 +4363,7 @@ which is the carrier `sec` never sees. A model exposes three operations:
 
 | | |
 |---|---|
-| `load_settings` | apply a §14 source; each binding pins its target |
+| `load_settings` | apply a §14 source; each binding pins its target, and cuts a linked one only as `detach` (§13.3) |
 | `resolve_settings` | re-evaluate derived defaults and flow-down, skipping pinned |
 | `dump_settings` | emit a §14 source describing how the run is configured |
 | `list_signals` | emit a `record` section offering every channel the model has |
@@ -4386,6 +4418,16 @@ they are shape, and shape was fixed when the binary was generated. The mark is a
 comment — the row is written commented out, with the reason beside it — so a
 dump stays loadable and the round trip above holds for a model that has one.
 
+A **linked** setting (§13.3) is written the same way while it still follows its
+link — commented out, with what it follows beside it — because loading it as a
+line would cut the link, and loading the rest reproduces it anyway. Once it is
+detached it is written as the line that detached it:
+
+```
+// whl.inertia = 0.95 (kg*m^2);   follows wheel_inertia
+detach whl.inertia = 1.05 (kg*m^2);
+```
+
 #### The operations on a generated `Sim`
 
 The operations are members of the generated `Sim` (§15.5), beside
@@ -4422,12 +4464,15 @@ struct SettingInfo {
     double      value;         // current, in `unit`; an enumerator's value; NaN for text
     std::string text;          // a string setting's value; "" otherwise
     bool        structural;    // listed, never settable (§6.2)
+    bool        linked;        // follows another setting; set with Cut::Detach (§13.3)
 };
 std::vector<SettingInfo> settings_list() const;
 double      get(const char* path) const;          // canonical unit; NaN if unknown
 const char* get_text(const char* path) const;     // a string setting; nullptr if not one
-bool        set(const char* path, double value);  // canonical unit
-bool        set(const char* path, const char* value);  // "340 (kg)", "CONNECTED", rig-pc
+enum class Cut { None, Detach };                  // Detach is a source's `detach` (§13.3)
+bool        set(const char* path, double value, Cut cut = Cut::None);  // canonical unit
+bool        set(const char* path, const char* value,                   // "340 (kg)", "CONNECTED",
+                Cut cut = Cut::None);                                  // rig-pc
 
 // Channels: every recordable path (§13.5), and whether it is selected.
 struct ChannelInfo {
@@ -4607,7 +4652,7 @@ asked for at run time: the model's name, its step, and its ports.
 ```c
 #include <stdint.h>
 
-#define SE_ABI_VERSION 1
+#define SE_ABI_VERSION 2
 typedef struct se_sim se_sim;   /* one instance of the model; opaque */
 
 /* ---- the model: no instance needed ---------------------------------- */
@@ -4639,10 +4684,12 @@ SE_API int         se_setting_kind(se_sim* s, int i);   /* 0 setting, 1 initial,
 SE_API const char* se_setting_unit(se_sim* s, int i);
 SE_API const char* se_setting_type(se_sim* s, int i);
 SE_API int         se_setting_structural(se_sim* s, int i);
+SE_API int         se_setting_linked(se_sim* s, int i);  /* needs SE_DETACH, §13.3 */
 SE_API double      se_get(se_sim* s, const char* path);
 SE_API const char* se_get_text(se_sim* s, const char* path);   /* NULL if not a string */
-SE_API int         se_set(se_sim* s, const char* path, double value);
-SE_API int         se_set_text(se_sim* s, const char* path, const char* value);
+#define SE_DETACH 1                                 /* se_set's flags: `detach` */
+SE_API int         se_set(se_sim* s, const char* path, double value, int flags);
+SE_API int         se_set_text(se_sim* s, const char* path, const char* value, int flags);
 
 SE_API int         se_channel_count(se_sim* s);   /* takes the list */
 SE_API const char* se_channel_path(se_sim* s, int i);
@@ -5488,6 +5535,8 @@ of thing wearing the same name.
 | `SE0451` | — | *Retired.* `sync` is not an integer multiple of `step` — the frame is the host's now (§9.4). The number stays burned; codes are stable. |
 | `SE0460` | 4 | Override target is ambiguous, or is an output |
 | `SE0461` | 4 | Recorded signal path is ambiguous |
+| `SE0462` | 4 | An override cuts a linked setting without `detach` (§13.3) |
+| `SE0463` | 4 | A `detach` with no link to cut, or on a binding (§13.3) |
 | `SE0470` | 4 | A set reaches a rate-derived setting with no `step` |
 | `SE0510` | 5 | Algebraic loop |
 | `SE0511` | 5 | Node is unreachable from the root |
@@ -5695,7 +5744,7 @@ sim_file        = "sim" IDENT "{" { sim_item } "}" EOF ;
 sim_item        = root_entry | scalar_entry | record_entry | log_entry | inputs_entry ;
 
 root_entry      = "root" ":" qualified_name
-                  [ "{" { setting_binding } "}" ] ";" ;
+                  [ "{" { [ "detach" ] setting_binding } "}" ] ";" ;   (* §13.3 *)
 scalar_entry    = IDENT ":" ( expression | IDENT | STRING ) ";" ;
 
 record_entry    = "record" ":" record_body ;
@@ -5718,7 +5767,7 @@ signal_path     = IDENT { "." IDENT } [ "[" NUMBER "]" ] ;
 (* ─── settings source ────────────────────────────────────────────────── *)
 
 settings_file   = { override_binding | record_section | log_section | inputs_section } EOF ;
-override_binding= signal_path "=" expression ";" ;
+override_binding= [ "detach" ] signal_path "=" expression ";" ;   (* §13.3 *)
 record_section  = "record" record_body ;
 log_section     = "log" log_body ;
 inputs_section  = "inputs" inputs_body ;

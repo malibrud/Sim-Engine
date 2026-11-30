@@ -378,6 +378,15 @@ struct SettingSlot {
     ExprCode expr;           // emitted right-hand side, references unresolved
     bool constant = true;    // `expr` is a literal; nothing upstream can move it
     bool structural = false; // fixed at elaboration (§6.2); refused on load
+    // §13.3 — `expr` reads another setting, so an override cuts a link and has
+    // to be written `detach`. `link` names what it reads: "wash.tltGain".
+    bool linked = false;
+    std::string link;
+    // An override `sec` saw cut the link: `expr` is still the link, so the
+    // setting stays linked in the binary, and `preset` is the override's value,
+    // pinned before the first resolve.
+    bool preset = false;
+    ExprCode preset_expr;
 };
 
 // §6.4a — an extent on a state or a var. The expression is not evaluated

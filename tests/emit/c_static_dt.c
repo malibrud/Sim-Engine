@@ -15,7 +15,7 @@ int run_drivetrain(void) {
         ++failures;
     }
     se_record_clear(s);
-    se_set(s, "sim.duration", 0.1);
+    se_set(s, "sim.duration", 0.1, 0);
     if (!se_init(s)) {
         fprintf(stderr, "c_static: FAIL the drivetrain did not start: %s\n", se_error(s));
         ++failures;

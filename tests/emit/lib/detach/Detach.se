@@ -1,0 +1,42 @@
+package detach;
+
+// §13.3 — which settings are linked, so that an override of one is written
+// `detach`, and which are not, so that a `detach` on one is refused.
+//
+// Linked: a binding that reads the parent (`c.m = param.total`), and a derived
+// default, at the root (`quarter`) and in a leaf (`c.half`). Not linked: a
+// literal default (`lit`, `c.k`'s own) and a literal binding (`c.k = 2.0`).
+//
+// Detach.sim cuts all three linked settings and records what each ends up as;
+// DetachBad.sim makes every mistake there is to make against the rest.
+node Detach {
+    settings {
+        total:   double(kg) = 4.0;
+        quarter: double(kg) = param.total / 4.0;
+        lit:     double(kg) = 1.0;
+    }
+    outputs { q: double(kg); }
+
+    structure {
+        node c : Part { m = param.total; k = 2.0; };
+
+        param.quarter --> self.q;
+    }
+}
+
+node Part {
+    settings {
+        m:    double(kg);
+        k:    double(-)  = 1.0;
+        half: double(kg) = param.m / 2.0;
+    }
+    outputs { mk: double(kg); h: double(kg); }
+    states  { continuous x: double(-) = 0.0; }
+
+    derivative() { der.x = 0.0; }
+
+    output() {
+        out.mk = param.m * param.k / 2.0;
+        out.h  = param.half;
+    }
+}

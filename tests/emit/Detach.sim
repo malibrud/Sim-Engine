@@ -1,0 +1,24 @@
+// §13.3 — every kind of linked setting, cut, and each cut written `detach`:
+// the root block cuts a derived default at the root, detach.settings cuts a
+// binding and a derived default deeper down, and changes `total` besides.
+//
+// So the recorded columns say what a cut means. `q` (quarter) stays 3 though
+// `total` is 8; `c.m` stays 6, so `c.out.mk` is 6 * 2 / 2 = 6; `c.out.h` stays
+// 0.5 though `c.m` would give 3. Nothing still follows `total`.
+sim Detach {
+    root: detach.Detach {
+        detach quarter = 3.0 (kg);
+    };
+
+    step:     1 (ms);
+    duration: 10 (ms);
+
+    settings: "detach.settings";
+
+    record: {
+        file = "detach.csv";
+        q;
+        c.out.mk;
+        c.out.h;
+    }
+}

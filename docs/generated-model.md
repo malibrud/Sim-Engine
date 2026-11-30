@@ -111,10 +111,19 @@ So overriding `total_mass` at run time moves everything derived from it.
 setting alone, and everything derived from it follows the pinned value. An edit
 through `settings()` pins only if it changes the value.
 
-**A deep override detaches from the flow-down.** After `front.mass = 340 (kg);`,
-that value no longer follows `total_mass`. The same is true at compile time: if
-layer 4 sets a value that a flow-down would have computed, the generated code holds
-a constant there, and overriding the parent at run time no longer reaches it.
+**Overriding a linked setting detaches it, and says so.** A setting is linked
+when a flow-down or a derived default computes it from another setting. After
+`detach front.mass = 340 (kg);`, that value no longer follows `total_mass`. The
+`detach` is required: the same line without it is refused, and so is a `detach`
+on a setting nothing computes (SPECIFICATION.md §13.3). From a host, the cut is
+`sim.set(path, value, Sim::Cut::Detach)`, or `SE_DETACH` in `se_set`'s flags;
+`SettingInfo::linked` and `se_setting_linked` say which settings need it, and
+`sim.settings()` refuses an edit to a linked root setting.
+
+The same holds at compile time. If layer 3 or 4 detaches a setting, the generated
+code keeps its flow-down and starts it pinned at the override's value, in
+`detach_at_generation()`, so the binary still knows the setting is linked and
+overriding the parent at run time no longer reaches it.
 
 `sample_rate` and `time_step` are compile-time constants derived from the sim file's
 `step`.

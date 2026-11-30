@@ -1,0 +1,6 @@
+c.m    = 6.0 (kg);          // SE0462: its binding reads `total`
+c.half = 0.5 (kg);          // SE0462: its default reads `c.m`
+detach lit = 2.0 (kg);      // SE0463: a literal default
+detach c.k = 3.0;           // SE0463: a literal binding
+detach c.x = 1.0;           // SE0463: a state's initial value
+detach sim.duration = 20 (ms);   // SE0463: the run's length

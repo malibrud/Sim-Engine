@@ -826,6 +826,15 @@ bool Parser::parse_bindings(std::vector<ast::Binding>& out) {
         const std::uint32_t before = tok_.loc.offset;
         ast::Binding b;
 
+        // §13.3 — contextual: `detach` followed by a name marks a cut. A
+        // setting that is itself named `detach` is followed by `=`. Accepted in
+        // every binding list; stage 4 refuses it anywhere but a sim file's root
+        // block, where it can say why.
+        if (at(Tok::Ident) && tok_.text == "detach" && peek().kind == Tok::Ident) {
+            b.detach = true;
+            advance();
+        }
+
         if (!at(Tok::Ident)) {
             std::vector<Attachment> att;
             if (tok_.is_keyword())
@@ -3054,6 +3063,13 @@ std::unique_ptr<ast::SettingsFile> Parser::parse_settings_file() {
 
         ast::Override o;
         o.loc = tok_.loc;
+        // §13.3 — `detach path = …;`. Contextual, as the section words are: a
+        // path that starts with a setting named `detach` is followed by `.` or
+        // `=`, never by another name.
+        if (tok_.is_word() && tok_.text == "detach" && peek().is_word()) {
+            o.detach = true;
+            advance();
+        }
         if (!parse_path(o.path, true, true)) {
             recover_in_list(Tok::End);
         } else if (!expect(Tok::Equal, "SE0201", "after the path")) {

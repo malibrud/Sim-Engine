@@ -69,10 +69,11 @@ typedef void* lib_handle;
     X(const char*, se_setting_unit, (se_sim*, int))                            \
     X(const char*, se_setting_type, (se_sim*, int))                            \
     X(int, se_setting_structural, (se_sim*, int))                              \
+    X(int, se_setting_linked, (se_sim*, int))                                  \
     X(double, se_get, (se_sim*, const char*))                                  \
     X(const char*, se_get_text, (se_sim*, const char*))                        \
-    X(int, se_set, (se_sim*, const char*, double))                             \
-    X(int, se_set_text, (se_sim*, const char*, const char*))                   \
+    X(int, se_set, (se_sim*, const char*, double, int))                        \
+    X(int, se_set_text, (se_sim*, const char*, const char*, int))              \
     X(int, se_channel_count, (se_sim*))                                        \
     X(const char*, se_channel_path, (se_sim*, int))                            \
     X(const char*, se_channel_unit, (se_sim*, int))                            \
@@ -190,11 +191,31 @@ int main(int argc, char** argv) {
         check(same(p_se_setting_path(s, n), "") && p_se_setting_kind(s, n) == -1,
               "a row past the list is empty");
     }
-    check(p_se_set_text(s, "whl.radius", "31.5 (cm)") && fabs(p_se_get(s, "whl.radius") - 0.315) < 1e-15,
+    check(p_se_set_text(s, "whl.radius", "31.5 (cm)", 0) && fabs(p_se_get(s, "whl.radius") - 0.315) < 1e-15,
           "set_text converts the unit");
-    check(!p_se_set_text(s, "whl.radius", "3 (kg)"), "a wrong unit is refused");
+    check(!p_se_set_text(s, "whl.radius", "3 (kg)", 0), "a wrong unit is refused");
     check(has(p_se_error(s), "whl.radius: incompatible units"), "and se_error says why");
-    check(p_se_set(s, "whl.radius", 0.315) && p_se_get(s, "whl.radius") == 0.315,
+    /* Section 13.3: whl.inertia follows wheel_inertia (drivetrain.settings
+       detached it at generation, and it stays linked in the binary). */
+    {
+        int n = p_se_setting_count(s), inertia = -1, radius = -1, i;
+        for (i = 0; i < n; ++i) {
+            if (same(p_se_setting_path(s, i), "whl.inertia")) inertia = i;
+            if (same(p_se_setting_path(s, i), "whl.radius")) radius = i;
+        }
+        check(inertia >= 0 && p_se_setting_linked(s, inertia) == 1 &&
+                  p_se_setting_linked(s, radius) == 0,
+              "se_setting_linked tells a linked setting from a plain one");
+    }
+    check(!p_se_set(s, "whl.inertia", 1.1, 0) && has(p_se_error(s), "follows wheel_inertia") &&
+              has(p_se_error(s), "SE_DETACH"),
+          "a linked setting without SE_DETACH is refused, and se_error says how");
+    check(p_se_set(s, "whl.inertia", 1.05, SE_DETACH) && p_se_get(s, "whl.inertia") == 1.05,
+          "SE_DETACH cuts it");
+    check(!p_se_set_text(s, "whl.radius", "0.315", SE_DETACH) &&
+              has(p_se_error(s), "no link to detach"),
+          "SE_DETACH on a setting nothing drives is refused");
+    check(p_se_set(s, "whl.radius", 0.315, 0) && p_se_get(s, "whl.radius") == 0.315,
           "set takes the canonical unit");
     check(same(p_se_error(s), ""), "a call that succeeds clears the error");
     check(isnan(p_se_get(s, "whl.nope")), "get of a path the model lacks is NaN");

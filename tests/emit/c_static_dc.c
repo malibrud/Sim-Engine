@@ -20,7 +20,7 @@ int run_decay(void) {
     }
     se_record_clear(s);
     se_log_capture(s, 1);
-    se_set(s, "sim.duration", 1.0);
+    se_set(s, "sim.duration", 1.0, 0);
     if (!se_init(s)) {
         fprintf(stderr, "c_static: FAIL Decay did not start: %s\n", se_error(s));
         ++failures;

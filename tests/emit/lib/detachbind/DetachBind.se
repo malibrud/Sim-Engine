@@ -1,0 +1,23 @@
+package detachbind;
+
+// §13.3 — SE0463: `detach` on an instance's binding. A binding is the author
+// configuring a child, and it may set any setting, linked or not; `detach`
+// marks an override from outside the model, so here it cuts nothing.
+node DetachBind {
+    outputs { y: double(-); }
+
+    structure {
+        node g : Gain { detach k = 2.0; };
+
+        g.y --> self.y;
+    }
+}
+
+node Gain {
+    settings {
+        base: double(-) = 1.0;
+        k:    double(-) = param.base * 3.0;
+    }
+    outputs { y: double(-); }
+    output() { out.y = param.k; }
+}

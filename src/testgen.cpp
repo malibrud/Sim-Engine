@@ -367,7 +367,8 @@ bool TestGen::run(const std::string& fq, const Source& req_src, Loc req_loc) {
         root.root.loc = def.sec_tests.loc;
     }
     for (const ast::Binding& b : tests.settings)
-        root.bindings.push_back(ast::Binding{b.name, clone_expr(b.value.get()), b.loc});
+        root.bindings.push_back(
+            ast::Binding{b.name, clone_expr(b.value.get()), b.loc, b.detach});
     // A required setting the preamble does not bind still has to be bound for
     // the model to elaborate. A set that supplies it as a column pins it on
     // every row anyway, so its first row's value is as good as any.
@@ -413,6 +414,7 @@ bool TestGen::run(const std::string& fq, const Source& req_src, Loc req_loc) {
     }
 
     elab.set_root_units(binding_);
+    elab.root_block_is_binding();
     Model m;
     if (!elab.run(sim, *src_, ".", m)) return false;
     if (!schedule(diag_, m)) return false;

@@ -1,0 +1,8 @@
+// §13.3 — SE0463: `detach` on an instance's binding, which cuts nothing. See
+// lib/detachbind/DetachBind.se.
+sim DetachBind {
+    root: detachbind.DetachBind {};
+
+    step:     1 (ms);
+    duration: 10 (ms);
+}

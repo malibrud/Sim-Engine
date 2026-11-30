@@ -18,6 +18,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "diag.hpp"
@@ -77,10 +78,29 @@ struct Value {
 // flow-down, so it emits as a literal and the flow-down expression is not run
 // for that setting at all — the same rule at elaboration and at configuration.
 struct Pin {
+    // A constructor, not an aggregate: most pins are made from the first four
+    // alone, and the rest default.
+    Pin(double v = 0.0, ExprCode c = {}, bool k = true, std::string t = {})
+        : value(v), code(std::move(c)), constant(k), text(std::move(t)) {}
+
     double value = 0.0;
     ExprCode code;
     bool constant = true;
     std::string text;      // §5.1b — a string setting's value
+
+    // §13.3 — set when an override put the value here rather than a binding:
+    // the sim file's root block or a settings source. Whether it cuts a link
+    // is only known once the node's own defaults are in scope, so settings_of()
+    // decides, from these.
+    bool overridden = false;
+    bool detach = false;              // written `detach path = …;`
+    const Source* src = nullptr;      // where the override is, for SE0462/SE0463
+    Loc loc;
+    // The parent's binding the override displaced, if there was one. A
+    // non-constant one is a link (§6.9.1); a literal one is not.
+    bool bound = false;
+    ExprCode link;
+    bool link_constant = true;
 };
 
 // One path-addressed override from the sim file's root block or a `.settings`
@@ -91,6 +111,7 @@ struct OverrideEntry {
     const Source* src = nullptr;
     Loc loc;
     bool used = false;
+    bool detach = false;           // §13.3 — `detach path = …;`
 };
 
 class Elaborator {
@@ -107,6 +128,10 @@ public:
     // unlike a sim file's root it may be parametric: the `tests { units {} }`
     // preamble binds its units exactly as an instantiation's arguments would.
     void set_root_units(std::vector<Unit> u) { root_units_ = std::move(u); }
+    // A synthesised root block is the test's author configuring the node under
+    // test, as an instantiation's bindings are, so it cuts nothing that needs a
+    // `detach` (§13.3).
+    void root_block_is_binding() { root_block_binding_ = true; }
     // True once any expression evaluated `sample_rate` or `time_step` — how
     // `sec --test` knows a set reached a rate-derived setting (SE0470).
     bool rate_reached() const { return rate_reached_; }
@@ -131,6 +156,7 @@ public:
 private:
     std::vector<Unit> root_units_;
     bool rate_reached_ = false;
+    bool root_block_binding_ = false;
 
     // ─── The sim file ────────────────────────────────────────────────────────
     bool read_sim_entries(const ast::SimFile& sim, const Source& src, Model& m);
@@ -225,6 +251,11 @@ private:
     void apply_overrides(const NodeInfo* def, const std::string& path,
                          std::map<std::string, Pin>& pinned);
     OverrideEntry* find_override(const std::string& path);
+    // §13.3 — a `detach` with nothing to cut (SE0463). `what` finishes the
+    // note: why there is no link here.
+    void no_link(const Source& src, Loc loc, const std::string& path, const std::string& what);
+    // A `detach` written on a binding: an instance's, or a node test's (SE0463).
+    void detach_in_binding(const Source& src, const ast::Binding& b);
     // §6.4a — an extent on a state or a var. Checks what elaboration CAN
     // check (dimension always; the value only when nothing overridable feeds
     // it) and hands the rest to configuration, where the expression is

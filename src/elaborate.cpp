@@ -958,6 +958,9 @@ bool Elaborator::load_settings_file(const std::string& path, const Source& from,
     for (const ast::Override& o : ast->overrides) {
         // §13.3 — the run's own bindings land on the model, not a node.
         if (!o.path.segs.empty() && o.path.segs[0] == "sim") {
+            if (o.detach)
+                no_link(*src, o.loc, o.path.str(),
+                        "the run's own settings are not linked to anything");
             sim_binding(o, *src, m);
             continue;
         }
@@ -966,6 +969,7 @@ bool Elaborator::load_settings_file(const std::string& path, const Source& from,
         e.value = o.value.get();
         e.src = src.get();
         e.loc = o.loc;
+        e.detach = o.detach;
         overrides_.push_back(e);
     }
     settings_srcs_.push_back(std::move(src));
@@ -1023,6 +1027,26 @@ OverrideEntry* Elaborator::find_override(const std::string& path) {
     return found;
 }
 
+void Elaborator::no_link(const Source& src, Loc loc, const std::string& path,
+                         const std::string& what) {
+    diag_.error("SE0463", src, loc, "`detach` on `" + path + "`, which has no link to cut",
+                "nothing to detach",
+                {note(what + "; `detach` marks an override that cuts a setting off from "
+                             "the binding or derived default that drives it (\xc2\xa7""13.3)"),
+                 help("write `" + path + " = \xe2\x80\xa6;`")});
+    failed_ = true;
+}
+
+void Elaborator::detach_in_binding(const Source& src, const ast::Binding& b) {
+    diag_.error("SE0463", src, b.loc, "`detach` on the binding of `" + b.name + "`",
+                "a binding cuts nothing",
+                {note("a binding is the author configuring a node, and it may set any "
+                      "setting; `detach` marks an override, in a settings source or a "
+                      "sim file's root block, that cuts a linked setting (\xc2\xa7""13.3)"),
+                 help("remove `detach`")});
+    failed_ = true;
+}
+
 void Elaborator::apply_overrides(const NodeInfo* def, const std::string& path,
                                  std::map<std::string, Pin>& pinned) {
     for (const auto& si : def->settings) {
@@ -1063,8 +1087,22 @@ void Elaborator::apply_overrides(const NodeInfo* def, const std::string& path,
                 // setting is simply not run. Evaluated in an empty environment,
                 // so there is nothing it could depend on anyway. An enumerator's
                 // literal is its own spelling (§7.2a), not its number.
-                pinned[lf.key] = Pin{d, (lf.type.enm || lf.type.text) ? v.code : ec_num(d),
-                                     true, v.text};
+                Pin p{d, (lf.type.enm || lf.type.text) ? v.code : ec_num(d), true, v.text};
+                p.overridden = true;
+                p.detach = o->detach;
+                p.src = o->src;
+                p.loc = o->loc;
+                // What the override displaces: the parent's binding, unless an
+                // earlier override (the root block) already displaced it, in
+                // which case the root block's own record of it carries over.
+                auto prev = pinned.find(lf.key);
+                if (prev != pinned.end()) {
+                    p.bound = prev->second.overridden ? prev->second.bound : true;
+                    p.link = prev->second.overridden ? prev->second.link : prev->second.code;
+                    p.link_constant = prev->second.overridden ? prev->second.link_constant
+                                                              : prev->second.constant;
+                }
+                pinned[lf.key] = std::move(p);
             } else {
                 // The override was the diagnostic. `emplace`, so a binding the
                 // parent pinned still stands; only a leaf that nothing else
@@ -1195,6 +1233,24 @@ bool Elaborator::destructure(const Type& target, const ast::Expr* value,
         ok = destructure(field_type(target, rec->fields[i]), supplied[i],
                          key + "." + rec->fields[i].name, decl_loc, src, what, out) && ok;
     return ok;
+}
+
+// §13.3 — the settings an expression reads, root-relative, in order of first
+// appearance: what a linked setting is linked to. `ticks` puts each in
+// backticks, for a diagnostic.
+static std::string link_names(const ExprCode& code, bool ticks) {
+    std::vector<std::string> seen;
+    for (const ExprTok& t : code) {
+        if (t.kind != ExprTok::Kind::Param) continue;
+        const std::string n = t.owner.empty() ? t.text : t.owner + "." + t.text;
+        if (std::find(seen.begin(), seen.end(), n) == seen.end()) seen.push_back(n);
+    }
+    std::string out;
+    for (std::size_t i = 0; i < seen.size(); ++i) {
+        if (i) out += i + 1 == seen.size() ? " and " : ", ";
+        out += ticks ? "`" + seen[i] + "`" : seen[i];
+    }
+    return out.empty() ? std::string("an expression") : out;
 }
 
 bool Elaborator::settings_of(const NodeInfo* def,
@@ -1345,6 +1401,67 @@ bool Elaborator::settings_of(const NodeInfo* def,
 
     for (const Leafling& lf : leaves) ok = visit(lf) && ok;
 
+    // §13.3 — an override cuts a link when what it displaced reads another
+    // setting: the parent's binding if there was one, or else this node's own
+    // default. That has to be written `detach` (SE0462), and a `detach` that
+    // cuts nothing is refused (SE0463). A cut setting stays linked in the
+    // generated code — the link is emitted and the override's value becomes a
+    // preset pin — so a later override at configuration needs `detach` too.
+    auto reads_param = [](const ast::Expr* root) {
+        std::vector<const ast::Expr*> work{root};
+        while (!work.empty()) {
+            const ast::Expr* e = work.back();
+            work.pop_back();
+            if (!e) continue;
+            if (e->kind == ast::Expr::Kind::Param) return true;
+            work.push_back(e->lhs.get());
+            work.push_back(e->rhs.get());
+            for (const ast::ExprPtr& arg : e->args) work.push_back(arg.get());
+        }
+        return false;
+    };
+    std::map<std::string, ExprCode> cut;
+    for (const Leafling& lf : leaves) {
+        auto pit = pinned.find(lf.key);
+        if (pit == pinned.end() || !pit->second.overridden) continue;
+        const Pin& p = pit->second;
+        bool linked = false;
+        ExprCode link;
+        if (p.bound) {
+            linked = !p.link_constant;
+            link = p.link;
+        } else if (lf.expr && !lf.errored && reads_param(lf.expr)) {
+            Value v;
+            double d = 0.0;
+            ExprCode code;
+            if (eval_at(lf.expr, lf.type, def_src, env, v) &&
+                coerce(v, lf.type, def_src, lf.loc, ("setting `" + lf.key + "`").c_str(), d,
+                       &code)) {
+                linked = !v.constant;
+                link = std::move(code);
+            }
+        }
+        const std::string full = sub(settings_path_, lf.key);
+        if (linked && !p.detach) {
+            const std::string names = link_names(link, true);
+            diag_.error("SE0462", *p.src, p.loc,
+                        "override of `" + full + "` cuts its link to " + names,
+                        "a linked setting",
+                        {note(std::string(p.bound ? "its binding in the parent reads "
+                                                  : "its default reads ") +
+                              names + "; overridden, it stops following, and a later "
+                                      "change there no longer reaches it (\xc2\xa7""13.3)"),
+                         help("mark the cut: `detach " + full + " = \xe2\x80\xa6;`")});
+            failed_ = true;
+        } else if (!linked && p.detach) {
+            no_link(*p.src, p.loc, full,
+                    p.bound ? "its binding in the parent is a literal"
+                    : lf.expr ? "its default is a literal"
+                              : "it has no default, and nothing binds it");
+        }
+        if (linked) cut[lf.key] = std::move(link);
+    }
+
     slots_.clear();
     for (const Leafling& lf : leaves) {
         SettingValue sv;
@@ -1384,7 +1501,13 @@ bool Elaborator::settings_of(const NodeInfo* def,
         slot.capacity = sv.capacity;
         slot.text = sv.text;
         auto r = resolved.find(lf.key);
-        if (r != resolved.end()) {
+        auto c = cut.find(lf.key);
+        if (c != cut.end()) {
+            slot.expr = c->second;
+            slot.constant = false;
+            slot.preset = true;
+            slot.preset_expr = r != resolved.end() ? r->second.code : ExprCode{};
+        } else if (r != resolved.end()) {
             slot.expr = r->second.code;
             slot.constant = r->second.constant;
         } else {
@@ -1392,6 +1515,8 @@ bool Elaborator::settings_of(const NodeInfo* def,
             // the program still needs a well-formed entry to stay emittable.
             slot.expr = sv.is_text ? ec_lit("std::string_view()") : ec_num(sv.value);
         }
+        slot.linked = !slot.constant;
+        if (slot.linked) slot.link = link_names(slot.expr, false);
         slots_.push_back(std::move(slot));
 
         out.push_back(std::move(sv));
@@ -1606,6 +1731,7 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
             std::map<std::string, Pin> child_pinned;
             std::set<std::string> bound;
             for (const ast::Binding& b : inst.bindings) {
+                if (b.detach) detach_in_binding(def_src, b);
                 const NodeInfo::SettingInfo* target = child->setting(b.name);
                 if (!target) {
                     std::vector<Attachment> att;
@@ -1710,6 +1836,9 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
         // §13.4 — an IC override rides the SAME channel as a setting.
         known_setting_paths_.push_back(sub(path, st.name));
         if (OverrideEntry* o = find_override(sub(path, st.name))) {
+            if (o->detach)
+                no_link(*o->src, o->loc, o->path,
+                        "a state's initial value is not linked to anything");
             if (slot.extent.present) {
                 // §6.4a — there is no path naming the whole array. §7 has
                 // no aggregate value to assign to it, and the declared default
@@ -1740,6 +1869,9 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
                 std::size_t index = 0;
                 if (!split_index(o.path, seg, index) || seg != base) continue;
                 o.used = true;
+                if (o.detach)
+                    no_link(*o.src, o.loc, o.path,
+                            "a state's initial value is not linked to anything");
                 StateSlot::ElementIC ic;
                 ic.index = index;
                 Value v;
@@ -3178,6 +3310,7 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
     std::map<std::string, Pin> pinned;
     std::set<std::string> bound;
     for (const ast::Binding& b : root_entry->bindings) {
+        if (b.detach && root_block_binding_) detach_in_binding(sim_src, b);
         const NodeInfo::SettingInfo* target = m.root->setting(b.name);
         if (!target) {
             diag_.error("SE0441", sim_src, b.loc,
@@ -3211,15 +3344,23 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
             ExprCode code;
             if (eval_at(lf.expr, lf.type, sim_src, Env{}, v) &&
                 coerce(v, lf.type, sim_src, lf.loc, ("setting `" + lf.key + "`").c_str(),
-                       d, &code))
+                       d, &code)) {
                 // The root block is evaluated in an empty environment — there is
                 // no enclosing node whose settings it could read — so it always
-                // folds.
-                pinned[lf.key] = Pin{d, std::move(code), v.constant, v.text};
-            else
+                // folds. It is an override (§13.3's third writer), not a
+                // binding: the root has no parent, so what it may cut is a
+                // derived default, and settings_of() decides.
+                Pin p{d, std::move(code), v.constant, v.text};
+                p.overridden = !root_block_binding_;
+                p.detach = b.detach;
+                p.src = &sim_src;
+                p.loc = b.loc;
+                pinned[lf.key] = std::move(p);
+            } else {
                 // Bound but not evaluable: inert, as for a bad brace list above,
                 // so a required leaf is not reported again as SE0420.
                 pinned.emplace(lf.key, Pin{0.0, ec_num(0.0), true, {}});
+            }
         }
     }
 

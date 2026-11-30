@@ -474,6 +474,7 @@ private:
     void mark_sections(Sections& s, const Leaf& leaf, const char* indent);
     bool minor_step_output(const Leaf& leaf) const;
     static bool has_next(const Leaf& leaf);
+    bool any_preset() const;   // §13.3 — a `detach` the generator saw
     bool any_next() const;
     bool jumps_continuous() const;
 
@@ -1173,6 +1174,14 @@ bool Emitter::minor_step_output(const Leaf& leaf) const {
 
 // Whether this leaf has a `next()` to run. A node that declares none gets no
 // `Next` view, no binding and no call.
+// §13.3 — whether the generator saw any `detach`, and so writes the
+// function that pins those settings before the first resolve.
+bool Emitter::any_preset() const {
+    for (const SettingSlot& s : m_.settings)
+        if (s.preset) return true;
+    return false;
+}
+
 bool Emitter::has_next(const Leaf& leaf) { return leaf.node->method(ast::Method::Which::Next); }
 
 bool Emitter::any_next() const {
@@ -1198,8 +1207,11 @@ void Emitter::sim_members() {
     o_ << "    // ---- lifecycle " << std::string(57, '-') << "\n";
     o_ << "    //  The public Sim forwards here. start() is Sim::init(): it takes the\n";
     o_ << "    //  host's settings, configures, and runs every node's init().\n";
+    // §13.3 — a `detach` the generator saw is pinned before the first resolve,
+    // so the setting keeps its link in the binary and only this value stands.
+    const char* preset = any_preset() ? "detach_at_generation(); " : "";
     if (!m_.dynamic_states) {
-        o_ << "    Impl() { bind(); resolve_settings(); publish_settings(); }\n";
+        o_ << "    Impl() { bind(); " << preset << "resolve_settings(); publish_settings(); }\n";
     } else {
         // §15.5a — the block sizes are not known until configuration, so
         // the constructor cannot bind what does not exist yet. It configures,
@@ -1207,7 +1219,7 @@ void Emitter::sim_members() {
         o_ << "    //  This model has array-shaped states (§6.4a), so its block sizes are a\n";
         o_ << "    //  CONFIGURATION result: start() sizes the buffers after configure()\n";
         o_ << "    //  and hands them to bind_state() (§15.5a).\n";
-        o_ << "    Impl() { bind(); configure(); publish_settings(); }\n";
+        o_ << "    Impl() { bind(); " << preset << "configure(); publish_settings(); }\n";
         o_ << "    void configure();                        // §6.2b steps 1-4\n";
         o_ << "    std::size_t state_size() const { return n_states; }\n";
         if (m_.n_disc_arr_slots)
@@ -1664,6 +1676,7 @@ void Emitter::sim_members() {
         }
     }
     o_ << "\n    void resolve_settings();\n";
+    if (any_preset()) o_ << "    void detach_at_generation();\n";
     o_ << "\n    void bind();\n";
     o_ << "    void apply_initial_conditions();\n";
     o_ << "    void output_pass();\n";
@@ -1706,9 +1719,9 @@ void Emitter::sim_members() {
     o_ << "    std::vector<Sim::SettingInfo> settings_list();\n";
     o_ << "    double      get(const char* path);\n";
     o_ << "    const char* get_text(const char* path);\n";
-    o_ << "    bool        set(const char* path, double value);\n";
-    o_ << "    bool        set(const char* path, const char* value);\n";
-    o_ << "    bool        set_text(const std::string& path, const std::string& value);\n";
+    o_ << "    bool        set(const char* path, double value, bool detach);\n";
+    o_ << "    bool        set(const char* path, const char* value, bool detach);\n";
+    o_ << "    bool        set_text(const std::string& path, const std::string& value, bool detach);\n";
 }
 
 // The C++ object holding a node's settings. A leaf keeps them in its own
@@ -1787,6 +1800,34 @@ void Emitter::sim_resolve_settings() {
            << col(rhs_of(s) + ";", wv) << "  // " << s.unit.str() << "\n";
     }
 
+    o_ << "}\n";
+
+    // §13.3 — the sim file or a settings source `sec` saw detached these. The
+    // link above stays, so the binary still knows each is linked and a later
+    // override needs `detach` as this one did; the pin keeps it from running.
+    if (!any_preset()) return;
+    o_ << "\n// Detached by the sim file or a settings source at generation (§13.3): the\n";
+    o_ << "// link stays in resolve_settings(), and the pin keeps this value instead.\n";
+    o_ << "void Sim::Impl::detach_at_generation() {\n";
+    std::size_t wl = 0, wp = 0, wr = 0;
+    for (std::size_t i = 0; i < m_.settings.size(); ++i) {
+        const SettingSlot& s = m_.settings[i];
+        if (!s.preset) continue;
+        SettingSlot lit = s;
+        lit.expr = s.preset_expr;
+        wl = std::max(wl, param_base(s.owner).size() + s.name.size() + 1);
+        wp = std::max(wp, std::to_string(i).size());
+        wr = std::max(wr, rhs_of(lit).size() + 1);
+    }
+    for (std::size_t i = 0; i < m_.settings.size(); ++i) {
+        const SettingSlot& s = m_.settings[i];
+        if (!s.preset) continue;
+        SettingSlot lit = s;
+        lit.expr = s.preset_expr;
+        o_ << "    " << pad("se_pin_[" + std::to_string(i) + "]", wp + 9) << " = true;  "
+           << pad(param_base(s.owner) + "." + s.name, wl) << " = " << pad(rhs_of(lit) + ";", wr)
+           << "  // cut from " << s.link << "\n";
+    }
     o_ << "}\n";
 }
 
@@ -2956,6 +2997,16 @@ void Emitter::sim_public_glue() {
                << ";\n";
             continue;
         }
+        if (s.linked) {
+            // §13.3 — a struct edit cannot say `detach`, so it cannot cut.
+            o_ << "    if (" << a << " != " << b << " && refused.empty())\n";
+            o_ << "        refused = " << quote(s.path + " follows " + s.link +
+                                                ", and overriding it cuts that link, so it is set "
+                                                "with set(path, value, Cut::Detach) and not "
+                                                "through settings() (§13.3)")
+               << ";\n";
+            continue;
+        }
         o_ << "    if (" << a << " != " << b << ") {\n";
         o_ << "        " << param_base(s.owner) << "." << s.name << " = " << a << ";\n";
         o_ << "        se_pin_[" << i << "] = true;\n";
@@ -3109,7 +3160,8 @@ void Emitter::sim_inputs_file() {
             c.push_back(e ? table(e) + ", " + std::to_string(e->values.size()) + ","
                           : std::string("nullptr, 0,"));
             c.push_back("false,");
-            c.push_back(std::to_string(p.type.text ? p.type.capacity : 0) + "},");
+            c.push_back(std::to_string(p.type.text ? p.type.capacity : 0) + ",");
+            c.push_back("nullptr},");
             cells.push_back(c);
         }
         std::vector<std::size_t> w(cells.front().size(), 0);
@@ -3118,7 +3170,7 @@ void Emitter::sim_inputs_file() {
         o_ << "    using K = se_rt::RowKind;\n";
         o_ << "    static const se_rt::SettingRow rows[] = {\n";
         o_ << "        // path, kind (unused), type, unit, {m kg s A K mol cd rad}, scale,\n";
-        o_ << "        // offset, enumerators, structural (unused), capacity\n";
+        o_ << "        // offset, enumerators, structural (unused), capacity, link (unused)\n";
         for (const auto& c : cells) {
             o_ << "        ";
             for (std::size_t k = 0; k < c.size(); ++k)
@@ -3308,7 +3360,10 @@ void Emitter::sim_settings_source() {
             const bool structural =
                 r.kind == LoadRow::Kind::Setting && m_.settings[r.setting].structural;
             c.push_back(std::string(structural ? "true" : "false") + ",");
-            c.push_back(std::to_string(text_of(r) ? text_of(r)->capacity : 0) + "},");
+            c.push_back(std::to_string(text_of(r) ? text_of(r)->capacity : 0) + ",");
+            const bool linked = r.kind == LoadRow::Kind::Setting && m_.settings[r.setting].linked;
+            c.push_back((linked ? quote(m_.settings[r.setting].link) : std::string("nullptr")) +
+                        "},");
             cells.push_back(c);
         }
         std::vector<std::size_t> w(cells.front().size(), 0);
@@ -3317,7 +3372,8 @@ void Emitter::sim_settings_source() {
         o_ << "    using K = se_rt::RowKind;\n";
         o_ << "    static const se_rt::SettingRow rows[] = {\n";
         o_ << "        // path, kind, type, unit, {m kg s A K mol cd rad}, scale, offset,\n";
-        o_ << "        // enumerators, structural, capacity (a string's, in bytes)\n";
+        o_ << "        // enumerators, structural, capacity (a string's, in bytes),\n";
+        o_ << "        // link (what a linked setting follows; an override cuts it, §13.3)\n";
         for (const auto& c : cells) {
             o_ << "        ";
             for (std::size_t k = 0; k < c.size(); ++k)
@@ -3524,7 +3580,7 @@ void Emitter::sim_settings_source() {
     o_ << "        texts[r] = text_of(r);\n";
     o_ << "    }\n";
     o_ << "    se_dump_ = se_rt::dump_source(" << quote(m_.name)
-       << ", rows, n, values.data(), se_ic_elements_, texts.data()) +\n"
+       << ", rows, n, values.data(), se_ic_elements_, texts.data(), se_pin_.data()) +\n"
           "               se_rt::dump_run(se_config_);\n";
     o_ << "    return se_dump_.c_str();\n";
     o_ << "}\n";
@@ -3550,6 +3606,7 @@ void Emitter::sim_settings_source() {
     o_ << "        s.unit = rows[r].unit;\n";
     o_ << "        s.type = rows[r].type;\n";
     o_ << "        s.structural = rows[r].structural;\n";
+    o_ << "        s.linked = rows[r].link != nullptr;\n";
     if (any_element) {
         o_ << "        if (rows[r].kind == se_rt::RowKind::Element) {   // one row per element\n";
         o_ << "            for (std::size_t i = 0; i < element_extent(r); ++i) {\n";
@@ -3641,7 +3698,7 @@ void Emitter::sim_settings_source() {
 
     o_ << "\n// In the canonical unit. A finite type's value is written as the name of\n";
     o_ << "// its enumerator, so the reader checks it as it checks any other.\n";
-    o_ << "bool Sim::Impl::set(const char* path, double value) {\n";
+    o_ << "bool Sim::Impl::set(const char* path, double value, bool detach) {\n";
     o_ << "    if (!configuring(\"set\")) return false;\n";
     o_ << "    const std::string p = path ? path : \"\";\n";
     o_ << "    const std::string stem = p.substr(0, p.find('['));\n";
@@ -3656,16 +3713,16 @@ void Emitter::sim_settings_source() {
     o_ << "        if (stem != rows[r].path || !rows[r].enumerators) continue;\n";
     o_ << "        for (std::size_t k = 0; k < rows[r].n_enumerators; ++k)\n";
     o_ << "            if (static_cast<double>(rows[r].enumerators[k].value) == value)\n";
-    o_ << "                return set_text(p, rows[r].enumerators[k].name);\n";
+    o_ << "                return set_text(p, rows[r].enumerators[k].name, detach);\n";
     o_ << "        se_call_error_ = p + \": \" + se_rt::source_number(value) + \" is not a value of \" +\n";
     o_ << "                         rows[r].type;\n";
     o_ << "        return false;\n";
     o_ << "    }\n";
-    o_ << "    return set_text(p, se_rt::source_number(value));\n";
+    o_ << "    return set_text(p, se_rt::source_number(value), detach);\n";
     o_ << "}\n";
 
     o_ << "\n// As a source line would have it: \"340 (kg)\", \"0.34 (t)\", \"CONNECTED\".\n";
-    o_ << "bool Sim::Impl::set(const char* path, const char* value) {\n";
+    o_ << "bool Sim::Impl::set(const char* path, const char* value, bool detach) {\n";
     o_ << "    if (!configuring(\"set\")) return false;\n";
     o_ << "    const std::string v = value ? value : \"\";\n";
     o_ << "    // §5.1b — at a string setting the value is the text itself, quotes,\n";
@@ -3676,19 +3733,20 @@ void Emitter::sim_settings_source() {
     o_ << "    const se_rt::SettingRow* rows = setting_rows(n);\n";
     o_ << "    for (std::size_t r = 0; r < n; ++r)\n";
     o_ << "        if (p == rows[r].path && se_rt::is_text_row(rows[r]))\n";
-    o_ << "            return set_text(p, se_rt::source_string(v));\n";
+    o_ << "            return set_text(p, se_rt::source_string(v), detach);\n";
     o_ << "    if (v.find(';') != std::string::npos || v.find('\\n') != std::string::npos) {\n";
     o_ << "        se_call_error_ = std::string(path ? path : \"\") + \": one value, as `340 (kg)`\";\n";
     o_ << "        return false;\n";
     o_ << "    }\n";
-    o_ << "    return set_text(path ? path : \"\", v);\n";
+    o_ << "    return set_text(path ? path : \"\", v, detach);\n";
     o_ << "}\n";
 
     o_ << "\n// One binding, read and checked as a source's would be, then applied as a\n";
-    o_ << "// later writer (§13.3). A refused one changes nothing.\n";
-    o_ << "bool Sim::Impl::set_text(const std::string& path, const std::string& value) {\n";
+    o_ << "// later writer (§13.3). A refused one changes nothing. `detach` is the\n";
+    o_ << "// source's `detach`: it cuts a linked setting, and only a linked one.\n";
+    o_ << "bool Sim::Impl::set_text(const std::string& path, const std::string& value, bool detach) {\n";
     o_ << "    if (!se_load_error_.empty()) return false;   // a refused source stands\n";
-    o_ << "    const std::string text = path + \" = \" + value + \";\";\n";
+    o_ << "    const std::string text = (detach ? \"detach \" : \"\") + path + \" = \" + value + \";\";\n";
     o_ << "    se_rt::SourceReader reader(text.c_str(), \"set\", false);\n";
     o_ << "    std::vector<se_rt::Assignment> got;\n";
     o_ << "    std::vector<se_rt::RunEdit> edits;\n";
@@ -3750,8 +3808,10 @@ void Emitter::sim_facade() {
     o_ << "std::vector<Sim::SettingInfo> Sim::settings_list() { return impl_->settings_list(); }\n";
     o_ << "double        Sim::get(const char* path) const { return impl_->get(path); }\n";
     o_ << "const char*   Sim::get_text(const char* path) const { return impl_->get_text(path); }\n";
-    o_ << "bool          Sim::set(const char* path, double v) { return impl_->set(path, v); }\n";
-    o_ << "bool          Sim::set(const char* path, const char* v) { return impl_->set(path, v); }\n";
+    o_ << "bool          Sim::set(const char* path, double v, Cut c) "
+          "{ return impl_->set(path, v, c == Cut::Detach); }\n";
+    o_ << "bool          Sim::set(const char* path, const char* v, Cut c) "
+          "{ return impl_->set(path, v, c == Cut::Detach); }\n";
     o_ << "double              Sim::time() const       "
           "{ return static_cast<double>(tick_index()) * step_seconds; }\n";
     o_ << "Sim::RealtimeStats  Sim::realtime_stats() const {\n";
@@ -4019,7 +4079,12 @@ void Emitter::public_class() {
     o_ << "        double      value = 0.0;        // in `unit`; an enumerator's value; NaN for text\n";
     o_ << "        std::string text;               // a string setting's value (§5.1b)\n";
     o_ << "        bool        structural = false; // listed, never settable (§6.2)\n";
+    o_ << "        bool        linked = false;     // follows another setting; set it with\n";
+    o_ << "                                        // Cut::Detach (§13.3)\n";
     o_ << "    };\n";
+    o_ << "    //  Overriding a linked setting cuts it off from what it follows, and\n";
+    o_ << "    //  the cut is said: Cut::Detach, as `detach` says it in a source.\n";
+    o_ << "    enum class Cut { None, Detach };\n";
     o_ << "    //  One channel the run can record (§13.5), and whether it is selected.\n";
     o_ << "    struct ChannelInfo {\n";
     o_ << "        std::string path;               // \"whl.state.omega\", \"bw.state.w1[3]\"\n";
@@ -4068,14 +4133,16 @@ void Emitter::public_class() {
     o_ << "    const char* list_signals();\n\n";
     o_ << "    //  The same paths one at a time (§14.1). get() and set(path, double)\n";
     o_ << "    //  speak the canonical unit; set(path, text) takes what a source line\n";
-    o_ << "    //  would, \"340 (kg)\" or an enumerator. A refused set() returns false,\n";
-    o_ << "    //  changes nothing, and does not stop the run; error() says why, and\n";
-    o_ << "    //  get() of a path the model does not have is NaN.\n";
+    o_ << "    //  would, \"340 (kg)\" or an enumerator. A linked setting takes\n";
+    o_ << "    //  Cut::Detach, and only a linked one does (§13.3). A refused set()\n";
+    o_ << "    //  returns false, changes nothing, and does not stop the run; error()\n";
+    o_ << "    //  says why, and get() of a path the model does not have is NaN.\n";
     o_ << "    std::vector<SettingInfo> settings_list();\n";
     o_ << "    double        get(const char* path) const;\n";
     o_ << "    const char*   get_text(const char* path) const;   // a string setting (§5.1b)\n";
-    o_ << "    bool          set(const char* path, double value);\n";
-    o_ << "    bool          set(const char* path, const char* value);   // a string: as it is\n\n";
+    o_ << "    bool          set(const char* path, double value, Cut cut = Cut::None);\n";
+    o_ << "    bool          set(const char* path, const char* value,   // a string: as it is\n";
+    o_ << "                      Cut cut = Cut::None);\n\n";
     o_ << "    //  The recording one line of a `record` section at a time (§13.5):\n";
     o_ << "    //  record() is `path;`, unrecord() is `-path;`, record_clear() is\n";
     o_ << "    //  `clear;`. A refused call returns false, changes nothing, and does\n";
@@ -4371,7 +4438,7 @@ std::string Emitter::main_cpp() {
     const std::vector<std::size_t> rs = root_settings();
     const SettingSlot* example = nullptr;
     for (std::size_t i : rs)
-        if (!m_.settings[i].structural) {
+        if (!m_.settings[i].structural && !m_.settings[i].linked) {
             example = &m_.settings[i];
             break;
         }
@@ -5128,7 +5195,10 @@ std::string Emitter::topology_json(const Topo& topo) const {
         t << (k ? ",\n " : "\n ") << "{\"path\": " << jstr(s.path) << ", \"owner\": " << jstr(s.owner)
           << ", \"name\": " << jstr(s.name) << ", \"unit\": " << jstr(s.unit.str())
           << ", \"value\": " << jstr(shown(s))
-          << ", \"from\": " << (s.constant ? std::string("null") : jstr(derived_from(s.expr)))
+          // §13.3 — a detached setting keeps its link in the code, but its
+          // value is the override's: it is derived from nothing.
+          << ", \"from\": " << (s.constant || s.preset ? std::string("null")
+                                                       : jstr(derived_from(s.expr)))
           << ", \"structural\": " << jbool(s.structural) << "}";
     }
     t << (m_.settings.empty() ? "]\n" : "\n]\n");
@@ -5252,7 +5322,10 @@ std::string Emitter::manifest() {
     for (const SettingSlot& s : m_.settings) {
         t << col("", 10) << col(s.path, 24) << col(s.is_text ? "string" : s.unit.str(), 12) << "= "
           << shown(s);
-        if (!s.constant) t << "   <- " << derived_from(s.expr);
+        // §13.3 — detached: the value is the override's, and the link it would
+        // follow is named so a reader sees what was cut.
+        if (s.preset) t << "   detached from " << s.link;
+        else if (!s.constant) t << "   <- " << derived_from(s.expr);
         t << "\n";
     }
 
@@ -5673,7 +5746,7 @@ const char* se_sim_h() {
  *  se_step_seconds(), and the ports.
  *
  *      se_sim* s = se_create();
- *      se_set(s, "whl.radius", 0.32);                  1. configure
+ *      se_set(s, "whl.radius", 0.32, 0);               1. configure
  *      if (!se_init(s)) { ...se_error(s)... }          2. start
  *      while (!se_done(s)) {                           3. step
  *          se_set_inputs(s, in, se_input_count());
@@ -5697,7 +5770,7 @@ const char* se_sim_h() {
 
 #include <stdint.h>
 
-#define SE_ABI_VERSION 1
+#define SE_ABI_VERSION 2
 
 #if defined(_WIN32)
 #  if defined(SE_BUILD_DLL)
@@ -5740,6 +5813,7 @@ const char* se_sim_h() {
 #  define se_setting_unit         SE_NAME(se_setting_unit)
 #  define se_setting_type         SE_NAME(se_setting_type)
 #  define se_setting_structural   SE_NAME(se_setting_structural)
+#  define se_setting_linked       SE_NAME(se_setting_linked)
 #  define se_get                  SE_NAME(se_get)
 #  define se_get_text             SE_NAME(se_get_text)
 #  define se_set                  SE_NAME(se_set)
@@ -5832,11 +5906,15 @@ SE_API int         se_setting_kind(se_sim* s, int i);   /* 0 setting, 1 initial,
 SE_API const char* se_setting_unit(se_sim* s, int i);   /* canonical; "-" for none */
 SE_API const char* se_setting_type(se_sim* s, int i);   /* double, int, bool, string, a finite type */
 SE_API int         se_setting_structural(se_sim* s, int i);
+SE_API int         se_setting_linked(se_sim* s, int i);  /* follows another; needs SE_DETACH */
 SE_API double      se_get(se_sim* s, const char* path);              /* NaN if unknown, or text */
 SE_API const char* se_get_text(se_sim* s, const char* path);         /* a string; NULL if not one */
-SE_API int         se_set(se_sim* s, const char* path, double value);  /* canonical unit */
-SE_API int         se_set_text(se_sim* s, const char* path, const char* value); /* "340 (kg)";
-                                                     a string setting takes its text as it is */
+/* `flags`: 0, or SE_DETACH to cut a linked setting from what it follows, as
+   `detach` does in a source (section 13.3). It is refused on any other. */
+#define SE_DETACH 1
+SE_API int         se_set(se_sim* s, const char* path, double value, int flags);  /* canonical unit */
+SE_API int         se_set_text(se_sim* s, const char* path, const char* value, int flags);
+                                         /* "340 (kg)"; a string setting takes its text as it is */
 
 /* Every channel the run can record, and whether it is selected. */
 SE_API int         se_channel_count(se_sim* s);
@@ -6217,6 +6295,8 @@ std::string Emitter::c_layer() {
     o << "    return i >= 0 && static_cast<std::size_t>(i) < list.size() ? &list[static_cast<std::size_t>(i)]\n";
     o << "                                                             : nullptr;\n";
     o << "}\n\n";
+    o << "// §13.3 — se_set's flags, as the Sim's own Cut.\n";
+    o << "Sim::Cut cut_of(int flags) { return (flags & SE_DETACH) ? Sim::Cut::Detach : Sim::Cut::None; }\n\n";
     o << "}  // namespace\n";
     if (!ns.empty()) o << "}  // namespace " << ns << "\n";
     o << "\n";
@@ -6226,7 +6306,8 @@ std::string Emitter::c_layer() {
     if (!ns.empty()) {
         o << "using " << q << "Sim;\n";
         o << "using " << q << "self;\n";
-        o << "using " << q << "guard;\n\n";
+        o << "using " << q << "guard;\n";
+        o << "using " << q << "cut_of;\n\n";
     }
     o << "extern \"C\" {\n\n";
 
@@ -6291,6 +6372,7 @@ std::string Emitter::c_layer() {
     field("setting_unit", "settings", "const char*", "r->unit.c_str()", "\"\"");
     field("setting_type", "settings", "const char*", "r->type.c_str()", "\"\"");
     field("setting_structural", "settings", "int", "r->structural ? 1 : 0", "0");
+    field("setting_linked", "settings", "int", "r->linked ? 1 : 0", "0");
     o << "double se_get(se_sim* s, const char* path) {\n";
     o << "    return guard(s, std::nan(\"\"), [&] { return self(s).sim.get(path ? path : \"\"); });\n";
     o << "}\n";
@@ -6298,14 +6380,16 @@ std::string Emitter::c_layer() {
     o << "    return guard(s, static_cast<const char*>(nullptr),\n";
     o << "                 [&] { return self(s).sim.get_text(path ? path : \"\"); });\n";
     o << "}\n";
-    o << "int se_set(se_sim* s, const char* path, double value) {\n";
-    o << "    self(s).error.clear();\n";
-    o << "    return guard(s, 0, [&] { return self(s).sim.set(path ? path : \"\", value) ? 1 : 0; });\n";
-    o << "}\n";
-    o << "int se_set_text(se_sim* s, const char* path, const char* value) {\n";
+    o << "int se_set(se_sim* s, const char* path, double value, int flags) {\n";
     o << "    self(s).error.clear();\n";
     o << "    return guard(s, 0, [&] {\n";
-    o << "        return self(s).sim.set(path ? path : \"\", value ? value : \"\") ? 1 : 0;\n";
+    o << "        return self(s).sim.set(path ? path : \"\", value, cut_of(flags)) ? 1 : 0;\n";
+    o << "    });\n";
+    o << "}\n";
+    o << "int se_set_text(se_sim* s, const char* path, const char* value, int flags) {\n";
+    o << "    self(s).error.clear();\n";
+    o << "    return guard(s, 0, [&] {\n";
+    o << "        return self(s).sim.set(path ? path : \"\", value ? value : \"\", cut_of(flags)) ? 1 : 0;\n";
     o << "    });\n";
     o << "}\n\n";
 

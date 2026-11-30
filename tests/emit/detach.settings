@@ -1,0 +1,5 @@
+// §13.3 — a binding that reads the parent, and a derived default, both cut,
+// and a setting nothing drives, changed as any setting is.
+total = 8.0 (kg);
+detach c.m    = 6.0 (kg);
+detach c.half = 0.5 (kg);

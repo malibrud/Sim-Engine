@@ -1367,6 +1367,7 @@ struct SettingRow {
     std::size_t n_enumerators;
     bool structural;         // fixed at generation (section 6.2); refused on load
     std::size_t capacity;    // a string's, in bytes (section 5.1b); 0 for anything else
+    const char* link;        // a linked setting: what it follows (section 13.3); else null
 };
 
 // Section 5.1b: whether a row holds text.
@@ -1960,6 +1961,23 @@ private:
         std::string path, shown;
         bool indexed = false;
         std::size_t index = 0;
+        // Section 13.3: `detach path = value;` marks a cut. Contextual: a path
+        // that starts with a setting named `detach` goes on with `.`, `[` or
+        // `=`, never with another name.
+        bool detach = false;
+        if (s_.compare(i_, 6, "detach") == 0 && i_ + 6 < s_.size() &&
+            !ident_char(s_[i_ + 6], false) && s_[i_ + 6] != '.' && s_[i_ + 6] != '[') {
+            const std::size_t save = i_;
+            const int save_line = line_;
+            i_ += 6;
+            if (!blank()) return false;
+            if (i_ < s_.size() && ident_char(s_[i_], true)) {
+                detach = true;
+            } else {
+                i_ = save;
+                line_ = save_line;
+            }
+        }
         if (!read_path(path, indexed, index, shown)) return false;
 
         if (!blank()) return false;
@@ -2040,6 +2058,19 @@ private:
             return fail(shown, "not an array state, so it takes no index");
         if (row->structural)
             return fail(shown, "structural: it was fixed when the model was generated (section 6.2)");
+        // Section 13.3: overriding a linked setting cuts it off from what it
+        // follows, and a cut is marked; a mark with nothing to cut is refused.
+        if (row->link && !detach)
+            return fail(shown, std::string("follows ") + row->link +
+                                   ", and overriding it cuts that link, so the cut is marked: " +
+                                   (located_ ? "`detach " + path + " = ...;`"
+                                             : std::string("set it with Cut::Detach, or SE_DETACH "
+                                                           "from C")) +
+                                   " (section 13.3)");
+        if (!row->link && detach)
+            return fail(shown, row->kind == RowKind::Setting
+                                   ? "nothing drives it, so there is no link to detach (section 13.3)"
+                                   : "not a setting, so there is no link to detach (section 13.3)");
         a.index = index;
 
         // The value. Section 5.1b: text goes only to text, and must fit.
@@ -2159,12 +2190,17 @@ inline std::string source_string(const std::string& s) {
 // Section 14.1's dump. `values[r]` is row r's current value for a Setting or
 // Initial row and is unused for an Element row, whose bound elements arrive
 // in `elements` instead: an array's uniform default has no path to write.
+// `pins[r]` says a Setting row was overridden (a setting's row is its pin):
+// a linked one is then written `detach`, and a linked one that still follows
+// its link is written as a comment, since loading it would cut the link.
 inline std::string dump_source(const char* title, const SettingRow* rows, std::size_t n,
                                const double* values, const std::vector<Assignment>& elements,
-                               const std::string* texts = nullptr) {
+                               const std::string* texts = nullptr, const bool* pins = nullptr) {
+    enum How { Plain, Structural, Detached, Follows };
     struct Line {
         std::string path, value;
-        bool structural;
+        How how;
+        std::string link;
     };
     auto text = [&](const SettingRow& r, double v) {
         if (is_text_row(r)) return source_string(texts ? texts[&r - rows] : std::string());
@@ -2179,15 +2215,21 @@ inline std::string dump_source(const char* title, const SettingRow* rows, std::s
     std::vector<Line> settings, initial, run;
     for (std::size_t r = 0; r < n; ++r) {
         if (rows[r].kind == RowKind::Element) continue;
-        Line l{rows[r].path, text(rows[r], values[r]), rows[r].structural};
+        const How how = rows[r].structural ? Structural
+                        : !rows[r].link     ? Plain
+                        : pins && pins[r]   ? Detached
+                                            : Follows;
+        Line l{rows[r].path, text(rows[r], values[r]), how, rows[r].link ? rows[r].link : ""};
         (rows[r].kind == RowKind::Setting   ? settings
          : rows[r].kind == RowKind::Initial ? initial
                                             : run).push_back(l);
     }
     for (const Assignment& e : elements)
         initial.push_back(Line{std::string(rows[e.row].path) + "[" + std::to_string(e.index) + "]",
-                               text(rows[e.row], e.value), false});
+                               text(rows[e.row], e.value), Plain, ""});
     // The model's values share one column; the run's own line keeps to itself.
+    // A `detach` line's keyword does not count toward it: the line stands out.
+    auto lead = [](const Line& l) { return l.how == Detached ? std::string("detach ") : std::string(); };
     std::size_t w = 0;
     for (const Line& l : settings) w = l.path.size() > w ? l.path.size() : w;
     for (const Line& l : initial) w = l.path.size() > w ? l.path.size() : w;
@@ -2199,9 +2241,11 @@ inline std::string dump_source(const char* title, const SettingRow* rows, std::s
         if (ls.empty()) return;
         out += std::string("\n// ") + head + "\n";
         for (const Line& l : ls) {
-            const std::size_t pad = width > l.path.size() ? width - l.path.size() : 0;
-            std::string row = l.path + std::string(pad, ' ') + " = " + l.value + ";";
-            if (l.structural) row = "// " + row + "   structural: fixed when the model was generated";
+            const std::string lhs = lead(l) + l.path;
+            const std::size_t pad = width > lhs.size() ? width - lhs.size() : 0;
+            std::string row = lhs + std::string(pad, ' ') + " = " + l.value + ";";
+            if (l.how == Structural) row = "// " + row + "   structural: fixed when the model was generated";
+            if (l.how == Follows) row = "// " + row + "   follows " + l.link;
             out += row + "\n";
         }
     };

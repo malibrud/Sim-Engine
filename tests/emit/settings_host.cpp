@@ -186,6 +186,53 @@ int main() {
         sim.finish();
     }
 
+    // ── 7. a cut is said: `detach`, Cut::Detach (§13.3) ─────────────────────
+    //  drivetrain.settings detached whl.inertia from wheel_inertia when the
+    //  model was generated, and it stays linked in the binary: pinned at 1.05,
+    //  its link still emitted, and an override of it still needs `detach`.
+    {
+        check(has(refusal("whl.inertia = 1.2 (kg*m^2);"),
+                  "t:1: whl.inertia: follows wheel_inertia, and overriding it cuts that link, "
+                  "so the cut is marked: `detach whl.inertia = ...;`"),
+              "a linked setting without `detach` is refused, saying how to write it");
+        check(has(refusal("detach whl.radius = 0.3 (m);"),
+                  "t:1: whl.radius: nothing drives it, so there is no link to detach"),
+              "a `detach` on a setting nothing drives is refused");
+        check(has(refusal("detach whl.omega = 1;"), "whl.omega: not a setting, so there is no link"),
+              "and so is one on a state");
+        check(refusal("detach whl.inertia = 1.2 (kg*m^2);\ndetach = 1;").find("detach: not a setting") !=
+                  std::string::npos,
+              "a path that is only `detach` is a path, not the keyword");
+
+        static Impl m;
+        check(m.se_pin_[1] && m.whl.param.inertia == 1.05, "the generator's cut is pinned");
+        check(m.load_settings("wheel_inertia = 2 (kg*m^2);", "up"), "the parent moves");
+        check(m.whl.param.inertia == 1.05, "and the detached child does not follow it");
+        check(m.load_settings("detach whl.inertia = 1.2 (kg*m^2);", "cut"), "`detach` is accepted");
+        check(m.whl.param.inertia == 1.2, "and lands");
+        const std::string d = m.dump_settings();
+        check(has(d, "\ndetach whl.inertia = 1.2 (kg*m^2);\n"), "the dump writes the cut as `detach`");
+        static Impl n;
+        check(n.load_settings(d.c_str(), "dump") && std::string(n.dump_settings()) == d,
+              "and loads back to the same text");
+
+        drivetrain::Sim sim;
+        bool linked = false, radius_linked = true;
+        for (const auto& s : sim.settings_list()) {
+            if (s.path == "whl.inertia") linked = s.linked;
+            if (s.path == "whl.radius") radius_linked = s.linked;
+        }
+        check(linked && !radius_linked, "settings_list() says which settings are linked");
+        check(!sim.set("whl.inertia", 1.3) && has(sim.error(), "Cut::Detach"),
+              "set() refuses a linked setting, naming Cut::Detach");
+        check(sim.set("whl.inertia", 1.3, drivetrain::Sim::Cut::Detach) &&
+                  near(sim.get("whl.inertia"), 1.3),
+              "and takes it with Cut::Detach");
+        check(!sim.set("whl.radius", 0.3, drivetrain::Sim::Cut::Detach) &&
+                  has(sim.error(), "no link to detach"),
+              "Cut::Detach on a setting nothing drives is refused");
+    }
+
     // ── the public interface, and a refused source stops the run ─────────────
     {
         drivetrain::Sim sim;

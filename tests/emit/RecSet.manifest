@@ -55,7 +55,7 @@ xd[0]     src.t'                  -
           cue.gain.z              -           = 2.0   <- gain.z
           cue.limit.x             m/s^2       = 1.0   <- limit.x
           cue.limit.y             m/s^2       = 2.0   <- limit.y
-          cue.limit.z             m/s^2       = 1.5
+          cue.limit.z             m/s^2       = 1.5   detached from limit.z
           nest.s.lo.x             m/s^2       = 1.0   <- span.lo.x
           nest.s.lo.y             m/s^2       = 2.0   <- span.lo.y
           nest.s.lo.z             m/s^2       = 3.0   <- span.lo.z

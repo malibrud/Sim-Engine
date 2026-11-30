@@ -29,8 +29,8 @@ for name, res, args in [
     ("se_output_index", I, [S]),
     ("se_create", P, []),
     ("se_destroy", None, [P]),
-    ("se_set", I, [P, S, D]),
-    ("se_set_text", I, [P, S, S]),
+    ("se_set", I, [P, S, D, I]),
+    ("se_set_text", I, [P, S, S, I]),
     ("se_get", D, [P, S]),
     ("se_error", S, [P]),
     ("se_log_capture", None, [P, I]),
@@ -63,17 +63,17 @@ def check(ok, what):
         failures += 1
 
 
-check(dll.se_abi_version() == 1, "the ABI version")
+check(dll.se_abi_version() == 2, "the ABI version")
 check(dll.se_model_name() == b"Drivetrain", "the model's name")
 n_in, n_out = dll.se_input_count(), dll.se_output_count()
 check((n_in, n_out) == (2, 4), "two inputs, four outputs")
 
 s = dll.se_create()
-check(dll.se_set_text(s, b"sim.duration", b"0.5 (s)") == 1, "the run's length, as text")
+check(dll.se_set_text(s, b"sim.duration", b"0.5 (s)", 0) == 1, "the run's length, as text")
 check(dll.se_tick_count(s) == 500, "moves tick_count")
-check(dll.se_set(s, b"whl.radius", 0.3) == 1 and dll.se_get(s, b"whl.radius") == 0.3,
+check(dll.se_set(s, b"whl.radius", 0.3, 0) == 1 and dll.se_get(s, b"whl.radius") == 0.3,
       "a setting, in the canonical unit")
-check(dll.se_set(s, b"whl.nope", 1.0) == 0 and b"whl.nope" in dll.se_error(s),
+check(dll.se_set(s, b"whl.nope", 1.0, 0) == 0 and b"whl.nope" in dll.se_error(s),
       "a refusal, with its reason")
 dll.se_record_clear(s)                      # no table: this host reads live
 check(dll.se_log_file(s, b"") == 1, "no log file")
