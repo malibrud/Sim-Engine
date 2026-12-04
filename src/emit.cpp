@@ -477,6 +477,10 @@ private:
     bool any_preset() const;   // §13.3 — a `detach` the generator saw
     bool any_next() const;
     bool jumps_continuous() const;
+    // The reader's guide at the top of <stem>.cpp: the run path as call
+    // trees, then every other Sim::Impl function by group, then the node
+    // classes. `body` is the file below the guide, scanned for what it defines.
+    std::string cpp_guide(const std::string& body) const;
 
     // One row per scalar slot of a block: { model path, C++ member path,
     // scalar type, unit }. Built once and used by BOTH the manifest and the
@@ -4295,6 +4299,252 @@ std::string Emitter::public_hpp() {
     return text;
 }
 
+// The guide is written for the model it heads, from the same facts the
+// emitters above branch on, so a tree never names a call the file does not
+// make. Everything outside the run path is found by scanning the finished
+// body for its definitions, so a function added to the emitter is listed
+// without anyone remembering to list it.
+std::string Emitter::cpp_guide(const std::string& body) const {
+    struct Step {
+        int depth;
+        std::string call, what;
+    };
+    struct Block {
+        std::string head;
+        std::vector<Step> steps;
+    };
+    std::vector<Block> blocks;
+    std::set<std::string> on_path = {"start", "tick", "finish"};   // not in a group
+
+    bool any_discrete = false, any_finite = false;
+    std::size_t n_init = 0, n_final = 0, n_der = 0, n_next = 0;
+    for (const Leaf& leaf : m_.leaves) {
+        any_discrete = any_discrete || leaf.has_discrete();
+        any_finite = any_finite || leaf.has_finite();
+        if (leaf.node->method(ast::Method::Which::Init)) ++n_init;
+        if (leaf.node->method(ast::Method::Which::Final)) ++n_final;
+        if (leaf.node->method(ast::Method::Which::Derivative) && leaf.has_continuous()) ++n_der;
+        if (leaf.node->method(ast::Method::Which::Next)) ++n_next;
+    }
+    std::size_t n_out = 0;
+    for (const Model::OutputCall& c : m_.calls)
+        if (c.group != Model::OutputCall::none) ++n_out;
+    const bool continuous = m_.dynamic_states ? m_.n_cont_slots > 0 : m_.n_states > 0;
+    const bool strings = !text_dests().empty();
+    const std::string settle_fn = m_.dynamic_states ? "configure()" : "resolve_settings()";
+    const std::size_t n_leaves = m_.leaves.size();
+    auto of = [&](std::size_t k) {
+        return std::to_string(k) + " of " + std::to_string(n_leaves) +
+               (n_leaves == 1 ? " node" : " nodes");
+    };
+
+    std::vector<Step> ctor;
+    ctor.push_back({0, "bind()", "state views into the state blocks"});
+    if (any_preset()) ctor.push_back({0, "detach_at_generation()", "pin what a source detached"});
+    if (m_.dynamic_states) {
+        ctor.push_back({0, "configure()", "the settings, then the block sizes"});
+        ctor.push_back({1, "resolve_settings()", "every setting: defaults, flow-downs"});
+    } else {
+        ctor.push_back({0, "resolve_settings()", "every setting: defaults, flow-downs"});
+    }
+    ctor.push_back({0, "publish_settings()", "the copy Sim::settings() returns"});
+    blocks.push_back({"Sim::Sim()      -> Impl(), when the Sim is constructed", ctor});
+
+    std::vector<Step> start;
+    start.push_back({0, "configure_run()", "open the log, at its levels"});
+    start.push_back({0, "accept_settings()", "pin the root settings the host edited"});
+    start.push_back({0, settle_fn, "every setting again, around the pins"});
+    start.push_back({0, "check_columns()", "the record list, against the channels"});
+    start.push_back({0, "publish_settings()", ""});
+    start.push_back({0, "load_inputs()", "the inputs table, if one is named"});
+    if (m_.dynamic_states)
+        start.push_back({0, "bind_state()", "hand the sized buffers to the blocks"});
+    start.push_back({0, "init()", ""});
+    start.push_back({1, "apply_initial_conditions()", "the IC overrides, into the blocks"});
+    start.push_back({1, "record_open()", "open the CSV, write its header"});
+    if (n_init) start.push_back({1, "<node>.init()", of(n_init) + ", in tree order"});
+    if (strings) start.push_back({1, "check_cuts()", "strings written past capacity"});
+    blocks.push_back({"Sim::init()     -> start(), once", start});
+
+    std::vector<Step> tick;
+    tick.push_back({0, "drive_inputs()", "the inputs table, over host writes"});
+    tick.push_back({0, "output_pass()", std::to_string(n_out) +
+                                            (n_out == 1 ? " output() call" : " output() calls") +
+                                            ", in schedule order"});
+    tick.push_back({0, "publish_outputs()", "the copy Sim::outputs() returns"});
+    if (any_next()) {
+        tick.push_back({0, "next_tick()", ""});
+        tick.push_back({1, "seed_next()", "committed states into the buffers"});
+        tick.push_back({1, "<node>.next()", of(n_next) + ", into the buffers"});
+    }
+    if (strings) tick.push_back({0, "check_cuts()", "strings written past capacity"});
+    tick.push_back({0, "record_row()", "one CSV row, every Nth tick"});
+    tick.push_back({0, "sample_handles()", "what read() returns until next tick"});
+    tick.push_back({0, "(the last tick, or a halt, returns here)", ""});
+    std::vector<std::string> commits;
+    if (any_discrete) commits.push_back("dis = nxt");
+    if (any_finite) commits.push_back("fin = fnx");
+    if (jumps_continuous()) commits.push_back("x = xnx");
+    if (!commits.empty()) {
+        std::string c;
+        for (const std::string& s : commits) c += (c.empty() ? "" : "; ") + s;
+        tick.push_back({0, c + ";", "commit every jump at once (§6.4)"});
+    }
+    if (continuous) {
+        const int stages = m_.solver == "euler" ? 1 : m_.solver == "rk2" ? 2 : 4;
+        tick.push_back({0, "integrate(t, h)", m_.solver + ": derivatives() " +
+                                                  std::to_string(stages) +
+                                                  (stages == 1 ? " time" : " times")});
+        tick.push_back({1, "derivatives(t)", ""});
+        tick.push_back({2, "output_pass_minor()", "outputs that move within a step"});
+        tick.push_back({2, "<node>.derivative()", of(n_der)});
+    } else {
+        tick.push_back({0, "integrate(t, h)", "nothing: no continuous states"});
+    }
+    char hz[32] = "";
+    if (m_.step > 0.0) std::snprintf(hz, sizeof hz, " (%g Hz)", 1.0 / m_.step);
+    blocks.push_back({"Sim::tick()     -> tick(), every " + dbl(m_.step) + " s" + hz + ", " +
+                          std::to_string(tick_count()) + " ticks per run",
+                      tick});
+
+    std::vector<Step> fin;
+    fin.push_back({0, "final_all()", n_final ? of(n_final) + ", in reverse init order"
+                                             : "no node has a final()"});
+    fin.push_back({0, "(close the CSV; write the run's outcome to the log)", ""});
+    fin.push_back({0, "exit_code()", "0 for a clean run, 1 otherwise"});
+    blocks.push_back({"Sim::finish()   -> finish(), then exit_code()", fin});
+
+    // One column for every tree, so the four read as one table. A step with
+    // nothing to say beside it does not widen the column.
+    std::size_t w = 0;
+    for (const Block& b : blocks)
+        for (const Step& s : b.steps)
+            if (!s.what.empty()) w = std::max(w, 2 * s.depth + s.call.size());
+
+    std::string text;
+    text += "//  HOW IT RUNS\n";
+    text += "//\n";
+    text += "//  Sim holds a Sim::Impl and forwards every call to it; the forwarding is\n";
+    text += "//  the last thing in this file. These are the calls a run makes, in order.\n";
+    text += "//  Each name is a Sim::Impl function defined below, except <node>.method(),\n";
+    text += "//  which is a node class's method, called for each node that has one.\n";
+    text += "//\n";
+    for (const Block& b : blocks) {
+        text += "//    " + b.head + "\n";
+        for (const Step& s : b.steps) {
+            const std::string lead = std::string(2 * s.depth, ' ') + s.call;
+            text += "//      " + (s.what.empty() ? lead : pad(lead, w) + "   " + s.what) + "\n";
+            const std::size_t paren = s.call.find('(');
+            if (paren != std::string::npos && paren > 0 && s.call.find('.') == std::string::npos)
+                on_path.insert(s.call.substr(0, paren));
+        }
+        text += "//\n";
+    }
+
+    // Everything else, by group, in the order the file defines it. A name
+    // no group claims still appears, under "other", so nothing defined is
+    // ever left out of the index.
+    static const std::vector<std::pair<const char*, std::vector<const char*>>> groups = {
+        {"settings", {"load_settings", "load_settings_file", "settle", "assign", "set",
+                      "set_text", "get", "get_text", "value_of", "text_of", "settings_list",
+                      "dump_settings", "setting_rows"}},
+        {"run config", {"default_config", "configuring", "record", "record_clear",
+                        "record_file", "record_file_name", "record_every", "log_file",
+                        "log_file_name", "log_level", "inputs_file", "input_rows"}},
+        {"channels", {"tables", "channel", "channel_str", "channel_is_text", "channel_extent",
+                      "list_signals", "channels_list", "channel_handle", "read", "read_text",
+                      "handle_value"}},
+        {"memory maps", {"signal_map", "discrete_map", "finite_map", "state_map",
+                         "discrete_array_map", "element_base", "element_extent",
+                         "bind_state", "bind_discrete_array"}},
+        {"solver", {"derivatives", "output_pass_minor"}},
+        {"errors", {"error", "check_cuts"}},
+    };
+    std::vector<std::string> defined;
+    {
+        const std::string key = "Sim::Impl::";
+        std::size_t at = 0;
+        while (at < body.size()) {
+            std::size_t eol = body.find('\n', at);
+            if (eol == std::string::npos) eol = body.size();
+            const std::string line = body.substr(at, eol - at);
+            at = eol + 1;
+            if (line.empty() || line[0] == ' ' || line[0] == '/' || line[0] == '#') continue;
+            std::size_t k = line.find(key);
+            if (k == std::string::npos) continue;
+            std::size_t b = k + key.size(), e = b;
+            while (e < line.size() && (std::isalnum(static_cast<unsigned char>(line[e])) ||
+                                       line[e] == '_'))
+                ++e;
+            if (e == b || e >= line.size() || line[e] != '(') continue;
+            const std::string name = line.substr(b, e - b);
+            if (on_path.count(name)) continue;
+            if (std::find(defined.begin(), defined.end(), name) == defined.end())
+                defined.push_back(name);
+        }
+    }
+    std::vector<std::pair<std::string, std::vector<std::string>>> rows;
+    std::vector<std::string> other;
+    for (const auto& g : groups) rows.push_back({g.first, {}});
+    for (const std::string& name : defined) {
+        bool placed = false;
+        for (std::size_t i = 0; i < groups.size() && !placed; ++i)
+            for (const char* n : groups[i].second)
+                if (name == n) {
+                    rows[i].second.push_back(name);
+                    placed = true;
+                    break;
+                }
+        if (!placed) other.push_back(name);
+    }
+    if (!other.empty()) rows.push_back({"other", other});
+
+    // Names in a wrapped list, every line under the first name.
+    auto wrapped = [&](const std::string& lead, const std::vector<std::string>& names) {
+        std::string line = lead;
+        const std::string cont = "//" + std::string(lead.size() - 2, ' ');
+        bool fresh = true;
+        for (const std::string& n : names) {
+            if (!fresh && line.size() + 2 + n.size() > 79) {
+                text += line + "\n";
+                line = cont;
+                fresh = true;
+            }
+            line += (fresh ? "" : "  ") + n;
+            fresh = false;
+        }
+        text += line + "\n";
+    };
+
+    text += "//  OTHER FUNCTIONS, by group: the host API and the tables behind it\n";
+    text += "//\n";
+    std::size_t gw = 0;
+    for (const auto& r : rows)
+        if (!r.second.empty()) gw = std::max(gw, r.first.size());
+    for (const auto& r : rows)
+        if (!r.second.empty()) wrapped("//    " + pad(r.first, gw) + "   ", r.second);
+    text += "//\n";
+
+    // The node types, in the order their classes appear, each with how many
+    // instances the model makes of it.
+    std::vector<std::pair<std::string, std::size_t>> types;
+    for (const Leaf& leaf : m_.leaves) {
+        auto it = std::find_if(types.begin(), types.end(),
+                               [&](const auto& t) { return t.first == leaf.node->fq; });
+        if (it == types.end()) types.push_back({leaf.node->fq, 1});
+        else ++it->second;
+    }
+    text += "//  NODE CLASSES: " + std::to_string(types.size()) +
+            (types.size() == 1 ? " type, " : " types, ") + std::to_string(n_leaves) +
+            (n_leaves == 1 ? " instance" : " instances") + ", each under `// -- node <type>`\n";
+    text += "//\n";
+    std::vector<std::string> names;
+    for (const auto& t : types)
+        names.push_back(t.second == 1 ? t.first : t.first + " x" + std::to_string(t.second));
+    wrapped("//    ", names);
+    return text;
+}
+
 std::string Emitter::impl_cpp() {
     o_ << "// " << std::string(76, '-') << "\n";
     o_ << "//  " << gen_ << " — GENERATED by sec from " << m_.name << ".sim. DO NOT EDIT.\n";
@@ -4310,6 +4560,9 @@ std::string Emitter::impl_cpp() {
     o_ << "//\n";
     o_ << "//  The engine runtime (namespace se_rt), the same in every model, is in\n";
     o_ << "//  se_runtime.hpp, so this file holds only what the model shapes.\n";
+    o_ << "//\n";
+    // The guide goes here, once the body below it exists to be scanned.
+    const std::size_t guide_at = o_.str().size();
     o_ << "// " << std::string(76, '-') << "\n";
     o_ << "#include " << quote(hdr_) << "\n\n";
     // The runtime goes in ahead of everything model-shaped. Its guard is named
@@ -4353,7 +4606,30 @@ std::string Emitter::impl_cpp() {
         if (done.insert(leaf.node).second) leaf_class(*leaf.node);
 
     sim_class();
-    return o_.str();
+
+    // Splice the guide in, and move every `#line` that points back into this
+    // file down by the lines it adds. The ones that point into a .se file
+    // name that file's lines and stay as they are.
+    const std::string& all = o_.str();
+    const std::string guide = cpp_guide(all.substr(guide_at));
+    const std::size_t added = static_cast<std::size_t>(std::count(guide.begin(), guide.end(), '\n'));
+    const std::string tail = " " + quote(gen_);
+    std::string out = all.substr(0, guide_at) + guide;
+    std::size_t at = guide_at;
+    while (at < all.size()) {
+        std::size_t eol = all.find('\n', at);
+        if (eol == std::string::npos) eol = all.size();
+        std::string line = all.substr(at, eol - at);
+        if (line.compare(0, 6, "#line ") == 0 && line.size() > tail.size() &&
+            line.compare(line.size() - tail.size(), tail.size(), tail) == 0) {
+            const std::size_t n = std::stoul(line.substr(6));
+            line = "#line " + std::to_string(n + added) + tail;
+        }
+        out += line;
+        if (eol < all.size()) out += '\n';
+        at = eol + 1;
+    }
+    return out;
 }
 
 // The example host. It uses the public header and nothing else, so it is also

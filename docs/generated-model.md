@@ -13,6 +13,12 @@ The examples use `examples/drivetrain/`, whose generated files are `Drivetrain.h
 (the public interface), `Drivetrain.cpp` (everything else) and `main.cpp` (an
 example host).
 
+Every generated `.cpp` opens with a guide written for its own model. It shows
+the calls that `init()`, `tick()` and `finish()` make, in order, as call trees,
+then lists every other function by group and every node class. Read it with
+this document open: the guide shows where each call is, and this document
+explains what each one does.
+
 ## Contents
 
 1. [The life of a run](#1-the-life-of-a-run)
