@@ -4970,7 +4970,7 @@ either way is one JSON object in one text frame. Anything else is 404.
 |---|---|
 | `hello` | `model`, `mode` (`debug` or `monitor`), `step`, and the configuration (as `config`), followed by up to 200 recent log lines and a `state` |
 | `config` | `settings` (path, kind, unit, type, value, linked, structural, as `settings_list()` gives them), `channels` (path, unit, recorded), the `dump` recipe, the `inputs` and `record` files. Sent again after every change |
-| `state` | `state` (`configured`, `running`, `paused`, `finished`), `t`, `tick`, `ticks`, `frame`, and once finished the exit `code` and `error` |
+| `state` | `state` (`configured`, `running`, `paused`, `finished`), `t`, `tick`, `ticks`, `frame`, `wall` (once finished, as it stood at the end), and once finished the exit `code` and `error` |
 | `update` | `t`, the instant the last tick sampled, and `ch`: for each watched channel `[last, min, max]`, or a string for a text channel. Values that are not finite are the strings `"inf"`, `"-inf"` and `"nan"`; NaN is never folded into min and max |
 | `health` | every 0.5 s: `state`, `t`, `tick`, `ticks`, wall time `wall` (less time paused), and `rt`, the `realtime_stats()` |
 | `log` | `t`, `level`, `path`, `text`: each logged line, as `log_next()` drains it. The console still prints it as it would without the monitor |

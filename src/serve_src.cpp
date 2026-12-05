@@ -1150,6 +1150,7 @@ private:
         if (debug_mode()) recipe_ = sim_.dump_settings();   // what a restart starts from
         error_.clear();
         if (!sim_.init()) {
+            last_wall_ = 0.0;
             error_ = sim_.error();
             std::fprintf(stderr, "%s: %s\n", opt_.model, sim_.error());
             code_ = sim_.finish();
@@ -1173,7 +1174,17 @@ private:
         after_tick();
     }
 
+    // The run's wall time, less the time it spent paused. A finished run
+    // keeps the reading taken as it finished.
+    double wall_time() const {
+        if (state_ == State::Running) return seconds(clock::now() - run_began_) - paused_for_;
+        if (state_ == State::Paused) return seconds(paused_at_ - run_began_) - paused_for_;
+        if (state_ == State::Finished) return last_wall_;
+        return 0.0;
+    }
+
     void finish_run() {
+        last_wall_ = wall_time();
         if (state_ == State::Paused) sim_.resume_realtime();
         code_ = sim_.finish();
         const char* e = sim_.error();
@@ -1246,7 +1257,8 @@ private:
                 w.hi = std::max(w.hi, x);
             }
         if (!breaks_.empty() && state_ == State::Running) {
-            for (Break& b : breaks_) {
+)SESV"
+    R"SESV(            for (Break& b : breaks_) {
                 const double x = sim_.read(b.handle);
                 const bool now = b.holds(x);
                 if (now && !b.was && !sim_.done()) {
@@ -1254,8 +1266,7 @@ private:
                     put_key(m, "path"); put_string(m, b.path); m += ',';
                     put_key(m, "value"); put_number(m, x); m += ',';
                     put_key(m, "t"); put_number(m, sampled_); m += '}';
-)SESV"
-    R"SESV(                    queue(0, m, false);
+                    queue(0, m, false);
                     b.was = now;
                     pause_run();
                     break;
@@ -1400,12 +1411,7 @@ private:
         put_key(m, "t"); put_number(m, sampled_, 12); m += ',';
         put_key(m, "tick"); m += std::to_string(sim_.tick_index()); m += ',';
         put_key(m, "ticks"); m += std::to_string(sim_.tick_count()); m += ',';
-        double wall = 0.0;
-        if (state_ == State::Running) wall = seconds(clock::now() - run_began_) - paused_for_;
-        else if (state_ == State::Paused) wall = seconds(paused_at_ - run_began_) - paused_for_;
-        else if (state_ == State::Finished) wall = last_wall_;
-        if (state_ != State::Finished) last_wall_ = wall;
-        put_key(m, "wall"); put_number(m, wall, 9); m += ',';
+        put_key(m, "wall"); put_number(m, wall_time(), 9); m += ',';
         put_key(m, "frame"); m += std::to_string(frame_); m += ',';
         const typename Sim::RealtimeStats r = sim_.realtime_stats();
         put_key(m, "rt"); m += '{';
@@ -1424,6 +1430,7 @@ private:
         put_key(m, "tick"); m += std::to_string(sim_.tick_index()); m += ',';
         put_key(m, "ticks"); m += std::to_string(sim_.tick_count()); m += ',';
         put_key(m, "frame"); m += std::to_string(frame_); m += ',';
+        put_key(m, "wall"); put_number(m, wall_time(), 9); m += ',';
         put_key(m, "code"); m += std::to_string(code_); m += ',';
         put_key(m, "error"); put_string(m, error_); m += '}';
         queue(0, m, false);
@@ -1526,13 +1533,13 @@ private:
                     if (c.path == p) unit = c.unit;
                 hits.emplace_back(p, unit);
             }
-            if (hits.empty()) {
+)SESV"
+    R"SESV(            if (hits.empty()) {
                 if (why) *why = p + ": the pattern matches no channel";
                 return false;
             }
             for (const auto& hit : hits) {
-)SESV"
-    R"SESV(                if (std::find(seen.begin(), seen.end(), hit.first) != seen.end()) continue;
+                if (std::find(seen.begin(), seen.end(), hit.first) != seen.end()) continue;
                 Watch w;
                 w.path = hit.first;
                 w.handle = handle_of(hit.first);
@@ -1805,13 +1812,13 @@ inline bool local_host(const std::string& h) { return h == "127.0.0.1"; }
 //
 // `frame` is main.cpp's: the ticks between sync_realtime() calls, or 0 for a
 // run that goes flat out. Returns what main() should: the run's exit code,
-// or 2 when the monitor could not start.
+)SESV"
+    R"SESV(// or 2 when the monitor could not start.
 template <class Sim>
 int run(Sim& sim, const Options& given, std::uint64_t frame) {
     Options opt = given;
     if (opt.error.empty() && opt.mode == Options::Mode::Off)
-)SESV"
-    R"SESV(        opt.error = "--token and --token-file go with --debug or --monitor";
+        opt.error = "--token and --token-file go with --debug or --monitor";
     if (!opt.error.empty()) {
         std::fprintf(stderr, "%s: %s\n", opt.model, opt.error.c_str());
         return 2;
@@ -2128,6 +2135,7 @@ function takeState(m) {
   const was = state;
   state = m.state; ticks = m.ticks; frame = m.frame;
   if (state === "configured" && was !== "configured") clearData();
+  if (typeof m.wall === "number") $("wall").textContent = fmt(m.wall, 4) + " s";
   const pill = $("state");
   pill.textContent = state + (state === "finished" && m.code ? " · failed" : "");
   pill.className = "badge state-" + (state === "finished" && m.code ? "bad" : state);
@@ -2349,9 +2357,9 @@ function draw() {
   dirty = false;
   const win = Number($("win").value);
   let first = Infinity;
-  for (const s of series.values()) if (s.t.length) first = Math.min(first, s.t[0]);
 )SEPAGE"
-    R"SEPAGE(  if (!isFinite(first)) first = 0;
+    R"SEPAGE(  for (const s of series.values()) if (s.t.length) first = Math.min(first, s.t[0]);
+  if (!isFinite(first)) first = 0;
   view.t1 = Math.max(latest, first + (win || 1) * 0.01);
   view.t0 = win ? Math.max(first, view.t1 - win) : first;
   if (win && view.t1 - view.t0 < win) view.t1 = view.t0 + win;

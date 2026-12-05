@@ -232,7 +232,11 @@ try {
     Report ($r -and -not $r.ok -and $r.error -match 'read-only') 'a command that would change the run is refused'
     $st = Wait-Msg $ws { param($x) $x.type -eq 'state' -and $x.state -eq 'finished' } 10000
     Report ($st -and [int]$st.code -eq 0) 'the browser sees the run finish'
-    $ups = @($script:seen | Where-Object { $_.type -eq 'update' -and $_.ch.'out.value' })
+    # Paced, the run's wall time has caught up with its sim time when it ends,
+    # and the final state carries the reading taken then, not an older one.
+    $wallOk = $st -and [double]$st.wall -ge [double]$st.t - 0.05 -and [double]$st.wall -lt [double]$st.t + 0.5
+    Report $wallOk 'the final state carries the wall time as the run finished' "wall $($st.wall) s at t $($st.t) s"
+    $ups =@($script:seen | Where-Object { $_.type -eq 'update' -and $_.ch.'out.value' })
     $close = $ups.Count -ge 5
     foreach ($u in $ups) {
         $v = $u.ch.'out.value'
