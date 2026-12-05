@@ -108,7 +108,10 @@ typedef void* lib_handle;
     X(double, se_read, (se_sim*, int))                                         \
     X(int, se_read_many, (se_sim*, const int*, int, double*))                  \
     X(const char*, se_read_text, (se_sim*, int))                               \
+    X(void, se_stop, (se_sim*, const char*))                                   \
     X(void, se_sync_realtime, (se_sim*))                                       \
+    X(void, se_pause_realtime, (se_sim*))                                      \
+    X(void, se_resume_realtime, (se_sim*))                                     \
     X(double, se_realtime_utilization, (se_sim*))                              \
     X(double, se_realtime_overrun_pct, (se_sim*))                              \
     X(double, se_realtime_lag, (se_sim*))                                      \
@@ -304,6 +307,23 @@ int main(int argc, char** argv) {
         check(has(p_se_error(t), "cannot read no_such.settings"), "and se_error says so");
         check(!p_se_load_settings(t, "", "after"), "the refusal stands");
         p_se_destroy(t);
+    }
+
+    /* ---- 8. a host that stops, or pauses, the run ------------------------ */
+    {
+        se_sim* u = p_se_create();
+        p_se_stop(u, "too early");
+        check(!p_se_done(u), "se_stop before se_init does nothing");
+        check(p_se_record_file(u, "c_stop.csv") && p_se_init(u), "a run to stop starts");
+        p_se_pause_realtime(u);
+        p_se_resume_realtime(u);
+        check(!p_se_done(u), "pausing before the first tick does nothing");
+        for (int k = 0; k < 10; ++k) p_se_tick(u);
+        p_se_stop(u, "stopped by the host");
+        check(p_se_done(u) && p_se_tick_index(u) == 10, "se_stop ends the run where it stands");
+        check(same(p_se_error(u), "stopped by the host"), "and se_error carries its message");
+        check(p_se_finish(u) == 0, "a stopped run is not a failed one");
+        p_se_destroy(u);
     }
 
     p_se_destroy(NULL);

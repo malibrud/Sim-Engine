@@ -61,6 +61,10 @@ bool emit(Diagnostics& diag, const Model& m, const EmitOptions& opt);
 // filled in (see runtime_src.cpp).
 const std::string& se_runtime_hpp();
 
+// §14.3 — the web monitor, the same header for every model, which main.cpp
+// includes (see serve_src.cpp).
+const std::string& se_serve_hpp();
+
 // §5.1b — the bounded string type, guarded, which the public header carries
 // as well as the runtime (see runtime_src.cpp).
 const char* se_string_type();

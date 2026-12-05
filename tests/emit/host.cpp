@@ -266,6 +266,32 @@ int main() {
         check(s.finish() == 0, "a paced run finishes clean");
     }
 
+    // ── a pause the host asks for is not lateness (§9.4) ─────────────────────
+    {
+        const double step = drivetrain::Sim::step_seconds;
+        drivetrain::Sim s;
+        check(s.init(), "a Sim to pause starts");
+        const wall::time_point t0 = wall::now();
+        for (int k = 0; k < 20; ++k) s.tick();
+        s.sync_realtime();
+        s.pause_realtime();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        s.resume_realtime();
+        for (int k = 0; k < 20; ++k) s.tick();
+        s.sync_realtime();
+        const drivetrain::Sim::RealtimeStats st = s.realtime_stats();
+        check(st.overruns == 0 && st.lag == 0.0, "the call after a pause is not an overrun");
+        check(st.utilization < 50.0, "and the pause is not counted as compute");
+        check(seconds_since(t0) >= 0.2 + 40 * step - 1e-6,
+              "the run waits out its own frames after the pause");
+        check(seconds_since(t0) < 0.2 + 40 * step + 0.05,
+              "and does not run a second time through the paused wall time");
+        s.stop("stopped by the host");
+        check(s.done() && s.tick_index() == 40, "stop() ends the run where it stands");
+        check(std::string(s.error()) == "stopped by the host", "error() carries its message");
+        check(s.finish() == 0, "a stopped run finishes clean");
+    }
+
     if (failures == 0) std::printf("host: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

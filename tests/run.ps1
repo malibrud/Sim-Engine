@@ -1122,9 +1122,35 @@ if (-not $cl) {
         $script:fail++
     }
 
+    # The web monitor (SPEC 14.3): Decay run in the background with --debug
+    # and --monitor and driven over HTTP and a WebSocket, as a browser would.
+    # The script prints one ok/FAIL line per check.
+    if ($emitDirs.ContainsKey('Decay')) {
+        $mt = & powershell -NoProfile -File (Join-Path $root 'tests\emit\monitor_test.ps1') `
+                -Dir $emitDirs['Decay'] 2>&1
+        $mtLines = 0
+        foreach ($line in $mt) {
+            $text = "$line"
+            if ($text.StartsWith('ok   ')) {
+                Write-Host $text -ForegroundColor Green
+                $script:pass++
+                $mtLines++
+            } elseif ($text.StartsWith('FAIL ')) {
+                Write-Host $text -ForegroundColor Red
+                $script:fail++
+                $mtLines++
+            }
+        }
+        if ($mtLines -eq 0) {
+            Write-Host "FAIL tests/emit/monitor_test.ps1 : reported nothing" -ForegroundColor Red
+            Write-Host ($mt | Out-String)
+            $script:fail++
+        }
+    }
+
     # `build.ps1 lib` has to produce a library a stranger can use: the headers
-    # (the model's and the C interface's, SPEC 14.2) and the .lib, and nothing
-    # else. The consumer is the emitted main.cpp,
+    # (the model's and the C interface's, SPEC 14.2, and the web monitor main.cpp
+    # includes, SPEC 14.3) and the .lib, and nothing else. The consumer is the emitted main.cpp,
     # copied OUT of the emit directory and compiled with only include\ on its
     # path, so a header that leaned on anything but itself would fail here.
     if ($emitDirs.ContainsKey('Decay')) {
@@ -1137,7 +1163,8 @@ if (-not $cl) {
         $lib = Join-Path $libDir 'build\release\lib\Decay.lib'
         $made = (Test-Path (Join-Path $inc 'Decay.hpp')) -and (Test-Path $lib) -and
                 (Test-Path (Join-Path $inc 'se_sim.h')) -and
-                ((Get-ChildItem -File $inc | Measure-Object).Count -eq 2)
+                (Test-Path (Join-Path $inc 'se_serve.hpp')) -and
+                ((Get-ChildItem -File $inc | Measure-Object).Count -eq 3)
         $consumer = Join-Path $root 'build\emit\lib-consumer'
         if (Test-Path $consumer) { Remove-Item -Recurse -Force $consumer }
         New-Item -ItemType Directory -Force $consumer | Out-Null

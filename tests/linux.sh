@@ -201,6 +201,34 @@ for cxx in $compilers; do
         fi
     fi
 
+    # The web monitor (SPEC 14.3): Decay --monitor in the background, its page
+    # and a WebSocket handshake over curl. The accept key for RFC 6455's own
+    # sample key checks the SHA-1 and base64 that se_serve.hpp writes out.
+    if [ -n "$t" ] && command -v curl >/dev/null 2>&1; then
+        port=$((47120 + ${#cxx}))
+        (cd "$t" && exec ./build/release/bin/Decay --monitor "$port" --realtime 10ms \
+             --set "sim.duration = 20 (s)" >/dev/null 2>&1) &
+        mon=$!
+        page=""
+        for _ in $(seq 50); do
+            page=$(curl -s --max-time 2 "http://127.0.0.1:$port/" 2>/dev/null)
+            [ -n "$page" ] && break
+            sleep 0.1
+        done
+        hs=$(curl -s -i --max-time 2 -H "Connection: Upgrade" -H "Upgrade: websocket" \
+                  -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
+                  "http://127.0.0.1:$port/ws" 2>/dev/null | tr -d '\r\000')
+        kill "$mon" 2>/dev/null
+        wait "$mon" 2>/dev/null
+        if echo "$page" | grep -q 'sim monitor' && echo "$hs" | grep -q '^HTTP/1.1 101' &&
+           echo "$hs" | grep -q '^Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=$'; then
+            ok "$cxx" "Decay --monitor serves its page and accepts a WebSocket (RFC 6455's sample key)"
+        else
+            bad "$cxx" "Decay --monitor (page or handshake)"
+            echo "$hs"
+        fi
+    fi
+
     # se.net over loopback: tests/emit/udp_host.cpp includes UdpLoop.cpp.
     t=$(find_model UdpLoop)
     if [ -z "$t" ]; then

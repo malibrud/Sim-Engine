@@ -886,6 +886,25 @@ public:
         last_ = clock::now();
     }
 
+    // A pause the host asks for (section 9.4). The wall time between the two
+    // calls is taken out of the run: the anchor and the previous call move
+    // forward by it, so the first sync() after resume() neither sprints to
+    // catch up nor counts the pause as compute. Lateness from before the
+    // pause is kept. Before the first tick there is nothing to move.
+    void pause() {
+        if (!anchored_ || paused_) return;
+        paused_at_ = clock::now();
+        paused_ = true;
+    }
+
+    void resume() {
+        if (!paused_) return;
+        const clock::duration away = clock::now() - paused_at_;
+        start_ += away;
+        last_ += away;
+        paused_ = false;
+    }
+
     double utilization() const {
         if (window_.empty()) return 0.0;
         double sum = 0.0;
@@ -926,6 +945,8 @@ private:
         bool   overran;
     };
     bool anchored_ = false;
+    bool paused_ = false;
+    clock::time_point paused_at_;
     clock::time_point start_;
     clock::time_point last_;   // when the previous call returned
     double last_sim_ = 0.0;

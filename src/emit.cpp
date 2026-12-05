@@ -1239,6 +1239,12 @@ void Emitter::sim_members() {
     o_ << "    void sync_realtime() {\n";
     o_ << "        se_run_.realtime.sync(static_cast<double>(se_tick_) * step_seconds);\n";
     o_ << "    }\n";
+    o_ << "    //  Sim::stop(): the host ends a running run, as `sim.stop` would (§10.2).\n";
+    o_ << "    void stop(const char* message) {\n";
+    o_ << "        if (!se_started_ || se_done_) return;\n";
+    o_ << "        se_run_.control.stop(message ? message : \"\");\n";
+    o_ << "        se_done_ = true;\n";
+    o_ << "    }\n";
     o_ << "    bool done() const { return se_done_; }\n";
     o_ << "    void finish();\n";
     o_ << "    int  exit_code() const;                  // what Sim::finish() returns\n";
@@ -3827,6 +3833,9 @@ void Emitter::sim_facade() {
     o_ << "Sim::Inputs&        Sim::inputs()           { return impl_->sig.in; }\n";
     o_ << "void                Sim::tick()             { impl_->tick(); }\n";
     o_ << "void                Sim::sync_realtime()    { impl_->sync_realtime(); }\n";
+    o_ << "void                Sim::pause_realtime()   { impl_->se_run_.realtime.pause(); }\n";
+    o_ << "void                Sim::resume_realtime()  { impl_->se_run_.realtime.resume(); }\n";
+    o_ << "void                Sim::stop(const char* message) { impl_->stop(message); }\n";
     o_ << "const Sim::Outputs& Sim::outputs() const    { return impl_->se_outputs_; }\n";
     o_ << "bool                Sim::done() const       { return impl_->done(); }\n";
     o_ << "std::uint64_t       Sim::tick_index() const { return impl_->tick_index(); }\n";
@@ -4222,8 +4231,16 @@ void Emitter::public_class() {
     o_ << "    //  equals time(). If the wall is already past it, it returns at once,\n";
     o_ << "    //  and the ticks run flat out until the model has caught up.\n";
     o_ << "    void           sync_realtime();\n";
+    o_ << "    //  A host that stops ticking on purpose brackets the pause with these,\n";
+    o_ << "    //  and the wall time between them is taken out of the pacing: resuming\n";
+    o_ << "    //  neither sprints to catch up nor counts the pause as an overrun.\n";
+    o_ << "    void           pause_realtime();\n";
+    o_ << "    void           resume_realtime();\n";
     o_ << "    //  How well the run is keeping pace. Zero until sync_realtime() is called.\n";
-    o_ << "    RealtimeStats  realtime_stats() const;\n\n";
+    o_ << "    RealtimeStats  realtime_stats() const;\n";
+    o_ << "    //  Ends a running run as `sim.stop` would: done() turns true, and\n";
+    o_ << "    //  finish() is still owed. Before init() or after done(), it does nothing.\n";
+    o_ << "    void           stop(const char* message);\n\n";
     o_ << "    //  Watching the run (§14.1); not configuration, so before or after\n";
     o_ << "    //  init(). channel_handle() resolves a path as record() does, -1 if\n";
     o_ << "    //  refused; read() is that channel as the last tick() sampled it, NaN\n";
@@ -4669,7 +4686,8 @@ std::string Emitter::main_cpp() {
     t << "//  interface in " << hdr_ << " and nothing else. A program of your own does the\n";
     t << "//  same four things; copy this file to start one.\n";
     t << "// " << std::string(76, '-') << "\n";
-    t << "#include " << quote(hdr_) << "\n\n";
+    t << "#include " << quote(hdr_) << "\n";
+    t << "#include \"se_serve.hpp\"   // the web monitor: --debug and --monitor (section 14.3)\n\n";
     t << "#include <cmath>\n#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n"
          "#include <string>\n\n";
 
@@ -4692,7 +4710,8 @@ std::string Emitter::main_cpp() {
         t << "    " << line("usage: " + m_.name +
                             " [--settings FILE...]... [--set PATH=VALUE]... [--inputs FILE]"
                             " [--duration TIME] [--dump-settings] [--list-signals]"
-                            " [--realtime SYNC]")
+                            " [--realtime SYNC] [--debug PORT | --monitor PORT]"
+                            " [--token TOKEN | --token-file FILE]")
           << "\n";
         t << "    " << line("  --settings FILE... load settings files (section 14), left to "
                             "right; a comma-separated list too")
@@ -4712,6 +4731,17 @@ std::string Emitter::main_cpp() {
           << "\n";
         t << "    " << line("  --realtime SYNC    keep pace with wall time, catching up every "
                             "SYNC, as --realtime \"10 (ms)\"")
+          << "\n";
+        t << "    " << line("  --debug PORT       serve a page that drives the run: start, "
+                            "pause, step, settings (section 14.3)")
+          << "\n";
+        t << "    " << line("  --monitor PORT     run as usual, and serve a page that watches "
+                            "it, read-only; HOST:PORT for either listens off this machine")
+          << "\n";
+        t << "    " << line("  --token TOKEN      the page needs this token, as ?t=TOKEN; off "
+                            "this machine one is made up if none is given")
+          << "\n";
+        t << "    " << line("  --token-file FILE  the token, from the first line of FILE")
           << ";\n\n";
     }
 
@@ -4754,6 +4784,7 @@ std::string Emitter::main_cpp() {
     t << "    bool list = false;\n";
     t << "    bool realtime = false;     // --realtime: keep pace with wall time\n";
     t << "    std::uint64_t frame = 1;   // ticks between sync_realtime() calls\n";
+    t << "    se_serve::Options web(" << quote(who) << ");   // --debug, --monitor, --token\n";
     t << "    for (int i = 1; i < argc; ++i) {\n";
     t << "        const std::string arg = argv[i];\n";
     t << "        std::string text;\n";
@@ -4823,6 +4854,8 @@ std::string Emitter::main_cpp() {
     t << "            realtime = true;\n";
     t << "            frame = static_cast<std::uint64_t>(n);\n";
     t << "            continue;\n";
+    t << "        } else if (web.parse(argc, argv, i)) {\n";
+    t << "            continue;\n";
     t << "        } else {\n";
     t << "            std::fputs(usage, arg == \"--help\" ? stdout : stderr);\n";
     t << "            return arg == \"--help\" ? 0 : 2;\n";
@@ -4836,6 +4869,10 @@ std::string Emitter::main_cpp() {
     t << "        std::fputs(dump ? sim.dump_settings() : sim.list_signals(), stdout);\n";
     t << "        return 0;\n";
     t << "    }\n\n";
+    t << "    // With --debug a browser starts, steps and restarts the run; with --monitor\n";
+    t << "    // it runs as below and a browser watches. se_serve.hpp drives the Sim\n";
+    t << "    // through the same calls as this file, from here to the exit code.\n";
+    t << "    if (web.wanted()) return se_serve::run(sim, web, realtime ? frame : 0);\n\n";
 
     t << "    // 2. Start.\n";
     t << "    if (!sim.init()) {\n";
@@ -5856,6 +5893,9 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
              "\"$out\\obj\\${name}_c.obj\" | Out-Host\n";
         t << "    if ($LASTEXITCODE -ne 0) { return $false }\n";
         t << "    Copy-Item \"$name.hpp\", 'se_sim.h' \"$out\\include\\\" -Force\n";
+        t << "    # main.cpp's web monitor (section 14.3), so the example host builds\n";
+        t << "    # against the library too; the library itself serves nothing.\n";
+        t << "    if (Test-Path 'se_serve.hpp') { Copy-Item 'se_serve.hpp' \"$out\\include\\\" -Force }\n";
         t << "    Write-Host \"build: $out\\lib\\$name.lib\"\n";
         t << "    Write-Host \"build: $out\\include\\$name.hpp, $out\\include\\se_sim.h\"\n";
         t << "    Write-Host \"build: link it into a program built with the same C runtime "
@@ -5989,8 +6029,9 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
     t << "if [ -n \"$cprefix\" ]; then cdefs=\"-DSE_C_PREFIX=$cprefix\"; fi\n\n";
     t << "build_exe() {\n";
     t << "    mkdir -p \"$out/bin\"\n";
+    // -pthread: main.cpp's web monitor runs a thread (section 14.3).
     t << "    $CXX $flags" << model_args << " -o \"$out/bin/$name\" " << exe_sources_sh
-      << " $ldflags" << model_libs << "\n";
+      << " $ldflags" << model_libs << (unity ? "" : " -pthread") << "\n";
     t << "    echo \"build: $out/bin/$name\"\n";
     t << "}\n\n";
     t << "build_lib() {\n";
@@ -5999,6 +6040,7 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
     t << "    $CXX $flags" << model_args << " $cdefs -c -o \"$out/obj/${name}_c.o\" \"${name}_c.cpp\"\n";
     t << "    ar rcs \"$out/lib/lib$name.a\" \"$out/obj/$name.o\" \"$out/obj/${name}_c.o\"\n";
     t << "    cp \"$name.hpp\" se_sim.h \"$out/include/\"\n";
+    t << "    if [ -f se_serve.hpp ]; then cp se_serve.hpp \"$out/include/\"; fi\n";
     t << "    echo \"build: $out/lib/lib$name.a\"\n";
     t << "    echo \"build: $out/include/$name.hpp, $out/include/se_sim.h\"\n";
     t << "}\n\n";
@@ -6153,6 +6195,9 @@ const char* se_sim_h() {
 #  define se_read_many            SE_NAME(se_read_many)
 #  define se_read_text            SE_NAME(se_read_text)
 #  define se_sync_realtime        SE_NAME(se_sync_realtime)
+#  define se_pause_realtime       SE_NAME(se_pause_realtime)
+#  define se_resume_realtime      SE_NAME(se_resume_realtime)
+#  define se_stop                 SE_NAME(se_stop)
 #  define se_realtime_utilization SE_NAME(se_realtime_utilization)
 #  define se_realtime_overrun_pct SE_NAME(se_realtime_overrun_pct)
 #  define se_realtime_lag         SE_NAME(se_realtime_lag)
@@ -6257,6 +6302,7 @@ SE_API int         se_done(se_sim* s);
 SE_API double      se_time(se_sim* s);            /* s, the instant the next tick samples */
 SE_API uint64_t    se_tick_index(se_sim* s);
 SE_API uint64_t    se_tick_count(se_sim* s);      /* the run's length in ticks */
+SE_API void        se_stop(se_sim* s, const char* message);   /* end the run, as sim.stop */
 
 /* Any channel, live, as the last tick sampled it; either side of se_init(). */
 SE_API int         se_channel_handle(se_sim* s, const char* path);   /* -1 if refused */
@@ -6266,6 +6312,8 @@ SE_API const char* se_read_text(se_sim* s, int handle);   /* a string channel; N
 
 /* Keeping pace with wall time: tick, then wait for the wall. */
 SE_API void        se_sync_realtime(se_sim* s);
+SE_API void        se_pause_realtime(se_sim* s);    /* stopping on purpose ... */
+SE_API void        se_resume_realtime(se_sim* s);   /* ... takes the pause out of pacing */
 SE_API double      se_realtime_utilization(se_sim* s);   /* % */
 SE_API double      se_realtime_overrun_pct(se_sim* s);   /* % */
 SE_API double      se_realtime_lag(se_sim* s);           /* s */
@@ -6824,6 +6872,7 @@ std::string Emitter::c_layer() {
     o << "    self(s).error.clear();\n";
     o << "    return guard(s, -1, [&] { return self(s).sim.channel_handle(path ? path : \"\"); });\n";
     o << "}\n";
+    o << "void se_stop(se_sim* s, const char* message) { self(s).sim.stop(message ? message : \"\"); }\n";
     o << "double se_read(se_sim* s, int handle) { return self(s).sim.read(handle); }\n";
     o << "const char* se_read_text(se_sim* s, int handle) { return self(s).sim.read_text(handle); }\n";
     o << "int se_read_many(se_sim* s, const int* handles, int n, double* out) {\n";
@@ -6833,6 +6882,8 @@ std::string Emitter::c_layer() {
     o << "}\n\n";
 
     o << "void     se_sync_realtime(se_sim* s)        { self(s).sim.sync_realtime(); }\n";
+    o << "void     se_pause_realtime(se_sim* s)       { self(s).sim.pause_realtime(); }\n";
+    o << "void     se_resume_realtime(se_sim* s)      { self(s).sim.resume_realtime(); }\n";
     o << "double   se_realtime_utilization(se_sim* s) { return self(s).sim.realtime_stats().utilization; }\n";
     o << "double   se_realtime_overrun_pct(se_sim* s) { return self(s).sim.realtime_stats().overrun_pct; }\n";
     o << "double   se_realtime_lag(se_sim* s)         { return self(s).sim.realtime_stats().lag; }\n";
@@ -6908,8 +6959,10 @@ bool emit(Diagnostics& diag, const Model& m, const EmitOptions& opt) {
     ok = write_file(diag, path("se_sim.h"), se_sim_h(), opt.quiet) && ok;
     const bool unity = !opt.unity_main.empty();
     const bool has_main = unity || opt.write_main;
-    if (opt.write_main && !unity)
+    if (opt.write_main && !unity) {
         ok = write_file(diag, path("main.cpp"), e.main_cpp(), opt.quiet) && ok;
+        ok = write_file(diag, path("se_serve.hpp"), se_serve_hpp(), opt.quiet) && ok;
+    }
     ok = write_file(diag, path(stem + ".units.txt"), e.manifest(), opt.quiet) && ok;
     if (opt.topology_html || opt.topology_mermaid) {
         const Topo topo = e.topology();

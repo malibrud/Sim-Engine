@@ -22,6 +22,7 @@
 #include "testgen.cpp"
 #include "doc.cpp"
 #include "runtime_src.cpp"
+#include "serve_src.cpp"
 #include "topology_page.cpp"
 
 #include "../tools/sec.cpp"
