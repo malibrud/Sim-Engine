@@ -73,6 +73,13 @@ may fall. `realtime_stats()` reports how well the run is keeping pace: utilizati
 overrun rate, the current lag, and the whole-run frame and overrun counts. The
 generated `main.cpp` paces only when given `--realtime SYNC`.
 
+A host that stops ticking on purpose, to let someone look, brackets the pause with
+`pause_realtime()` and `resume_realtime()`. The wall time between them is not
+lateness: the run resumes where it left off instead of catching up, and the
+overrun counts and lag are as they were. Lateness from before the pause stands.
+The generated web monitor's Pause button does exactly this (SPECIFICATION.md
+§14.3).
+
 A `Sim` runs once. A second `init()` on it returns false, and `error()` says so.
 To run again, construct a new `Sim`. Every piece of run state (the clock, the stop
 flag, contract failures, the pacing, the log) belongs to one `Sim`, so
@@ -481,12 +488,16 @@ A run ends in one of these ways, and `tick()` then sets `done()`:
 | Cause | `ctx.reason` |
 |---|---|
 | The `tick_count()` tick: the end of `sim.duration`, or of the inputs file if it ends first | `completed` |
-| `sim.stop(...)` | `stopped` |
+| `sim.stop(...)`, or the host's `stop(message)` | `stopped` |
 | `sim.abort(...)` | `aborted` |
 | A failed `sim.require(...)`, or a configuration failure | `error` |
 
 A halt in `next()` takes effect on the same tick. Every other node's `next()` still
 runs, the row is still recorded, the exit is taken, and nothing commits.
+
+The host's `stop(message)` comes between ticks: `done()` is true at once, no
+further tick is owed, and `error()` is the message. It does nothing before
+`init()` or after the run has ended.
 
 `sim.finish()` then:
 

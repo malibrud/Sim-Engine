@@ -57,6 +57,9 @@ and the node code written directly in C++.
   washout validated against published reference runs.
 - The generated code has a small public C++ header, an example host, and a
   build script with `run` / `exe` / `lib` / `test` / `clean` / `all` modes.
+- The generated executable can serve a live web page of its run, with no
+  dependencies: `--monitor` to watch a run, `--debug` to configure, start,
+  pause, step, restart and set breakpoints from the browser.
 - A test suite of 183 cases, run by one script.
 
 **Not there yet, or known to be rough**
@@ -216,6 +219,15 @@ through to it:
 That takes 5 seconds. Either way it writes `drivetrain.csv` and `drivetrain.log`
 into `out\drivetrain\`.
 
+To watch it live instead, add `--monitor 8080` and open
+`http://localhost:8080/` in a browser while it runs. With `--debug 8080` the run
+waits for you: change settings, start it, pause, step and restart it from the
+page (§14.3).
+
+```powershell
+.\out\drivetrain\build.ps1 run --realtime "10 (ms)" --debug 8080
+```
+
 The run's whole configuration (settings, initial conditions, its length, the
 recorded channels and the log) comes from settings files, applied left to right.
 From `out\drivetrain\`, after a build, save the menu of every channel the model
@@ -348,6 +360,7 @@ overrides that.
 | `se_runtime.hpp` | The engine runtime (namespace `se_rt`), the same text for every model, which `Drivetrain.cpp` includes |
 | `Drivetrain_c.cpp`, `se_sim.h` | The C interface (§14.2): `se_` functions over `Sim`, for the `dynamic` build and any language that calls C. The header is the same text for every model |
 | `main.cpp` | An example host that uses the header alone. `--no-main` suppresses it |
+| `se_serve.hpp` | The web monitor behind `main.cpp`'s `--debug` and `--monitor` (§14.3): an HTTP and WebSocket server and its page, header-only, the same text for every model. Written with `main.cpp` |
 | `Drivetrain.units.txt` | The unit manifest (§15.6): the contract for an external solver or host, not documentation |
 | `Drivetrain.topology.html` | The signal-flow graph as it actually runs, interactive: open it in a browser, click any node for its settings, states and wiring, collapse composites and `group`s, which open collapsed where the model says `@diagram(collapsed)`. Laid out by Graphviz, which the page loads from jsDelivr, so it needs a network connection |
 | `Drivetrain.topology.md` | The same graph as a Mermaid diagram |
@@ -399,8 +412,9 @@ structured answers: `settings_list()`, `get()`, `get_text()` and `set()`;
 `channels_list()`, `record()`, `unrecord()` and `record_clear()`;
 `record_file()`, `record_every()`, `log_file()`, `log_level()` and
 `inputs_file()`. The generated executable takes `--settings FILE...`,
-`--set PATH=VALUE`, `--inputs FILE`, `--duration TIME`, `--dump-settings` and
-`--list-signals`.
+`--set PATH=VALUE`, `--inputs FILE`, `--duration TIME`, `--realtime SYNC`,
+`--dump-settings` and `--list-signals`, and `--monitor PORT` or `--debug PORT`
+to serve the run to a browser.
 
 A setting, a port or a var can be text: `host: string(64) = "127.0.0.1";`
 (§5.1b). Storage states its capacity in bytes and a reader is bare `string`,
@@ -523,7 +537,9 @@ powershell -File tools\nodetest.ps1         # just the node `tests { }` sections
 - the numerical results of about 20 models against closed-form solutions:
   decay, integrators, filters, quaternion kinematics, sources, array states;
 - a static-library consumer, the sanitized `test` mode, a hand-written host,
-  and two models linked into one program.
+  and two models linked into one program;
+- the web monitor, driven over a real WebSocket: both modes, pause, step,
+  run-to, breakpoints, restart, tokens and the `Origin` check.
 
 ---
 
@@ -599,14 +615,16 @@ In rough order. Each step is decided on its own, so this list changes.
 7. ~~**Strings on wires and in settings.** Bounded text as a setting, a port,
    a var and a root port (§5.1b), and the `se.net` UDP sender, client and
    server that use it for host names and peers.~~ Done.
-8. **Later:** clean-ups to the generated code's readability, and the open items
+8. ~~**A web monitor.** `--monitor` and `--debug` serve a live page of the run
+   from inside the executable, with no dependencies (§14.3).~~ Done.
+9. **Later:** clean-ups to the generated code's readability, and the open items
    in the spec's Appendix C, such as display units for recording and
    field-level wires. Larger candidate features are cataloged in
    [docs/feature-ideas.md](docs/feature-ideas.md).
-9. **Parked: an FMU.** Packaging a model as an FMI 2.0 co-simulation FMU, with
-   every setting as a parameter and every recordable channel as a local. It
-   waits until someone needs a model inside another tool. It is a thin layer
-   over the C interface, so nothing built before then is in its way.
+10. **Parked: an FMU.** Packaging a model as an FMI 2.0 co-simulation FMU, with
+    every setting as a parameter and every recordable channel as a local. It
+    waits until someone needs a model inside another tool. It is a thin layer
+    over the C interface, so nothing built before then is in its way.
 
 ---
 

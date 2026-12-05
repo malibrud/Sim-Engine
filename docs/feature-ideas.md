@@ -61,10 +61,10 @@ because trim and batch runs build on it.
    settings, one run per point, a summary table. Snapshot (5) lets every run
    start from one trimmed state.
 
-8. **Live scope.** Stream the recorded channels (§13.5) over the existing
-   `se.net` UDP nodes, or straight from the host, to a browser plotting page
-   that sits beside the topology page. Watching a real-time run without waiting
-   for its CSV.
+8. ~~**Live scope.**~~ Built as the web monitor (SPECIFICATION.md §14.3): the
+   generated executable serves a live page of its run with `--monitor`, and
+   drives it from the browser with `--debug`. Still open: a `limits` section in
+   the settings format, so alarms outlive the page.
 
 ## Authoring and tooling
 
