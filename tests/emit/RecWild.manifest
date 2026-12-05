@@ -1,0 +1,57 @@
+﻿# ----------------------------------------------------------------------------
+#  GENERATED — DO NOT EDIT.
+#  Unit manifest for: RecWild.hpp
+#  sim: RecWild   root: arrst.ArrSt   base step: 0.001 s
+#
+#  Units are checked by the DSL compiler at every declarative site and then
+#  ERASED — the generated C++ is plain `double` throughout. This file is where
+#  the erased information goes. It is a real generator output, not
+#  documentation: it is the contract for anyone writing an external solver,
+#  feeding the root boundary, or overriding a setting from outside the model.
+#
+#  Every value named here is IN THE UNIT SHOWN. `-` means dimensionless.
+# ----------------------------------------------------------------------------
+
+[state.continuous]        # slot | model path | unit  -- the solver's ABI
+#  This model has array-shaped states (§6.4a), so no slot number is
+#  known here: an extent does not settle until configuration. The extent
+#  is printed AS WRITTEN, and the concrete rows come from
+#  Sim::Impl::state_map() once configure() has run (§15.6).
+x[?]      x [param.n]             -           dynamic
+xd[?]     x' [param.n]            1/s         dynamic
+x[?]      total                   -           dynamic
+xd[?]     total'                  1/s         dynamic
+
+[state.discrete]          # Sim::Impl::dis; offsets from Sim::Impl::discrete_map()
+          tick                    -           int
+
+[state.discrete.array]    # Sim::Impl::dis_arr; rows from Sim::Impl::discrete_array_map()
+dis_arr[?]  h [param.n]           -           dynamic
+
+[signals]                 # Sim::Impl::sig; offsets from Sim::Impl::signal_map()
+          sum                     -           double
+          tail                    -           double
+          first                   -           double
+
+[boundary.in]             # root inputs the host must drive, through Sim::inputs()
+          (none)
+
+[boundary.out]            # root outputs the host may read
+          sum                     -
+          tail                    -
+          first                   -
+
+[settings]                # configurable; value is the elaborated default
+          n                       -           = 3
+          k0                      1/s         = 1.0
+
+[types]
+
+[recorded]                # columns of recwild.csv
+          time                    s
+          out.sum                 -
+          out.tail                -
+          state.x[*]              -   except [1]
+          state.total             -
+          state.h[*]              -
+          state.tick              -

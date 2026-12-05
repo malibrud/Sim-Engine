@@ -1703,6 +1703,8 @@ void Emitter::sim_members() {
     o_ << "    bool        configuring(const char* call);\n";
     o_ << "    bool        record(const char* path, bool add);\n";
     o_ << "    void        record_clear();\n";
+    if (std::any_of(m_.channels.begin(), m_.channels.end(), [](const Channel& c) { return c.array; }))
+        o_ << "    void        settle_columns();\n";
     o_ << "    bool        record_file(const char* file);\n";
     o_ << "    bool        record_every(std::uint64_t n);\n";
     o_ << "    bool        log_file(const char* file);\n";
@@ -2521,10 +2523,16 @@ void Emitter::sim_record() {
     if (m_.record.columns.empty()) {
         o_ << "    // no channels: nothing is recorded unless a source selects some\n";
     } else {
-        o_ << "    c.columns = {\n";
+        // §13.5 — the selection; where a line took every element of an array,
+        // the edits themselves, replayed once configuration settles the extent.
+        std::size_t w = 0;
         for (const RecordConfig::Column& k : m_.record.columns)
-            o_ << "        {" << k.row << ", " << k.index << ", " << quote(k.written) << "},\n";
-        o_ << "    };\n";
+            w = std::max(w, std::to_string(k.row).size() + std::to_string(k.index).size());
+        for (const RecordConfig::Column& k : m_.record.columns) {
+            const std::string at = std::to_string(k.row) + ", " + std::to_string(k.index) + ", ";
+            o_ << (k.remove ? "    c.remove({" : "    c.add({") << pad(at, w + 4)
+               << quote(k.written) << (k.all ? ", true" : "") << "});\n";
+        }
     }
     o_ << "    c.log_file    = " << quote(m_.log.file) << ";\n";
     o_ << "    c.level       = " << level_enum(m_.log.level) << ";\n";
@@ -2543,6 +2551,7 @@ void Emitter::sim_record() {
     if (!any_array) {
         o_ << "    // no array states, so no index to check\n";
     } else {
+        o_ << "    settle_columns();\n";
         o_ << "    for (const se_rt::Column& c : se_config_.columns)\n";
         o_ << "        if (tables().channels[c.row].array && c.index >= channel_extent(c.row) &&\n";
         o_ << "            se_cfg_error_.empty())\n";
@@ -2598,6 +2607,7 @@ void Emitter::sim_record() {
     o_ << "\n// §14.1 — every channel as a `record` section, the unselected ones\n";
     o_ << "// commented out: edit it, and load it back.\n";
     o_ << "const char* Sim::Impl::list_signals() {\n";
+    if (any_array) o_ << "    settle_columns();\n";
     o_ << "    const se_rt::Tables t = tables();\n";
     o_ << "    std::vector<std::size_t> extents(t.n_channels, 1);\n";
     o_ << "    for (std::size_t r = 0; r < t.n_channels; ++r)\n";
@@ -2608,6 +2618,7 @@ void Emitter::sim_record() {
     o_ << "}\n";
 
     o_ << "\nstd::vector<Sim::ChannelInfo> Sim::Impl::channels_list() {\n";
+    if (any_array) o_ << "    settle_columns();\n";
     o_ << "    const se_rt::Tables t = tables();\n";
     o_ << "    std::vector<Sim::ChannelInfo> out;\n";
     o_ << "    for (std::size_t r = 0; r < t.n_channels; ++r) {\n";
@@ -2639,22 +2650,33 @@ void Emitter::sim_record() {
     o_ << "    return true;\n";
     o_ << "}\n";
 
-    o_ << "\nbool Sim::Impl::record(const char* path, bool add) {\n";
+    o_ << "\n// §13.5 — one channel, or every channel a pattern matches.\n";
+    o_ << "bool Sim::Impl::record(const char* path, bool add) {\n";
     o_ << "    if (!configuring(add ? \"record\" : \"unrecord\")) return false;\n";
-    o_ << "    se_rt::Column c{0, 0, std::string()};\n";
+    o_ << "    std::vector<se_rt::Column> cs;\n";
     o_ << "    std::string why;\n";
-    o_ << "    if (!se_rt::channel_text(tables(), path, c, why)) {\n";
+    o_ << "    if (!se_rt::channel_picks(tables(), path, cs, why)) {\n";
     o_ << "        se_call_error_ = std::string(path ? path : \"\") + \": \" + why;\n";
     o_ << "        return false;\n";
     o_ << "    }\n";
-    o_ << "    if (add) se_config_.add(c);\n";
-    o_ << "    else se_config_.remove(c.row, c.index);\n";
+    o_ << "    for (const se_rt::Column& c : cs) {\n";
+    o_ << "        if (add) se_config_.add(c);\n";
+    o_ << "        else se_config_.remove(c);\n";
+    o_ << "    }\n";
     o_ << "    return true;\n";
     o_ << "}\n";
 
     o_ << "\nvoid Sim::Impl::record_clear() {\n";
-    o_ << "    if (configuring(\"record_clear\")) se_config_.columns.clear();\n";
+    o_ << "    if (configuring(\"record_clear\")) se_config_.clear_columns();\n";
     o_ << "}\n";
+    if (any_array) {
+        o_ << "\n// §13.5 — the record edits replayed at the extents configuration has\n";
+        o_ << "// settled so far, so a line that took every element of an array has one\n";
+        o_ << "// column for each.\n";
+        o_ << "void Sim::Impl::settle_columns() {\n";
+        o_ << "    se_config_.settle([this](std::size_t r) { return channel_extent(r); });\n";
+        o_ << "}\n";
+    }
 
     o_ << "\nbool Sim::Impl::record_file(const char* file) {\n";
     o_ << "    if (!configuring(\"record_file\")) return false;\n";
@@ -4149,8 +4171,9 @@ void Emitter::public_class() {
     o_ << "                      Cut cut = Cut::None);\n\n";
     o_ << "    //  The recording one line of a `record` section at a time (§13.5):\n";
     o_ << "    //  record() is `path;`, unrecord() is `-path;`, record_clear() is\n";
-    o_ << "    //  `clear;`. A refused call returns false, changes nothing, and does\n";
-    o_ << "    //  not stop the run; error() says why.\n";
+    o_ << "    //  `clear;`. A path may be a pattern, as a line may: \"plant.out.*\",\n";
+    o_ << "    //  \"plant.**\", \"filt.state.w[*]\". A refused call returns false, changes\n";
+    o_ << "    //  nothing, and does not stop the run; error() says why.\n";
     o_ << "    std::vector<ChannelInfo> channels_list();\n";
     o_ << "    bool          record(const char* path);\n";
     o_ << "    bool          unrecord(const char* path);\n";
@@ -4449,8 +4472,8 @@ std::string Emitter::cpp_guide(const std::string& body) const {
                       "set_text", "get", "get_text", "value_of", "text_of", "settings_list",
                       "dump_settings", "setting_rows"}},
         {"run config", {"default_config", "configuring", "record", "record_clear",
-                        "record_file", "record_file_name", "record_every", "log_file",
-                        "log_file_name", "log_level", "inputs_file", "input_rows"}},
+                        "settle_columns", "record_file", "record_file_name", "record_every",
+                        "log_file", "log_file_name", "log_level", "inputs_file", "input_rows"}},
         {"channels", {"tables", "channel", "channel_str", "channel_is_text", "channel_extent",
                       "list_signals", "channels_list", "channel_handle", "read", "read_text",
                       "handle_value"}},
@@ -5636,7 +5659,8 @@ std::string Emitter::manifest() {
         t << col("", 10) << col("time", 24) << "s\n";
         for (const RecordedSignal& s : m_.record.signals)
             t << col("", 10) << col(s.path, 24)
-              << (!s.label.empty() ? s.label : s.enm ? s.enm->fq : s.unit.str()) << "\n";
+              << (!s.label.empty() ? s.label : s.enm ? s.enm->fq : s.unit.str())
+              << (s.except.empty() ? "" : "   " + s.except) << "\n";
     }
     return t.str();
 }
@@ -6197,8 +6221,8 @@ SE_API int         se_channel_count(se_sim* s);
 SE_API const char* se_channel_path(se_sim* s, int i);
 SE_API const char* se_channel_unit(se_sim* s, int i);
 SE_API int         se_channel_selected(se_sim* s, int i);
-SE_API int         se_record(se_sim* s, const char* path);      /* `path;`  */
-SE_API int         se_unrecord(se_sim* s, const char* path);    /* `-path;` */
+SE_API int         se_record(se_sim* s, const char* path);      /* `path;`, or a pattern  */
+SE_API int         se_unrecord(se_sim* s, const char* path);    /* `-path;`, or a pattern */
 SE_API void        se_record_clear(se_sim* s);                  /* `clear;` */
 SE_API int         se_record_file(se_sim* s, const char* file); /* may hold {time} */
 SE_API const char* se_get_record_file(se_sim* s);  /* after se_init(): the name opened */

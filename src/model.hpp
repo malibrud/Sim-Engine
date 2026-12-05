@@ -569,6 +569,9 @@ struct RecordedSignal {
     std::size_t elem_leaf = 0;
     std::size_t elem_state = 0;
     std::size_t elem_index = 0;
+    // §13.5 — the manifest's note on an array taken whole whose elements a
+    // later line took out again: "except [1], [3]".
+    std::string except;
 };
 
 struct LogConfig {
@@ -592,10 +595,16 @@ struct RecordConfig {
     std::vector<RecordedSignal> signals;
     // §14.1 — the same selection as rows of `Model::channels`, which is what
     // the compiled model starts from and a settings source then edits.
+    // Where a line took every element of an array (§13.5), the extent is not
+    // known here, so `columns` is then the edits themselves, in order, which
+    // the compiled model replays once configuration settles it; otherwise it
+    // is the selection, every one an add.
     struct Column {
         std::size_t row = 0;
         std::size_t index = 0;
         std::string written;           // the path as the .sim wrote it
+        bool all = false;              // every element; `index` unused
+        bool remove = false;           // an edit that takes the channel out
     };
     std::vector<Column> columns;
 };

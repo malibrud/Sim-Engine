@@ -24,6 +24,9 @@
 //       queue says how many it dropped.
 //    8. `{time}` in a file name: a fresh file each run, `-2` when the name is
 //       taken, the pattern kept in the dump, the name used reported.
+//    9. A line, or a record() call, may be a pattern: `*` one whole segment,
+//       `**` one or more, matched against the canonical paths, and refused
+//       when it matches nothing. A handle refuses one.
 //
 //  Like settings_host.cpp it #includes Drivetrain.cpp, so it can look at the
 //  configuration a call lands in.
@@ -338,6 +341,47 @@ int main() {
         check(has(c.error(), "log_file: a `{` with no `}` after it"), "and error() says so");
         check(has(refusal_text("record { file = \"a}b.csv\"; }"), "t:1: file: a `}` with no `{`"),
               "a source's file name is checked the same way");
+    }
+
+    // ── 9. a line may be a pattern ───────────────────────────────────────────
+    {
+        Sim sim;
+        sim.record_clear();
+        check(sim.record("ws.*"), "a pattern: the root port's three fields");
+        check(sim.record("whl.out.**"), "`**` reaches the fields below an output");
+        check(sim.unrecord("**.slip"), "a pattern removes, and may match unselected channels");
+        check(sim.record("*"), "`*` at the root: the one-segment paths, the root's ports");
+        check(sim.record("ws.speed"), "a channel a pattern selected keeps its place");
+        check(!sim.record("zz.*"), "a pattern that matches nothing is refused");
+        check(has(sim.error(), "zz.*: matches no recordable signal"), "and error() says so");
+        check(!sim.unrecord("zz.**"), "a removal that matches nothing too");
+        check(!sim.record("whl.a*"), "a wildcard inside a segment is refused");
+        check(has(sim.error(), "a wildcard is a whole segment"), "and error() says why");
+        check(!sim.record("whl.state.omega[*]"), "`[*]` on a scalar state is refused");
+        check(has(sim.error(), "not an array state"), "and error() says so");
+        check(sim.channel_handle("ws.*") == -1, "a handle names one channel, never a pattern");
+        check(has(sim.error(), "a pattern is for record()"), "and error() says where one goes");
+        check(sim.record_file("rh_wild.csv") && sim.record_every(1000), "the file and the rate");
+        check(run(sim) == 0, "the run");
+        const std::vector<std::string> csv = lines_of("rh_wild.csv");
+        check(!csv.empty() &&
+                  csv[0] == "time (s),ws.speed [rad/s],ws.torque [N*m],whl.out.ws.speed [rad/s],"
+                            "whl.out.ws.torque [N*m],axle_torque [N*m],ground_speed [m/s],"
+                            "torque_cut [N*m]",
+              "the header: each pattern's channels in table order, by canonical path");
+        std::remove("rh_wild.csv");
+
+        static Impl m;
+        check(m.load_settings("record { clear; tc.**; -tc.ws.*; }", "wild"),
+              "a section's lines may be patterns");
+        check(m.se_config_.columns.size() == 2 &&
+                  m.se_config_.columns[0].written == "tc.out.torque_cut" &&
+                  m.se_config_.columns[1].written == "tc.state.cut",
+              "and select exactly what the lines they stand for would");
+        check(has(refusal_text("record { nope.**; }"), "t:1: nope.**: matches no recordable signal"),
+              "a section's pattern that matches nothing refuses the source");
+        check(has(refusal_text("record { tc.*x; }"), "a wildcard is a whole segment"),
+              "and so does a wildcard inside a segment");
     }
 
     if (failures == 0) std::printf("record_host: all checks passed\n");

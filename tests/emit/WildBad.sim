@@ -1,0 +1,18 @@
+// §13.5 — patterns that select nothing are errors, as paths that name nothing
+// are. Has an `.expected`, so this case must FAIL.
+sim WildBad {
+    root: arrst.ArrSt {};
+
+    step:     1 (ms);
+    solver:   rk4;
+    duration: 10 (ms);
+
+    record: {
+        nope.*;                     // no channel below `nope`
+        out.*[*];                   // outputs, but none is an array state
+        state.total[*];             // `[*]` on a scalar state
+        state.nope[*];              // `[*]` on a path that names nothing
+        -*.*.*;                     // a removal must match something too
+        *;                          // `sum` and `tail` are bare: never matched
+    }
+}

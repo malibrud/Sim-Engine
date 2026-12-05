@@ -4015,6 +4015,7 @@ record: {
 |---|---|
 | `path;` | add the channel; one already selected keeps its place |
 | `-path;` | remove it; one not selected is left alone |
+| `pattern;` / `-pattern;` | the same, for every channel the pattern matches (below) |
 | `clear;` | remove every channel |
 | `file = "…";` | where the table is written; `run.csv` if never set; may hold `{time}` |
 | `every = N;` | write every Nth base tick; 1 if never set |
@@ -4109,16 +4110,55 @@ instant per run, so a run's table and its log (§13.7) carry the same one.
   configured extent is a configuration failure, not a compile error; and since
   the header is written after configuration, the file's shape is settled by then
   and never changes mid-run.
-- Wildcards (`plant.out.*`) are not in this version; see Appendix C. They would
-  be worth more now than before: naming every element of an array state
-  individually is exactly the case a wildcard removes.
+
+**A line may be a pattern**: `wash.aout.*;`, `wash.**.out.*;`,
+`-wash.armR.**;`. A wildcard is a whole segment. `*` stands for exactly one
+segment and `**` for one or more, and neither matches part of a name, so
+`wash.*cmd` is `SE0201`. A pattern is matched against the canonical path of
+every recordable channel, which is the list `list_signals()` prints (§14.1).
+It adds, or removes, every channel it matches, in that list's order, and each
+column is headed by its canonical path. The effect is exactly that of writing
+out the lines it matches:
+
+```
+record: {
+    wash.aout.*;          // wash.aout.x, wash.aout.y, wash.aout.z
+    wash.**.state.*;      // every state of every leaf inside wash
+    bw.state.w1[*];       // every element of one array state
+    -wash.armR.**;        // and nothing of armR
+}
+```
+
+- **Only canonical paths are matched.** An accessor is an ordinary segment,
+  and a bare spelling is never matched. `whl.*` is `whl`'s input ports,
+  `whl.out.*` its outputs, `whl.state.*` its states, and `whl.**` all of it.
+- **Ports count at every level.** `wash.**` therefore records `wash.aout.x`
+  and also the leaf output that drives it: two columns holding one value, as
+  writing both lines would give. `wash.**.out.*` is the form that reads each
+  value once.
+- **A pattern that reaches an array state takes every element**, `w1[0]` to
+  `w1[n-1]`, at the extent configuration settles. `bw.state.w1[*]` says the
+  same of one state. With no wildcard segment it is a path, so the bare
+  `bw.w1[*]` is as good as the bare `bw.w1[3]`. An index on a pattern,
+  `bw.state.*[3]`, takes that element of every array state the pattern
+  matches and passes over the scalars.
+- **The edits apply when the extent is known.** That is when the run starts,
+  after every source, and they apply in order, as though each element had
+  been named. A later `-bw.state.w1[3];` still takes out one element, and a
+  source that changes the extent changes the columns with it.
+- **A pattern must match something.** One that matches no channel is
+  `SE0304`, just as a path that names nothing is, and a compiled model
+  refuses it with the same wording. This holds for `-pattern;` too. A pattern
+  is matched against the channels, not against the current selection, so
+  `-wash.**;` layers on any baseline. An array state whose extent settles at
+  0 counts as matched and gives no columns.
 
 **Every path the `.sim` could record can be chosen at run time** (§14.1). The
 compiled model carries a table of every recordable channel — each leaf's
 outputs, states and vars, each port at every level of nesting, the
 `sim.*` metrics — and resolves a path against it exactly as `sec` resolves one
-here: the same qualified and bare forms, the same ambiguity, and the same
-conversions on a port's chain. An undriven port is not in the table. An array
+here: the same qualified and bare forms, the same ambiguity, the same
+patterns, and the same conversions on a port's chain. An undriven port is not in the table. An array
 state is one entry, its elements named by index at the extent configuration
 settles. The `.sim`'s `record:` is therefore only the selection a run starts
 with, and choosing another one needs no regeneration.
@@ -4481,8 +4521,8 @@ struct ChannelInfo {
     bool        selected;
 };
 std::vector<ChannelInfo> channels_list() const;
-bool record(const char* path);                    // `path;`
-bool unrecord(const char* path);                  // `-path;`
+bool record(const char* path);                    // `path;`, or a pattern (§13.5)
+bool unrecord(const char* path);                  // `-path;`, or a pattern
 void record_clear();                              // `clear;`
 bool record_file(const char* file);   const char*   record_file() const;
 bool record_every(std::uint64_t n);   std::uint64_t record_every() const;
@@ -4529,7 +4569,8 @@ bool log_next(LogLine& line);                     // false when none is waiting
 
 - **A handle names a channel, not a column.**
   - `channel_handle` resolves a path exactly as `record` does: qualified or
-    bare, with the same wording for an ambiguous one.
+    bare, with the same wording for an ambiguous one. It refuses a pattern,
+    because a handle reads one value.
   - The channel doesn't have to be selected, and a handle costs nothing on a
     tick that doesn't read it.
   - `read` returns the model at the instant the last `tick()` sampled. That is
@@ -5954,7 +5995,11 @@ Recorded so that their absence is visibly deliberate.
     overrun is instrumented, not policed. Would route through `sim.abort` →
     `final(ctx)` and would want a new `ctx.reason` value rather than overloading
     `aborted`, which means "a node called `sim.abort`".
-11. **Recording wildcards** (§13.5) — `plant.out.*`, or `**` to recurse.
+11. ~~**Recording wildcards**~~ — **RESOLVED.** See §13.5: `*` and `**` are
+    whole segments matched against the channel table, an array state reached
+    is every element, and a pattern that matches nothing is an error.
+    Wildcards inside a segment (`wash.*cmd`) are left out; adding them would
+    break nothing.
 12. **`output(*)`** — "reads every input", for wide `Sum`-style nodes. Tangles with
     variadic ports, which is its own unopened topic.
 13. **Self-pulling dependencies** (§12) — a package able to fetch its own source.

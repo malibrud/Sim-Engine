@@ -1408,14 +1408,23 @@ struct ChannelAlias {
 };
 
 // One column: a channel, its element, and the path as written where it was
-// added, which is what the header shows.
+// added, which is what the header shows. `all` is every element of an array
+// state, at the extent configuration settles (section 13.5): `index` is then
+// unused, and each element is headed `written[i]`.
 struct Column {
     std::size_t row;
     std::size_t index;
     std::string written;
+    bool all = false;
 };
 
 struct RunConfig {
+    // The record edits since the last `clear;`, in order, and the columns they
+    // select. An edit that names one channel moves `columns` at once; one that
+    // names every element of an array waits for settle(), since only
+    // configuration knows how many there are. settle() replays them all, so a
+    // later `-bw.state.w1[3];` still takes one element out (section 13.5).
+    std::vector<std::pair<bool, Column>> picks;   // true: add
     std::vector<Column> columns;
     std::string record_file = "run.csv";
     std::uint64_t every = 1;
@@ -1428,16 +1437,39 @@ struct RunConfig {
     // that is not does nothing, so a "turn these off" source layers on any
     // baseline (section 13.5).
     void add(const Column& c) {
-        for (const Column& k : columns)
-            if (k.row == c.row && k.index == c.index) return;
-        columns.push_back(c);
+        picks.emplace_back(true, c);
+        if (!c.all) put(true, c.row, c.index, c.written);
     }
-    void remove(std::size_t row, std::size_t index) {
+    void remove(const Column& c) {
+        picks.emplace_back(false, c);
+        if (!c.all) put(false, c.row, c.index, c.written);
+    }
+    void clear_columns() {
+        picks.clear();
+        columns.clear();
+    }
+    // The edits again, each array at `extent(row)` elements.
+    template <class Extent>
+    void settle(Extent extent) {
+        columns.clear();
+        for (const std::pair<bool, Column>& p : picks) {
+            const Column& c = p.second;
+            if (!c.all) {
+                put(p.first, c.row, c.index, c.written);
+                continue;
+            }
+            const std::size_t n = extent(c.row);
+            for (std::size_t i = 0; i < n; ++i)
+                put(p.first, c.row, i, c.written + "[" + std::to_string(i) + "]");
+        }
+    }
+    void put(bool add, std::size_t row, std::size_t index, const std::string& written) {
         for (std::size_t k = 0; k < columns.size(); ++k)
             if (columns[k].row == row && columns[k].index == index) {
-                columns.erase(columns.begin() + static_cast<std::ptrdiff_t>(k));
+                if (!add) columns.erase(columns.begin() + static_cast<std::ptrdiff_t>(k));
                 return;
             }
+        if (add) columns.push_back(Column{row, index, written});
     }
     void path_level(const std::string& path, Level l) {
         for (auto& p : levels)
@@ -1464,9 +1496,9 @@ struct RunEdit {
 
 inline void apply(RunConfig& c, const RunEdit& e) {
     switch (e.kind) {
-        case RunEdit::Kind::Clear:     c.columns.clear(); break;
+        case RunEdit::Kind::Clear:     c.clear_columns(); break;
         case RunEdit::Kind::Add:       c.add(e.column); break;
-        case RunEdit::Kind::Remove:    c.remove(e.column.row, e.column.index); break;
+        case RunEdit::Kind::Remove:    c.remove(e.column); break;
         case RunEdit::Kind::File:      c.record_file = e.text; break;
         case RunEdit::Kind::Every:     c.every = e.every; break;
         case RunEdit::Kind::LogFile:   c.log_file = e.text; break;
@@ -1534,40 +1566,144 @@ inline bool channel_of(const Tables& t, const std::string& path, bool indexed, s
     return true;
 }
 
-// A channel path given whole, as the channel calls take it:
-// "whl.state.omega", "bw.state.w1[3]".
-inline bool channel_text(const Tables& t, const char* text, Column& out, std::string& why) {
+)SERT"
+    R"SERT(// Section 13.5: the segments of a path, `wash.aout.x` as wash, aout, x.
+inline std::vector<std::string> path_segments(const std::string& path) {
+    std::vector<std::string> out;
+    for (std::size_t at = 0;;) {
+        const std::size_t dot = path.find('.', at);
+        out.push_back(path.substr(at, dot == std::string::npos ? std::string::npos : dot - at));
+        if (dot == std::string::npos) return out;
+        at = dot + 1;
+    }
+}
+
+// A wildcard is a whole segment: `*` stands for exactly one, `**` for one or
+// more.
+inline bool wild_match(const std::vector<std::string>& p, std::size_t i,
+                       const std::vector<std::string>& s, std::size_t j) {
+    if (i == p.size()) return j == s.size();
+    if (p[i] == "**") {
+        for (std::size_t k = j + 1; k <= s.size(); ++k)
+            if (wild_match(p, i + 1, s, k)) return true;
+        return false;
+    }
+    if (j == s.size()) return false;
+    return (p[i] == "*" || p[i] == s[j]) && wild_match(p, i + 1, s, j + 1);
+}
+
+// How a channel line ends: no index, `[3]`, or `[*]` for every element.
+enum class Index : unsigned char { None, One, All };
+
+// A pattern, as a record line or a record() call may give one (section 13.5):
+// every row whose canonical path it matches, in table order, each headed by
+// that path; a bare spelling is never matched. An array state it reaches is
+// every element, unless the line names one. A pattern that matches nothing is
+// refused, as a path that names nothing is. `bw.state.w1[*]` with no wildcard
+// segment is a path, resolved as one is, bare spelling and all.
+inline bool channel_pattern(const Tables& t, const std::string& path, Index ix,
+                            std::size_t index, std::vector<Column>& out, std::string& why) {
+    out.clear();
+    if (path.find('*') == std::string::npos) {
+        Column c{0, 0, std::string()};
+        if (!channel_of(t, path, true, 0, path, c, why)) return false;
+        c.all = true;
+        out.push_back(c);
+        return true;
+    }
+    const std::vector<std::string> pat = path_segments(path);
+    for (const std::string& g : pat)
+        if (g.find('*') != std::string::npos && g != "*" && g != "**") {
+            why = "a wildcard is a whole segment, `*` or `**` (section 13.5)";
+            return false;
+        }
+    for (std::size_t r = 0; r < t.n_channels; ++r) {
+        const ChannelRow& row = t.channels[r];
+        if (!wild_match(pat, 0, path_segments(row.path), 0)) continue;
+        if (ix == Index::None) out.push_back(Column{r, 0, row.path, row.array});
+        else if (!row.array) continue;
+        else if (ix == Index::One)
+            out.push_back(Column{r, index, std::string(row.path) + "[" + std::to_string(index) + "]"});
+        else out.push_back(Column{r, 0, row.path, true});
+    }
+    if (out.empty()) {
+        why = std::string(ix == Index::None ? "matches no recordable signal"
+                                            : "matches no array state") +
+              " of this model; `*` stands for one whole segment and `**` for one or "
+              "more, of the paths list_signals() prints (section 13.5)";
+        return false;
+    }
+    return true;
+}
+
+// A channel line given whole, as the channel calls take it: "whl.state.omega",
+// "bw.state.w1[3]", and, where `wild`, "wash.aout.*" or "bw.state.w1[*]".
+inline bool channel_split(const char* text, bool wild, std::string& path, Index& ix,
+                          std::size_t& index, std::string& shown, std::string& why) {
     std::string s = text ? text : "";
     while (!s.empty() && s.front() == ' ') s.erase(0, 1);
     while (!s.empty() && s.back() == ' ') s.pop_back();
-    std::string path = s;
-    bool indexed = false;
-    std::size_t index = 0;
+    shown = s;
+    path = s;
+    ix = Index::None;
+    index = 0;
     const std::size_t lb = s.find('[');
     if (lb != std::string::npos) {
         const std::string digits = s.substr(lb + 1, s.size() > lb + 2 ? s.size() - lb - 2 : 0);
-        bool ok = s.back() == ']' && !digits.empty();
-        for (char c : digits) ok = ok && c >= '0' && c <= '9';
-        if (!ok) {
-            why = "an element index is a non-negative integer, `[3]`";
-            return false;
-        }
-        index = static_cast<std::size_t>(std::strtoull(digits.c_str(), nullptr, 10));
         path = s.substr(0, lb);
-        indexed = true;
+        if (wild && digits == "*" && s.back() == ']') {
+            ix = Index::All;
+        } else {
+            bool ok = s.back() == ']' && !digits.empty();
+            for (char c : digits) ok = ok && c >= '0' && c <= '9';
+            if (!ok) {
+                why = wild ? "an element index is a non-negative integer, `[3]`, or `[*]` for "
+                             "every element"
+                           : "an element index is a non-negative integer, `[3]`";
+                return false;
+            }
+            index = static_cast<std::size_t>(std::strtoull(digits.c_str(), nullptr, 10));
+            ix = Index::One;
+        }
     }
     bool ok = !path.empty() && path.front() != '.' && path.back() != '.';
     for (std::size_t k = 0; ok && k < path.size(); ++k) {
         const char c = path[k];
         const bool word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
-                          (c >= '0' && c <= '9');
+                          (c >= '0' && c <= '9') || (wild && c == '*');
         ok = word || (c == '.' && path[k + 1] != '.');
     }
     if (!ok) {
         why = "expected a path, as `plant.out.velocity`";
         return false;
     }
-    return channel_of(t, path, indexed, index, s, out, why);
+    return true;
+}
+
+// One channel, as channel_handle() takes it. A pattern names no one channel.
+inline bool channel_text(const Tables& t, const char* text, Column& out, std::string& why) {
+    if (text && std::strchr(text, '*')) {
+        why = "names one channel; a pattern is for record() and unrecord() (section 14.1)";
+        return false;
+    }
+    std::string path, shown;
+    Index ix = Index::None;
+    std::size_t index = 0;
+    if (!channel_split(text, false, path, ix, index, shown, why)) return false;
+    return channel_of(t, path, ix == Index::One, index, shown, out, why);
+}
+
+// What record() and unrecord() take: one channel, or a pattern's many.
+inline bool channel_picks(const Tables& t, const char* text, std::vector<Column>& out,
+                          std::string& why) {
+    std::string path, shown;
+    Index ix = Index::None;
+    std::size_t index = 0;
+    if (!channel_split(text, true, path, ix, index, shown, why)) return false;
+    if (ix == Index::All || path.find('*') != std::string::npos)
+        return channel_pattern(t, path, ix, index, out, why);
+    out.assign(1, Column{0, 0, std::string()});
+    return channel_of(t, path, ix == Index::One, index, shown, out[0], why);
 }
 
 )SERT"
@@ -1667,6 +1803,15 @@ private:
         return !out.empty();
     }
 
+    // A record line's segment: a name, `*` or `**`, or what a wildcard inside
+    // a name would be, which channel_pattern() refuses by name.
+    bool wild_seg(std::string& out) {
+        const std::size_t at = i_;
+        while (i_ < s_.size() && (s_[i_] == '*' || ident_char(s_[i_], i_ == at))) ++i_;
+        out = s_.substr(at, i_ - at);
+        return !out.empty();
+    }
+
     // Section 3.5: digits [ '.' digits ] [ exponent ], or '.' digits [ exponent ].
     bool number(double& out) {
         const std::size_t at = i_;
@@ -1725,18 +1870,28 @@ private:
 
     // path := identifier { '.' identifier } [ '[' integer ']' ]. `shown` is
     // the path as a message names it, index included.
-    bool read_path(std::string& path, bool& indexed, std::size_t& index, std::string& shown) {
+    // `wild`: a record line, where a segment may be `*` or `**` and an index
+    // `[*]` (section 13.5); `all` then says the index was `[*]`.
+    bool read_path(std::string& path, bool& indexed, std::size_t& index, std::string& shown,
+                   bool wild = false, bool* all = nullptr) {
         std::string seg;
-        if (!ident(seg)) return fail("", "expected a path");
+        if (!(wild ? wild_seg(seg) : ident(seg))) return fail("", "expected a path");
         path = seg;
         while (i_ < s_.size() && s_[i_] == '.') {
             ++i_;
-            if (!ident(seg)) return fail(path, "expected a name after `.`");
+            if (!(wild ? wild_seg(seg) : ident(seg))) return fail(path, "expected a name after `.`");
             path += "." + seg;
         }
         indexed = false;
         index = 0;
         shown = path;
+        if (all) *all = false;
+        if (wild && s_.compare(i_, 3, "[*]") == 0) {
+            i_ += 3;
+            *all = true;
+            shown = path + "[*]";
+            return true;
+        }
         if (i_ < s_.size() && s_[i_] == '[') {
             ++i_;
             const std::size_t at = i_;
@@ -1801,7 +1956,7 @@ private:
                 ++i_;
                 if (!blank()) return false;
                 remove = true;
-            } else {
+            } else if (s_[i_] != '*') {
                 const std::size_t save_i = i_;
                 const int save_line = line_;
                 std::string w;
@@ -1843,17 +1998,30 @@ private:
                 line_ = save_line;
             }
             std::string path, shown, why;
-            bool indexed = false;
+            bool indexed = false, all = false;
             std::size_t index = 0;
-            if (!read_path(path, indexed, index, shown)) return false;
+            if (!read_path(path, indexed, index, shown, true, &all)) return false;
             if (!semi(shown, "the channel path")) return false;
-            if (!channel_of(t, path, indexed, index, shown, e.column, why)) return fail(shown, why);
             e.kind = remove ? RunEdit::Kind::Remove : RunEdit::Kind::Add;
+            if (all || path.find('*') != std::string::npos) {
+                // Section 13.5: a pattern is one edit per channel it matches.
+                std::vector<Column> cs;
+                if (!channel_pattern(t, path, all ? Index::All : indexed ? Index::One : Index::None,
+                                     index, cs, why))
+                    return fail(shown, why);
+                for (const Column& c : cs) {
+                    e.column = c;
+                    run.push_back(e);
+                }
+                continue;
+            }
+            if (!channel_of(t, path, indexed, index, shown, e.column, why)) return fail(shown, why);
             run.push_back(e);
         }
     }
 
-    bool level_word(const std::string& shown, Level& out) {
+)SERT"
+    R"SERT(    bool level_word(const std::string& shown, Level& out) {
         std::string w;
         if (!ident(w) || !level_of(w, out))
             return fail(shown, "expected a log level: trace, debug, info, warn or error");

@@ -1,0 +1,47 @@
+﻿error[SE0304]: `nope.*` matches no recordable signal
+  --> tests/emit/WildBad.sim:11:9
+   |
+11 |         nope.*;                     // no channel below `nope`
+   |         ^^^^^^ matches nothing
+   = note: `*` stands for one whole segment and `**` for one or more, of the canonical paths `--list-signals` prints (§13.5)
+   = note: a pattern never matches a bare spelling: an output is `node.out.name`, a state `node.state.name`, a var `node.var.name`
+
+error[SE0304]: `out.*[*]` matches no array state
+  --> tests/emit/WildBad.sim:12:9
+   |
+12 |         out.*[*];                   // outputs, but none is an array state
+   |         ^^^^^^^^ matches nothing
+   = note: `*` stands for one whole segment and `**` for one or more, of the canonical paths `--list-signals` prints (§13.5)
+   = note: a pattern never matches a bare spelling: an output is `node.out.name`, a state `node.state.name`, a var `node.var.name`
+
+error[SE0304]: `state.total` is not an array state
+  --> tests/emit/WildBad.sim:13:9
+   |
+13 |         state.total[*];             // `[*]` on a scalar state
+   |         ^^^^^^^^^^^^^^ `[*]` needs an array state
+   = note: `[*]` takes every element of an array state, at the extent configuration settles (§13.5)
+
+error[SE0304]: no array state at `state.nope`
+  --> tests/emit/WildBad.sim:14:9
+   |
+14 |         state.nope[*];              // `[*]` on a path that names nothing
+   |         ^^^^^^^^^^^^^ `[*]` needs an array state
+   = note: `[*]` takes every element of an array state, at the extent configuration settles (§13.5)
+
+error[SE0304]: `*.*.*` matches no recordable signal
+  --> tests/emit/WildBad.sim:15:10
+   |
+15 |         -*.*.*;                     // a removal must match something too
+   |          ^^^^^ matches nothing
+   = note: `*` stands for one whole segment and `**` for one or more, of the canonical paths `--list-signals` prints (§13.5)
+   = note: a pattern never matches a bare spelling: an output is `node.out.name`, a state `node.state.name`, a var `node.var.name`
+
+error[SE0304]: `*` matches no recordable signal
+  --> tests/emit/WildBad.sim:16:9
+   |
+16 |         *;                          // `sum` and `tail` are bare: never matched
+   |         ^ matches nothing
+   = note: `*` stands for one whole segment and `**` for one or more, of the canonical paths `--list-signals` prints (§13.5)
+   = note: a pattern never matches a bare spelling: an output is `node.out.name`, a state `node.state.name`, a var `node.var.name`
+
+6 errors emitted

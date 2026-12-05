@@ -1,0 +1,28 @@
+﻿error[SE0201]: a wildcard is a whole segment
+  --> tests/err/record_wild.sim:10:15
+   |
+10 |         front.le*.out.force;
+   |               ^^ not `*` or `**` on its own
+   = note: `*` stands for one segment of a channel path and `**` for one or more; neither matches part of a name (§13.5)
+
+error[SE0201]: a wildcard is a whole segment
+  --> tests/err/record_wild.sim:11:9
+   |
+11 |         *left.out.force;
+   |         ^ not `*` or `**` on its own
+   = note: `*` stands for one segment of a channel path and `**` for one or more; neither matches part of a name (§13.5)
+
+error[SE0201]: a wildcard is a whole segment
+  --> tests/err/record_wild.sim:12:15
+   |
+12 |         front.***;
+   |               ^ not `*` or `**` on its own
+   = note: `*` stands for one segment of a channel path and `**` for one or more; neither matches part of a name (§13.5)
+
+error[SE0201]: expected `]` to close the index, found `*`
+  --> tests/err/record_wild.sim:13:27
+   |
+13 |         front.left.out.x[**];
+   |                           ^ expected `]`
+
+4 errors emitted

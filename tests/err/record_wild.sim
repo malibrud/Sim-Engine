@@ -1,0 +1,15 @@
+// SE0201: a recording wildcard is a whole segment, `*` or `**` on its own
+// between dots; neither matches part of a name. §13.5
+sim Wild {
+    root:     tests.Vehicle;
+    step:     1 (ms);
+    duration: 1 (s);
+
+    record: {
+        front.*.out.force;
+        front.le*.out.force;
+        *left.out.force;
+        front.***;
+        front.left.out.x[**];
+    }
+}

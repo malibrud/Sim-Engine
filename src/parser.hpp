@@ -62,7 +62,8 @@ private:
     // recorded column (§13.5). The index rides ON the last segment, so
     // `Path::str()` still spells the whole thing and every downstream matcher
     // keeps working on one string.
-    bool parse_path(ast::Path& out, bool allow_keywords = false, bool allow_index = false);
+    bool parse_path(ast::Path& out, bool allow_keywords = false, bool allow_index = false,
+                    bool allow_wild = false);
     bool parse_qualified_name(ast::Path& out);
     ast::UnitPtr parse_unit();
     ast::UnitPtr parse_unit_expr();

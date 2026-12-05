@@ -2992,15 +2992,17 @@ bool Elaborator::resolve_signal(const ast::Path& p, const Source& src, Model& m,
 // key, so a later layer can remove what an earlier one added under another
 // spelling; removing one that is not selected is not an error, so a "turn
 // these off" source layers on any baseline. A path that names nothing is.
+// The selection itself is made by select_record(), once the channel table a
+// pattern is matched against exists.
 void Elaborator::resolve_record(const std::vector<RecordLayer>& layers, Model& m) {
     m.record.file = "run.csv";
     m.record.every = 1;
-    std::vector<RecordedSignal> sel;
+    record_picks_.clear();
     for (const RecordLayer& layer : layers) {
         for (const ast::RecordItem& it : layer.block->items) {
             switch (it.kind) {
                 case ast::RecordItem::Kind::Clear:
-                    sel.clear();
+                    record_picks_.clear();
                     break;
                 case ast::RecordItem::Kind::File:
                     m.record.file = it.file;
@@ -3010,26 +3012,183 @@ void Elaborator::resolve_record(const std::vector<RecordLayer>& layers, Model& m
                     break;
                 case ast::RecordItem::Kind::Add:
                 case ast::RecordItem::Kind::Remove: {
-                    RecordedSignal s;
-                    if (!resolve_signal(it.path, *layer.src, m, s)) break;
-                    auto at = std::find_if(sel.begin(), sel.end(), [&](const RecordedSignal& c) {
-                        return c.key == s.key;
-                    });
-                    if (it.kind == ast::RecordItem::Kind::Add) {
-                        if (at == sel.end()) sel.push_back(std::move(s));
-                    } else if (at != sel.end()) {
-                        sel.erase(at);
-                    }
+                    RecordPick pk;
+                    pk.remove = it.kind == ast::RecordItem::Kind::Remove;
+                    pk.src = layer.src;
+                    for (const std::string& g : it.path.segs)
+                        pk.pattern = pk.pattern || g.find('*') != std::string::npos;
+                    if (pk.pattern) pk.path = it.path;
+                    else if (!resolve_signal(it.path, *layer.src, m, pk.sig)) break;
+                    record_picks_.push_back(std::move(pk));
                     break;
                 }
             }
         }
     }
-    // §6.4a — a channel's element index is checked when the run starts, by
-    // the compiled model, since a run-time source may have removed it.
-    m.record.signals = std::move(sel);
+}
+
+namespace {
+
+// §13.5 — `*` stands for exactly one whole segment, `**` for one or more.
+bool wild_match(const std::vector<std::string>& p, std::size_t i,
+                const std::vector<std::string>& s, std::size_t j) {
+    if (i == p.size()) return j == s.size();
+    if (p[i] == "**") {
+        for (std::size_t k = j + 1; k <= s.size(); ++k)
+            if (wild_match(p, i + 1, s, k)) return true;
+        return false;
+    }
+    if (j == s.size()) return false;
+    return (p[i] == "*" || p[i] == s[j]) && wild_match(p, i + 1, s, j + 1);
+}
+
+std::vector<std::string> dotted(const std::string& path) {
+    std::vector<std::string> out;
+    for (std::size_t at = 0;;) {
+        const std::size_t dot = path.find('.', at);
+        out.push_back(path.substr(at, dot == std::string::npos ? std::string::npos : dot - at));
+        if (dot == std::string::npos) return out;
+        at = dot + 1;
+    }
+}
+
+}  // namespace
+
+void Elaborator::select_record(Model& m) {
+    using Column = RecordConfig::Column;
+    auto row_of = [&](const std::string& path) {
+        for (std::size_t r = 0; r < m.channels.size(); ++r)
+            if (m.channels[r].path == path) return r;
+        return m.channels.size();
+    };
+    std::vector<Column> edits;
+    for (const RecordPick& pk : record_picks_) {
+        if (!pk.pattern) {
+            const RecordedSignal& s = pk.sig;
+            const std::string key = s.element ? s.key.substr(0, s.key.rfind('[')) : s.key;
+            const std::size_t r = row_of(key);
+            if (r < m.channels.size())
+                edits.push_back({r, s.elem_index, s.path, false, pk.remove});
+            continue;
+        }
+        // The index comes off the last segment: none, `[3]`, or `[*]`.
+        std::vector<std::string> segs = pk.path.segs;
+        std::string& last = segs.back();
+        const std::size_t lb = last.find('[');
+        const std::string ix = lb == std::string::npos ? "" : last.substr(lb + 1, last.size() - lb - 2);
+        if (lb != std::string::npos) last.erase(lb);
+        const std::string shown = pk.path.str();
+        bool wild = false;
+        for (const std::string& g : segs) wild = wild || g == "*" || g == "**";
+        std::size_t before = edits.size();
+
+        if (!wild) {
+            // `bw.state.w1[*]`: a path, resolved as one is, bare spelling and all.
+            std::string path;
+            for (const std::string& g : segs) path += (path.empty() ? "" : ".") + g;
+            std::size_t r = row_of(path);
+            bool ambiguous = false;
+            for (const ChannelAlias& a : m.channel_aliases) {
+                if (r < m.channels.size() || a.spelling != path) continue;
+                if (!a.other.empty()) {
+                    ambiguous = true;
+                    diag_.error("SE0461", *pk.src, pk.path.loc, "`" + shown + "` is ambiguous",
+                                "both a state and an output",
+                                {note("`" + m.channels[a.row].path + "[*]` names the state"),
+                                 note("a node may legitimately have both (\xc2\xa7""6.11)")});
+                    failed_ = true;
+                    break;
+                }
+                r = a.row;
+            }
+            if (ambiguous) continue;
+            if (r == m.channels.size() || !m.channels[r].array) {
+                diag_.error("SE0304", *pk.src, pk.path.loc,
+                            r == m.channels.size() ? "no array state at `" + path + "`"
+                                                   : "`" + path + "` is not an array state",
+                            "`[*]` needs an array state",
+                            {note("`[*]` takes every element of an array state, at the extent "
+                                  "configuration settles (\xc2\xa7""13.5)")});
+                failed_ = true;
+                continue;
+            }
+            edits.push_back({r, 0, path, true, pk.remove});
+            continue;
+        }
+
+        for (std::size_t r = 0; r < m.channels.size(); ++r) {
+            const Channel& ch = m.channels[r];
+            if (!wild_match(segs, 0, dotted(ch.path), 0)) continue;
+            if (ix.empty()) edits.push_back({r, 0, ch.path, ch.array, pk.remove});
+            else if (!ch.array) continue;
+            else if (ix == "*") edits.push_back({r, 0, ch.path, true, pk.remove});
+            else
+                edits.push_back({r, std::strtoull(ix.c_str(), nullptr, 10),
+                                 ch.path + "[" + ix + "]", false, pk.remove});
+        }
+        if (edits.size() == before) {
+            diag_.error("SE0304", *pk.src, pk.path.loc,
+                        "`" + shown + "` matches " +
+                            (ix.empty() ? "no recordable signal" : "no array state"),
+                        "matches nothing",
+                        {note("`*` stands for one whole segment and `**` for one or more, of "
+                              "the canonical paths `--list-signals` prints (\xc2\xa7""13.5)"),
+                         note("a pattern never matches a bare spelling: an output is "
+                              "`node.out.name`, a state `node.state.name`, a var "
+                              "`node.var.name`")});
+            failed_ = true;
+        }
+    }
+
+    // The selection, as far as it can be made here: an add keeps a channel's
+    // place, a remove takes it out. An array taken whole is one entry, which
+    // a remove of one of its elements cannot touch here; the edits are then
+    // what is emitted, and the run replays them at the settled extent.
+    std::vector<Column> sel;
+    std::vector<std::vector<std::size_t>> except;   // per entry: elements taken out again
+    bool exact = true;
+    for (const Column& e : edits) {
+        auto at = std::find_if(sel.begin(), sel.end(), [&](const Column& c) {
+            return c.row == e.row && c.index == e.index && c.all == e.all;
+        });
+        bool whole = false;   // the row is already taken whole
+        for (const Column& c : sel) whole = whole || (c.all && c.row == e.row);
+        if (e.remove && e.all) {   // every element: the single ones go too
+            for (std::size_t k = sel.size(); k-- > 0;)
+                if (sel[k].row == e.row) {
+                    sel.erase(sel.begin() + static_cast<std::ptrdiff_t>(k));
+                    except.erase(except.begin() + static_cast<std::ptrdiff_t>(k));
+                }
+        } else if (e.remove) {
+            if (at != sel.end()) {
+                except.erase(except.begin() + (at - sel.begin()));
+                sel.erase(at);
+            }
+            for (std::size_t k = 0; k < sel.size(); ++k)
+                if (sel[k].all && sel[k].row == e.row) except[k].push_back(e.index);
+            exact = exact && !whole;
+        } else if (at == sel.end()) {
+            // A single element of an array already taken whole is selected
+            // already, if it is within the extent; only the run knows.
+            exact = exact && !whole;
+            sel.push_back(e);
+            except.emplace_back();
+        }
+    }
+    m.record.columns = exact ? sel : edits;
+    // The manifest's list: an array taken whole is `path[*]`.
+    m.record.signals.clear();
+    for (std::size_t k = 0; k < sel.size(); ++k) {
+        RecordedSignal s = m.channels[sel[k].row].sig;
+        s.path = sel[k].written + (sel[k].all ? "[*]" : "");
+        std::sort(except[k].begin(), except[k].end());
+        except[k].erase(std::unique(except[k].begin(), except[k].end()), except[k].end());
+        for (std::size_t i : except[k])
+            s.except += (s.except.empty() ? "except [" : ", [") + std::to_string(i) + "]";
+        m.record.signals.push_back(std::move(s));
+    }
     // §13.5 — a table is written only when it would have a channel in it.
-    m.record.present = !m.record.signals.empty();
+    m.record.present = !sel.empty();
 }
 
 // §13.5, §14.1 — every channel the compiled model can record. Each candidate
@@ -3170,11 +3329,7 @@ void Elaborator::build_channels(const Source& src, Model& m) {
     }
 
     // The .sim's selection, as rows.
-    for (const RecordedSignal& s : m.record.signals) {
-        const std::string key = s.element ? s.key.substr(0, s.key.rfind('[')) : s.key;
-        const std::size_t r = row_of(key);
-        if (r < m.channels.size()) m.record.columns.push_back({r, s.elem_index, s.path});
-    }
+    select_record(m);
 }
 
 // §13.7 — the same layering for the log: `file` and `level` are single values,

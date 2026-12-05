@@ -322,6 +322,19 @@ private:
         const Source* src;
     };
     void resolve_record(const std::vector<RecordLayer>& layers, Model& m);
+    // §13.5 — one `path;` or `-path;` since the last `clear;`. A path is
+    // resolved as it is read; a pattern (`wash.aout.*`, `bw.state.w1[*]`)
+    // waits for the channel table it is matched against.
+    struct RecordPick {
+        bool remove = false;
+        bool pattern = false;
+        ast::Path path;                // a pattern, as written
+        const Source* src = nullptr;
+        RecordedSignal sig;            // a path, resolved
+    };
+    std::vector<RecordPick> record_picks_;
+    // The picks as rows of the table: Model::record's columns and signals.
+    void select_record(Model& m);
     void resolve_log(const std::vector<LogLayer>& layers, Model& m);
     // §14.1 — every recordable channel, and the selection as rows of them.
     void build_channels(const Source& src, Model& m);

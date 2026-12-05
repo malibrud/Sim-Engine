@@ -228,7 +228,18 @@ log { file = "heavy.log"; level = warn; levels { tc = debug; } }
 ```
 
 Each line is an edit, and sources apply in order, so one file can set a baseline of
-channels and a later one can drop a few with `-path;`. The same edits are calls on
+channels and a later one can drop a few with `-path;`. A line may be a pattern
+([§13.5](../SPECIFICATION.md#135-recording)):
+- `wash.aout.*;` takes the three fields of a port;
+- `wash.**.state.*;` takes every state inside `wash`;
+- `bw.state.w1[*];` takes every element of an array state, at the extent the run
+  settles.
+
+`*` stands for one whole segment and `**` for one or more. Both are matched against
+the canonical paths `list_signals()` prints. A pattern that matches nothing is an
+error, just as a misspelt path is.
+
+The same edits are calls on
 `Sim`: `record()`, `unrecord()`, `record_clear()`, `record_file()`,
 `record_every()`, `log_file()` and `log_level()`. `channels_list()` returns every
 channel and whether it is selected.

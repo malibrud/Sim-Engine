@@ -1,0 +1,21 @@
+// §13.5 — record lines as patterns, against the array-state model. The
+// manifest's [recorded] list is the selection as sec can make it: an array
+// state taken whole is `path[*]`, since only configuration knows its extent.
+// The run replays the edits there; tests/run.ps1 checks the header it writes.
+sim RecWild {
+    root: arrst.ArrSt {};
+
+    step:     1 (ms);
+    solver:   rk4;
+    duration: 10 (ms);
+
+    record: {
+        file  = "recwild.csv";
+        every = 5;
+        out.*;                      // every output, in table order
+        state.*;                    // x and h whole, total and tick
+        -state.x[1];                // one element out of a whole array
+        -out.first;                 // a pattern's channel, removed by path
+        state.h[*];                 // already selected: keeps its place
+    }
+}

@@ -2275,6 +2275,42 @@ if (-not $cl) {
         Pop-Location
     }
 
+    # A record line may be a pattern (SPEC 13.5). RecWild's .sim takes the
+    # array states whole and then one element out again, so the columns are
+    # the edits replayed at the extent configuration settles: three elements
+    # by default, four once a setting moves `n`, and the removed one stays out
+    # either way. An index on a pattern is checked against the extent as one on
+    # a path is.
+    if ($emitDirs.ContainsKey('RecWild')) {
+        Push-Location $emitDirs['RecWild']
+        $head = 'time (s),out.sum [-],out.tail [-],state.x[0] [-],state.x[2] [-],'
+        $want3 = $head + 'state.total [-],state.h[0] [-],state.h[1] [-],state.h[2] [-],state.tick [-]'
+        $want4 = $head + 'state.x[3] [-],state.total [-],state.h[0] [-],state.h[1] [-],state.h[2] [-],' +
+                 'state.h[3] [-],state.tick [-]'
+        & '.\build\release\bin\RecWild.exe' 2>&1 | Out-Null
+        $got3 = if (Test-Path 'recwild.csv') { (Get-Content 'recwild.csv' -TotalCount 1) } else { '' }
+        & '.\build\release\bin\RecWild.exe' --set 'n = 4' 2>&1 | Out-Null
+        $got4 = if (Test-Path 'recwild.csv') { (Get-Content 'recwild.csv' -TotalCount 1) } else { '' }
+        [IO.File]::WriteAllText((Join-Path (Get-Location) 'wild.settings'), "record { state.*[7]; }`n")
+        $said = ((& '.\build\release\bin\RecWild.exe' --settings wild.settings 2>&1 |
+                  ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        $wantSaid = 'RecWild: state.x[7] is past the configured extent (3 elements)'
+        if ($got3 -eq $want3 -and $got4 -eq $want4 -and $said -eq $wantSaid) {
+            Write-Host "ok   build/emit/RecWild : patterns take arrays whole, at the configured extent" -ForegroundColor Green
+            $script:pass++
+        } else {
+            Write-Host "FAIL build/emit/RecWild : pattern columns" -ForegroundColor Red
+            Write-Host ("    want: " + $want3) -ForegroundColor DarkGray
+            Write-Host ("    got : " + $got3) -ForegroundColor Yellow
+            Write-Host ("    want: " + $want4) -ForegroundColor DarkGray
+            Write-Host ("    got : " + $got4) -ForegroundColor Yellow
+            Write-Host ("    want: " + $wantSaid) -ForegroundColor DarkGray
+            Write-Host ("    got : " + $said) -ForegroundColor Yellow
+            $script:fail++
+        }
+        Pop-Location
+    }
+
     # BwChk is the array-state feature against the case it was added for: an
     # Nth-order Butterworth as a cascade of second-order sections in ONE leaf
     # (SPEC 6.4a). The assertion is the magnitude response, which the bilinear

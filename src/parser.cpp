@@ -220,24 +220,66 @@ void Parser::recover_to_definition() {
 
 // ─── Paths ───────────────────────────────────────────────────────────────────
 
-bool Parser::parse_path(ast::Path& out, bool allow_keywords, bool allow_index) {
-    const bool ok_first = allow_keywords ? tok_.is_word() : at(Tok::Ident);
-    if (!ok_first) {
-        std::vector<Attachment> att;
-        if (tok_.is_keyword())
-            att.push_back(note("`" + tok_.text + "` is a reserved word (Appendix B)"));
-        err("SE0201", tok_.loc, std::string("expected a name, found ") + describe(tok_.kind),
-            "expected a name", std::move(att));
+bool Parser::parse_path(ast::Path& out, bool allow_keywords, bool allow_index,
+                        bool allow_wild) {
+    // §13.5 — a record line's wildcard, `*` or `**`, is a whole segment. One
+    // pressed against a name (`a*`, `*a`) would be a wildcard inside a
+    // segment, which this version does not have.
+    std::uint32_t end = 0;   // where the last segment's text ended
+    auto whole = [&](Loc at) {
+        err("SE0201", at, "a wildcard is a whole segment", "not `*` or `**` on its own",
+            {note("`*` stands for one segment of a channel path and `**` for one or more; "
+                  "neither matches part of a name (\xc2\xa7""13.5)")});
         return false;
-    }
+    };
+    auto pressed = [&]() { return (at(Tok::Star) || tok_.is_word()) && tok_.loc.offset == end; };
+    auto star_seg = [&]() {
+        const Loc first = tok_.loc;
+        std::string seg = "*";
+        end = first.offset + first.length;
+        advance();
+        if (at(Tok::Star) && tok_.loc.offset == end) {
+            seg = "**";
+            end = tok_.loc.offset + tok_.loc.length;
+            advance();
+        }
+        if (pressed()) return whole(first);
+        out.segs.push_back(seg);
+        out.loc.length = end - out.loc.offset;
+        return true;
+    };
+    auto name_seg = [&]() {
+        const Loc at_seg = tok_.loc;
+        out.segs.push_back(tok_.text);
+        end = tok_.loc.offset + tok_.loc.length;
+        out.loc.length = end - out.loc.offset;
+        advance();
+        return !(allow_wild && pressed()) || whole(at_seg);
+    };
+
     out.loc = tok_.loc;
-    out.segs.push_back(tok_.text);
-    advance();
+    if (allow_wild && at(Tok::Star)) {
+        if (!star_seg()) return false;
+    } else {
+        const bool ok_first = allow_keywords ? tok_.is_word() : at(Tok::Ident);
+        if (!ok_first) {
+            std::vector<Attachment> att;
+            if (tok_.is_keyword())
+                att.push_back(note("`" + tok_.text + "` is a reserved word (Appendix B)"));
+            err("SE0201", tok_.loc, std::string("expected a name, found ") + describe(tok_.kind),
+                "expected a name", std::move(att));
+            return false;
+        }
+        if (!name_seg()) return false;
+    }
 
     while (at(Tok::Dot)) {
-        const Loc dot = tok_.loc;
         advance();
         if (at(Tok::Star)) {
+            if (allow_wild) {
+                if (!star_seg()) return false;
+                continue;
+            }
             err("SE0210", tok_.loc, "wildcard import is not supported", "remove the `.*`",
                 {note("every name's origin must be traceable from the `use` block (\xc2\xa7""2.4)"),
                  help("import the symbols you need (`use se.mech.Damper;`) or alias the "
@@ -250,29 +292,34 @@ bool Parser::parse_path(ast::Path& out, bool allow_keywords, bool allow_index) {
             err("SE0201", tok_.loc,
                 std::string("expected a name after `.`, found ") + describe(tok_.kind),
                 "expected a name");
-            (void)dot;
             return false;
         }
-        out.segs.push_back(tok_.text);
-        out.loc.length = tok_.loc.offset + tok_.loc.length - out.loc.offset;
-        advance();
+        if (!name_seg()) return false;
     }
 
     // §6.4a — `bw.w1[3]`. A literal index only: the extent is not known
     // until configuration, so there is nothing here for an expression to read,
     // and an index past the configured extent is a configuration failure rather
-    // than a parse error (§13.4).
+    // than a parse error (§13.4). A record line may also say `[*]`, every
+    // element at the extent configuration settles (§13.5).
     if (allow_index && at(Tok::LBracket)) {
         advance();
-        if (!at(Tok::Number) || tok_.text.find_first_not_of("0123456789") != std::string::npos) {
+        std::string index;
+        if (allow_wild && at(Tok::Star)) {
+            index = "*";
+        } else if (!at(Tok::Number) ||
+                   tok_.text.find_first_not_of("0123456789") != std::string::npos) {
             err("SE0201", tok_.loc,
                 std::string("expected a non-negative integer index, found ") +
                     describe(tok_.kind),
                 "expected an index",
-                {note("an array element is addressed by a literal index (§6.4a)")});
+                {note(allow_wild ? "an array element is addressed by a literal index, or "
+                                   "`[*]` for every element (\xc2\xa7""6.4a, \xc2\xa7""13.5)"
+                                 : "an array element is addressed by a literal index (\xc2\xa7""6.4a)")});
             return false;
+        } else {
+            index = tok_.text;
         }
-        const std::string index = tok_.text;
         advance();
         const Loc close = tok_.loc;
         if (!expect(Tok::RBracket, "SE0201", "to close the index")) return false;
@@ -2766,7 +2813,7 @@ bool Parser::parse_record_block(ast::RecordBlock& out) {
         ast::RecordItem it;
         it.kind = kind;
         it.loc = start;
-        if (!parse_path(it.path, true, true)) return false;
+        if (!parse_path(it.path, true, true, true)) return false;
         if (!expect(Tok::Semi, "SE0208", "after the channel path")) return false;
         out.items.push_back(std::move(it));
         return true;
@@ -2845,7 +2892,7 @@ bool Parser::parse_record_block(ast::RecordBlock& out) {
                                "`file = …;` and `every = …;` (\xc2\xa7""13.5)"));
             err("SE0261", start, "unknown `record` key `" + key + "`", "", std::move(att));
             ok = false;
-        } else if (tok_.is_word()) {
+        } else if (tok_.is_word() || at(Tok::Star)) {   // §13.5 — `**.out.y;`
             ok = channel(ast::RecordItem::Kind::Add, start);
         } else {
             err("SE0201", tok_.loc,
