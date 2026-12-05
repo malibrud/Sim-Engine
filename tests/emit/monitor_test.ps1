@@ -14,6 +14,13 @@
 param([Parameter(Mandatory = $true)][string]$Dir)
 
 $ErrorActionPreference = 'Continue'
+# Absolute from here on: a relative `build\...` run with & reads as module\command,
+# and the plain runs below happen from inside $Dir.
+if (-not (Test-Path -LiteralPath $Dir -PathType Container)) {
+    Write-Output "FAIL build/emit/Decay : no such directory: $Dir"
+    exit 1
+}
+$Dir = (Resolve-Path -LiteralPath $Dir).ProviderPath
 $exe = Join-Path $Dir 'build\release\bin\Decay.exe'
 $tag = 'build/emit/Decay'
 
