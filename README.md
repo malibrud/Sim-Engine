@@ -285,6 +285,8 @@ opens the recorded CSV:
 powershell -File examples\washout\emit.ps1 -Run
 ```
 
+On Linux or macOS, after `./build.sh`, the same with `examples/washout/emit.sh --run`.
+
 **4. Run the test suite:**
 
 ```powershell
