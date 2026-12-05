@@ -3201,8 +3201,15 @@ out, then spin.
   the wall again. **The model catches up**; it does not drift.
 - **Catching up has no limit.** A stall of any length — a breakpoint, a host that
   stopped ticking — is followed by ticks run flat out until the lost time is
-  made good. There is no call to move the anchor; one is additive if a host
-  that pauses on purpose ever needs it.
+  made good.
+- **A pause the host asks for is the one exception.** A host that stops
+  ticking on purpose calls `pause_realtime()` when it stops and
+  `resume_realtime()` when it goes on. The wall time between the two is taken
+  out of the run: the anchor moves forward by it, so the next call neither
+  sprints to catch up nor counts the pause as an overrun or as compute.
+  Lateness from before the pause is kept, and so is a stall that was not
+  bracketed. It is explicit so that no time slips without a call saying so.
+  The web monitor's pause (§14.3) is its first user.
 - **Every base step always runs.** Dropping steps to catch up was rejected: it
   would punch a hole in a fixed-step integration, advancing state by one `dt`
   while wall time advanced by several. Catching up is late; a corrupted
@@ -3711,7 +3718,7 @@ external build tool:
 - **Generate-code and build-it are separable steps.** The compiler's contract is
   *generate code*; building it into a running simulation is an optional second
   stage.
-- **The header is the public interface, and nothing else.** `sec` writes six
+- **The header is the public interface, and nothing else.** `sec` writes seven
   sources, named for the sim unless `--stem` says otherwise:
   - `<name>.hpp` declares `class Sim`: the ROOT node's settings, inputs and
     outputs as typed structs (with the record types they use), and the calls a
@@ -3746,12 +3753,18 @@ external build tool:
     stays a constant. It runs flat out unless
     given `--realtime SYNC`, a time that is a whole number of base steps, and
     then calls `sync_realtime()` after every `SYNC` of ticks. `run` and `test`
-    pass any arguments after the script's own through to it.
+    pass any arguments after the script's own through to it. Given `--debug`
+    or `--monitor`, it hands the run to the web monitor (§14.3) in one line.
+  - `se_serve.hpp` is the web monitor, which `main.cpp` includes. Like the
+    runtime it is the same text for every model; it is written beside
+    `main.cpp` and only when `main.cpp` is. It uses the header alone, so a
+    program of your own can include it too.
 - **Two scripts, one set of modes.** `build.ps1` for Windows and `build.sh` for
   a POSIX shell. They differ in quoting and in how an exit code is read, and
   take the same modes: `run` (build the exe and run it as the `.sim`
   describes; the default), `exe`, `lib` (a static library of the model and its
-  C layer, plus both headers), `dynamic` (a DLL or shared object that exports
+  C layer, plus both headers and `se_serve.hpp`, so `main.cpp` builds against
+  it; the library serves nothing), `dynamic` (a DLL or shared object that exports
   the C interface of §14.2 and nothing else, plus `se_sim.h`), `test` (build
   in debug, run, fail unless the exit status is 0), `clean`, and `all` (exe,
   lib and dynamic). They take the same options:
@@ -4600,6 +4613,25 @@ bool log_next(LogLine& line);                     // false when none is waiting
     were dropped.
   - Capture may be turned on and off at any time.
 
+Two calls serve a host that runs the run itself, a debugger or the web
+monitor of §14.3 say, rather than letting it go to its end:
+
+```cpp
+void stop(const char* message);   // end the run, as `sim.stop` would
+void pause_realtime();            // stopping on purpose (§9.4) ...
+void resume_realtime();           // ... takes the pause out of pacing
+```
+
+- **`stop` is the host's `sim.stop` (§10.2).** Between ticks it ends the run
+  where it stands: `done()` turns true, `error()` returns the message, and
+  `finish()` is still owed. Each node's `final()` sees the reason `stopped`.
+  A stop is not a failure, so `finish()` returns 0 unless a contract was
+  broken. Before `init()`, and after `done()`, it does nothing. As with the
+  builtin, the first writer wins: a node's abort is not relabelled.
+- **`pause_realtime` and `resume_realtime` bracket a pause** that §9.4 then
+  leaves out of the pacing. Before the first tick, and outside a pause, they
+  do nothing.
+
 - **A load is all or nothing.** Every binding is parsed, resolved to a path and
   checked against its target before any is applied; if one fails, none is.
   `load_settings` returns false and `error()` names the origin, the line, the
@@ -4669,6 +4701,11 @@ text from its command line:
 | `--inputs FILE` | shorthand for an `inputs` section naming `FILE` (§13.8), relative to the working directory |
 | `--dump-settings` | after any loads, print `dump_settings()` and exit without running |
 | `--list-signals` | after any loads, print `list_signals()` and exit without running |
+| `--realtime SYNC` | keep pace with wall time, calling `sync_realtime()` after every `SYNC` of ticks (§9.4) |
+| `--debug [HOST:]PORT` | serve the web monitor, and let a browser start and drive the run (§14.3) |
+| `--monitor [HOST:]PORT` | run as usual, and serve the web monitor to watch it, read-only (§14.3) |
+| `--token TOKEN` | the monitor's page and socket need `?t=TOKEN` |
+| `--token-file FILE` | the token, read from the first line of `FILE` |
 
 Everything a run can be configured with therefore arrives through one list,
 applied left to right:
@@ -4766,6 +4803,7 @@ SE_API int         se_done(se_sim* s);
 SE_API double      se_time(se_sim* s);
 SE_API uint64_t    se_tick_index(se_sim* s);
 SE_API uint64_t    se_tick_count(se_sim* s);
+SE_API void        se_stop(se_sim* s, const char* message);
 
 SE_API int         se_channel_handle(se_sim* s, const char* path);   /* -1 if refused */
 SE_API double      se_read(se_sim* s, int handle);
@@ -4773,6 +4811,8 @@ SE_API int         se_read_many(se_sim* s, const int* handles, int n, double* ou
 SE_API const char* se_read_text(se_sim* s, int handle);    /* NULL if not text */
 
 SE_API void        se_sync_realtime(se_sim* s);
+SE_API void        se_pause_realtime(se_sim* s);
+SE_API void        se_resume_realtime(se_sim* s);
 SE_API double      se_realtime_utilization(se_sim* s);
 SE_API double      se_realtime_overrun_pct(se_sim* s);
 SE_API double      se_realtime_lag(se_sim* s);
@@ -4862,6 +4902,160 @@ does. The rules below are what C adds.
     (`dt_se_create`), as FMI's prefix macro does;
   - a host that uses two models this way includes `se_sim.h` once in each of
     two source files, one per prefix.
+
+### 14.3 The web monitor
+
+The generated program can serve a web page that watches a run live and, if
+asked, drives it. It is a host of the generated `Sim`, the way `main.cpp` is:
+it lives in `se_serve.hpp`, the same bytes for every model, and calls only the
+public operations of §14.1. Nothing in the model, the library or the C
+interface knows it exists.
+
+- **Always there, dormant unless asked.** `sec --emit` writes `se_serve.hpp`
+  whenever it writes `main.cpp`, and `main.cpp` always includes it. Without
+  `--debug` or `--monitor` it starts no thread and opens no socket, and a run
+  is exactly what it would be without it.
+- **Standalone.** One header with no dependency beyond the platform's sockets
+  (Winsock 2, linked by a `#pragma` on MSVC; BSD sockets elsewhere, where the
+  exe is built with `-pthread`). It holds its own HTTP, WebSocket (RFC 6455,
+  with its own SHA-1 and base64), JSON and page. The page loads nothing from
+  anywhere else.
+- **Monitoring, not recording.** A browser sees each channel it watches as
+  `[last, min, max]` over the ticks since its previous update, at a rate it
+  picks between 0.5 and 30 Hz. Every tick is in the band; not every tick is
+  sent. Recording to CSV (§13.5) is the way to keep them all.
+
+#### The two modes
+
+| Flag | The run | The page |
+|---|---|---|
+| `--monitor [HOST:]PORT` | starts at once, exactly as it would without the flag, and the program exits with its exit code when it ends | read-only: watch, choose channels, read the recipe and signal list |
+| `--debug [HOST:]PORT` | is configured, then waits for Start | full control; the program stays up across runs until Shut down |
+
+- `PORT` alone binds 127.0.0.1. `HOST` may be a name or an IPv4 address;
+  `localhost` is 127.0.0.1, and an empty host (`:8080`) or `0.0.0.0` is every
+  interface.
+- Every other flag still applies, and applies first: `--load`, `--set`,
+  `--record`, `--inputs`, `--realtime` and the rest configure the run before
+  the server takes it. Under `--monitor` the CSV a run records is
+  byte-for-byte the one it records without the flag.
+- The two flags exclude each other, `--token` and `--token-file` need one of
+  them, and `--dump-settings` and `--list-signals` still print and exit
+  without serving.
+- On start the program prints its address on stderr, for example
+  `Decay: monitoring at http://127.0.0.1:8080/`.
+
+#### Threads
+
+- **The main thread is the sim thread.** It is the only caller of the `Sim`,
+  which needs no lock (§14.1).
+- **One web thread** owns every socket: one `select()` loop over the listening
+  socket and its clients, parsing HTTP, WebSocket frames and JSON. It never
+  calls the `Sim`.
+- They share one small mutex-guarded exchange: commands in, messages out.
+  While a run is going the sim thread only `try_lock`s it, at most every
+  2 ms of wall time, so a busy web thread never delays a tick. Commands are
+  carried out between ticks, never inside one, so each sees a consistent
+  model.
+- A connection more than 1 MB behind is skipped for updates and health until
+  it catches up. Replies, state changes, breakpoints and log lines are always
+  sent.
+
+#### The protocol
+
+`GET /` serves the page; `GET /ws` upgrades to a WebSocket. Every message
+either way is one JSON object in one text frame. Anything else is 404.
+
+| Down (server to page) | Carries |
+|---|---|
+| `hello` | `model`, `mode` (`debug` or `monitor`), `step`, and the configuration (as `config`), followed by up to 200 recent log lines and a `state` |
+| `config` | `settings` (path, kind, unit, type, value, linked, structural, as `settings_list()` gives them), `channels` (path, unit, recorded), the `dump` recipe, the `inputs` and `record` files. Sent again after every change |
+| `state` | `state` (`configured`, `running`, `paused`, `finished`), `t`, `tick`, `ticks`, `frame`, and once finished the exit `code` and `error` |
+| `update` | `t`, the instant the last tick sampled, and `ch`: for each watched channel `[last, min, max]`, or a string for a text channel. Values that are not finite are the strings `"inf"`, `"-inf"` and `"nan"`; NaN is never folded into min and max |
+| `health` | every 0.5 s: `state`, `t`, `tick`, `ticks`, wall time `wall` (less time paused), and `rt`, the `realtime_stats()` |
+| `log` | `t`, `level`, `path`, `text`: each logged line, as `log_next()` drains it. The console still prints it as it would without the monitor |
+| `break` | `id`, `path`, `value`, `t`: an armed breakpoint fired, and the run paused |
+| `reply` | `id` and `cmd` echoed, `ok`, and `error` or `data` |
+
+Commands up carry `cmd` and an `id` the reply echoes:
+
+| Command | Fields | Mode |
+|---|---|---|
+| `subscribe` | `patterns` (§13.5 wildcards), `hz` | both |
+| `dump` | | both; `data` is `dump_settings()` |
+| `list` | | both; `data` is `list_signals()` |
+| `start` | `paused` | debug, configured |
+| `pause`, `resume` | | debug |
+| `step` | `n` ticks | debug, paused |
+| `run_to` | `t` | debug, paused |
+| `stop`, `restart`, `quit` | | debug |
+| `arm` | `bid`, `path`, `op`, `a`, `b` | debug |
+| `disarm` | `bid` | debug |
+| `set` | `path`, `value`, `detach` | debug, configured |
+| `load` | `text`, `origin` | debug, configured |
+| `inputs`, `record_file` | `file` | debug, configured |
+| `record`, `unrecord` | `path` | debug, configured |
+| `realtime` | `sync` in seconds, 0 for flat out | debug, configured |
+
+- A pattern that matches nothing refuses the whole `subscribe`, as it does in
+  a `record` section. Each connection has its own selection and rate.
+- Under `--monitor` every debug command is answered
+  `read-only: this run is watched with --monitor`.
+- Configuration is fixed once a run begins: a configuring command after Start
+  is refused with "restart to change them".
+
+#### Running from the page
+
+- **Start** calls `init()`. A refused `init()` finishes the run at once,
+  with its error shown.
+- **Pause** stops ticking between ticks and calls `pause_realtime()`;
+  **Resume** calls `resume_realtime()`, so a paced run takes up where it left
+  off rather than catching up the time it spent paused (§9.4).
+- **Step** runs `n` ticks unpaced and pauses again. **Run to** resumes, paced
+  as the run is, and pauses at the first tick whose time is at or after `t`.
+- **Stop** calls `stop("stopped from the monitor")`, then `finish()`, so the
+  model's `final()` sees the run as stopped (§10.3).
+- **Restart** finishes a run that is still going, then builds a new `Sim` from
+  the recipe, the `dump_settings()` taken as the last run started, so the new
+  run is configured as the last one began. A `{time}` in a file name takes a
+  new stamp. Watched channels and armed breakpoints carry over.
+- **Shut down** (`quit`) stops a run that is going and ends the program.
+- A refused `load` would leave the `Sim` refusing everything (§14.1), so the
+  monitor rebuilds it from a dump taken just before; the refusal is the
+  reply, and the configuration is as it was.
+- The root inputs are held at zero, as `main.cpp` holds them, unless an
+  inputs file drives them (§13.8).
+
+#### Limits and breakpoints
+
+- A limit is a channel, an operator (`>`, `>=`, `<`, `<=`, `outside`,
+  `inside`) and one or two thresholds. It belongs to the page and lasts as
+  long as the page does; nothing stores it.
+- **As an alarm**, in both modes, the page checks it against each update's
+  min and max, so a crossing between updates is not missed. It flags the
+  channel until cleared.
+- **As a breakpoint**, in debug mode only, the page arms it on the sim
+  thread, which checks it after every tick. It fires on the tick the
+  condition becomes true, not while it stays true, and pauses there. NaN
+  never satisfies one.
+
+#### Access
+
+- **Local means 127.0.0.1.** A server bound there needs nothing more.
+- **Bound anywhere else**, it needs a token. With none given it makes one up,
+  32 hex digits from the system's random source, and prints it in the address
+  (`http://host:8080/?t=…`).
+- **`--token TOKEN`** or **`--token-file FILE`** (its first line) supplies the
+  token, which is then needed on 127.0.0.1 too. The page and the socket both
+  take it as `?t=`. A missing or wrong one is answered 403, compared in
+  constant time.
+- **A WebSocket upgrade is refused** when it carries an `Origin` header that
+  names a host other than the one in `Host`, so another site open in the same
+  browser cannot drive the run. Browsers always send one; a client that sends
+  none is not a page, and needs only the token.
+- The token is never in settings, never dumped and never logged.
+- There is no TLS. Serving beyond a trusted network is a job for a reverse
+  proxy in front of it.
 
 ---
 
