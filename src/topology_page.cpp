@@ -340,7 +340,7 @@ function shapeOf(n) {
 }
 function toDot(view) {
   const L = ["digraph G {",
-    `  graph [rankdir=LR, bgcolor="transparent", fontname="Arial", fontsize=12, nodesep=0.25, ranksep=0.45, newrank=true, labeljust=l, penwidth=1.2];`,
+    `  graph [rankdir=LR, bgcolor="transparent", fontname="Arial", fontsize=12, nodesep=0.25, ranksep=0.7, newrank=true, labeljust=l, penwidth=1.2];`,
     `  node [shape=plain, fontname="Arial", fontsize=13];`,
     `  edge [arrowsize=0.6, penwidth=1.2];`];
   const kids = new Map();
@@ -363,7 +363,9 @@ function toDot(view) {
   };
   emitNodes(null, "  ");
   for (const c of kids.get(null) || []) emitCluster(c, "  ");
-  const ins = view.nodes.filter(n => n.kind === "in").map(n => q(n.id));
+  // A setting of the root box shares the first column with the root inputs
+  // (see the settings note below for why it is ranked rather than tied).
+  const ins = view.nodes.filter(n => n.kind === "in" || (n.kind === "setting" && !n.cluster)).map(n => q(n.id));
   const outs = view.nodes.filter(n => n.kind === "out").map(n => q(n.id));
   if (ins.length) L.push(`  { rank=min; ${ins.join("; ")}; }`);
   if (outs.length) L.push(`  { rank=max; ${outs.join("; ")}; }`);
@@ -381,12 +383,16 @@ function toDot(view) {
   // of any of them, and the real wires carry that to everything after. Edges
   // to every node inside would do the same, but they crowd crossing
   // minimisation and the box doubles in height. No id, so the SVG pass never
-  // adopts one as a wire.
+  // adopts one as a wire. The root box is the exception: the nodes it is
+  // entered at include the root inputs, which are pinned to rank=min, and dot
+  // cannot keep both an edge into a rank=min node and the pin. It broke the
+  // edge and set a root setting down right of every box it feeds, so each of
+  // its wires looped back. A root setting is ranked min with them instead.
 )SETP";
 constexpr char kPage3[] = R"SETP(  const inside = (n, cid) => { if (cid === null) return true; for (let c = n.cluster; c; c = clusterById.get(c).parent) if (c === cid) return true; return false; };
   const source = n => n.kind === "setting" || n.kind === "const";
-  for (const st of view.nodes.filter(n => n.kind === "setting")) {
-    const cid = st.cluster || null;
+  for (const st of view.nodes.filter(n => n.kind === "setting" && n.cluster)) {
+    const cid = st.cluster;
     const fed = new Set(view.edges.filter(e => !source(vn.get(e.from)) && inside(vn.get(e.from), cid)).map(e => e.to));
     for (const m of view.nodes)
       if (!source(m) && inside(m, cid) && !fed.has(m.id))
