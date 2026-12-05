@@ -1,0 +1,78 @@
+# Feature ideas
+
+A catalog of features that might come next. Nothing here is decided: each idea
+is taken up on its own, and an idea moves into
+[SPECIFICATION.md](../SPECIFICATION.md) only once it is designed. Where the
+specification already records the gap, the entry points at it rather than
+repeating it.
+
+The [README's roadmap](../README.md#roadmap) lists what has been built.
+
+---
+
+## Modelling
+
+These four extend what a model can say. Each is already an open item in the
+specification's Appendix C.
+
+1. **Read-only native data in `output()`.** A preloaded lookup table or
+   interpolation map is pure and wants to be read in `output()`, but `native`
+   members are confined to `init`/`next`/`final` (§6.7). It needs a read-only
+   view of a native member. *Appendix C, "Read-only `native` access in
+   `output()`".*
+
+2. **Variadic ports and `output(*)`.** Wide `Sum`/`Mux`-style nodes without
+   listing every input by hand. `output(*)` ("reads every input") waits on
+   variadic ports, which are a topic of their own. *Appendix C, "`output(*)`".*
+
+3. **Algebraic loop solving.** Tearing plus Newton, in place of rejecting every
+   loop (§8.6). It only loosens a rule, and the loop analysis it needs already
+   exists for the diagnostic. *Appendix C, "Algebraic loop solving".*
+
+4. **More solvers.** More fixed-step integrators beyond `euler`/`rk2`/`rk4`
+   (§9.5), and possibly a variable-step solver for offline runs, which a
+   real-time model would never use. *Appendix C covers the fixed-step menu
+   only.*
+
+## Running and analysis
+
+These are about what a host does with a compiled model. Snapshot comes first
+because trim and batch runs build on it.
+
+5. **State snapshot and restore.** `dump_state()` / `load_state()` on a
+   generated `Sim`: every state, discrete state and clock, written and read
+   back. Today a restart means constructing a new `Sim` (`sim = Sim{}`) and
+   loading settings again; a snapshot would replace the parked `restart()` and
+   allow checkpointing a long run, or resuming from a known instant.
+
+6. **Trim and linearization.** Find an equilibrium (states whose derivatives
+   are zero for given inputs), then extract the A/B/C/D matrices around it by
+   perturbing states and inputs. Inside the generated model the continuous
+   states and their derivatives are already flat `double` vectors (§15.5); the
+   work is exposing them to a host, or doing the solve in the runtime.
+
+7. **Batch runs.** Parameter sweeps and Monte Carlo over the layered settings
+   format (§14). Settings files are already meant to be generated "by scripts
+   and sweeps", so this is mostly a driver: a grid or distribution for a few
+   settings, one run per point, a summary table. Snapshot (5) lets every run
+   start from one trimmed state.
+
+8. **Live scope.** Stream the recorded channels (§13.5) over the existing
+   `se.net` UDP nodes, or straight from the host, to a browser plotting page
+   that sits beside the topology page. Watching a real-time run without waiting
+   for its CSV.
+
+## Authoring and tooling
+
+9. **Editor support.** A TextMate grammar for `.se`/`.sim`/`.settings` first,
+   which costs nothing to ship; then a small language server that runs `sec`
+   for diagnostics, hover (the `///` doc comments) and go-to-definition across
+   roots.
+
+## Parked
+
+10. **FMU export.** An FMI 2.0 co-simulation FMU, as a thin layer over the C
+    interface (§14.2). Several choices are already locked: co-simulation only,
+    every setting a parameter, every recordable channel a local, and the FMU
+    reads and writes no files. It waits until someone needs a model inside
+    another tool. *README roadmap item 9.*

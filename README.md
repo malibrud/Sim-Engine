@@ -591,7 +591,8 @@ In rough order. Each step is decided on its own, so this list changes.
    server that use it for host names and peers.~~ Done.
 8. **Later:** clean-ups to the generated code's readability, and the open items
    in the spec's Appendix C, such as display units for recording and
-   field-level wires.
+   field-level wires. Larger candidate features are cataloged in
+   [docs/feature-ideas.md](docs/feature-ideas.md).
 9. **Parked: an FMU.** Packaging a model as an FMI 2.0 co-simulation FMU, with
    every setting as a parameter and every recordable channel as a local. It
    waits until someone needs a model inside another tool. It is a thin layer
