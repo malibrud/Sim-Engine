@@ -326,6 +326,14 @@ ships with `sec`, so a checkout plus a pinned `sec` builds the same model on any
 machine or CI runner. `--show-roots` prints the list and where each entry came
 from; `--no-default-roots` leaves only `-I` (and `.` if there is none).
 
+**Editor support.** VS Code gets syntax highlighting for all three file kinds,
+with C++ highlighting inside method bodies, from
+[`editors/vscode`](editors/vscode/README.md):
+
+```powershell
+.\editors\vscode\install.ps1
+```
+
 ---
 
 ## What `sec --emit` writes
@@ -508,6 +516,7 @@ powershell -File tools\nodetest.ps1         # just the node `tests { }` sections
 
 `tests\run.ps1` finds Visual Studio itself. It checks:
 - parsing, both clean files and every diagnostic, against golden output;
+- that the VS Code grammar knows every keyword, reserved or contextual;
 - emission, including the unit manifests and topology diagrams;
 - that every generated model compiles warning-free;
 - that some constructs must fail to compile, at the `.se` line;
@@ -538,6 +547,7 @@ powershell -File tools\nodetest.ps1         # just the node `tests { }` sections
 | `tools/nodetest.ps1` | Emit, build and run node tests |
 | `stdlib/` | The standard library (`se.*`) |
 | `examples/` | The drivetrain and washout examples |
+| `editors/vscode/` | VS Code syntax highlighting for `.se`, `.sim` and `.settings`, and its install script |
 | `tests/ok/`, `tests/err/` | Files that must parse cleanly, and files that must be diagnosed, each against `.expected` |
 | `tests/emit/` | `.sim` files run through the whole pipeline, with manifest and topology goldens, hand-written hosts, and the numerical checks |
 | `tests/cppfail/` | Models whose generated C++ must NOT compile |

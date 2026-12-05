@@ -7,6 +7,9 @@
 #    tests/err/*   must produce diagnostics; the full diagnostic text is
 #                  compared to <name>.expected.
 #
+#  The VS Code grammar, editors/vscode, is checked for drift against the
+#  lexer's keyword table and a list of the contextual words.
+#
 #  Stages 3-6, the code generator:
 #    tests/emit/*.sim  are compiled with --emit against the root tests/emit/lib.
 #                  A case WITH a <name>.expected must fail, and its diagnostic
@@ -183,6 +186,107 @@ foreach ($f in $exFiles) {
         & $sec --no-color $f
         $script:fail++
     }
+}
+
+# -----------------------------------------------------------------------------
+#  The VS Code grammar, editors/vscode. Checked for drift, not for behaviour:
+#  the way it goes wrong is the language gaining a word the grammar never
+#  learns. So every reserved word in the lexer's own table, and every
+#  contextual word listed below, must appear in some pattern of the three
+#  grammars. The JSON must parse, package.json must name each grammar by its
+#  real path and scope, and every include must resolve.
+#
+#  Region boundaries (a body ending at the right brace) are NOT tested here;
+#  that needs VS Code's tokenizer. Words the grammar colours by position
+#  rather than by name -- sim-file keys (`key:`), annotation names, build
+#  platform atoms -- need no entry.
+# -----------------------------------------------------------------------------
+function Get-GrammarRules($node, $acc) {
+    if ($node -is [System.Array]) {
+        foreach ($x in $node) { Get-GrammarRules $x $acc }
+    } elseif ($node -is [System.Management.Automation.PSCustomObject]) {
+        foreach ($p in $node.PSObject.Properties) {
+            if ($p.Value -is [string]) {
+                if (@('match', 'begin', 'end', 'include') -contains $p.Name) {
+                    [void]$acc.Add(@($p.Name, $p.Value))
+                }
+            } else {
+                Get-GrammarRules $p.Value $acc
+            }
+        }
+    }
+}
+
+$gDir = Join-Path $root 'editors\vscode'
+$gProblems = @()
+$gRepos = @{}
+$gRules = New-Object System.Collections.ArrayList
+$gPkg = $null
+try { $gPkg = Get-Content -Raw (Join-Path $gDir 'package.json') | ConvertFrom-Json } catch { $gProblems += "package.json does not parse: $_" }
+if ($gPkg) {
+    foreach ($g in $gPkg.contributes.grammars) {
+        $gPath = Join-Path $gDir $g.path
+        if (-not (Test-Path $gPath)) { $gProblems += "package.json names $($g.path), which does not exist"; continue }
+        try { $gj = Get-Content -Raw -Encoding UTF8 $gPath | ConvertFrom-Json } catch { $gProblems += "$($g.path) does not parse: $_"; continue }
+        if ($gj.scopeName -ne $g.scopeName) { $gProblems += "$($g.path) has scope $($gj.scopeName), package.json says $($g.scopeName)" }
+        $names = @{}
+        if ($gj.repository) { foreach ($p in $gj.repository.PSObject.Properties) { $names[$p.Name] = $true } }
+        $gRepos[$gj.scopeName] = $names
+        $mine = New-Object System.Collections.ArrayList
+        Get-GrammarRules $gj $mine
+        foreach ($r in $mine) { [void]$gRules.Add(@($gj.scopeName, $r[0], $r[1])) }
+    }
+}
+$gIncludes = 0
+foreach ($r in $gRules) {
+    if ($r[1] -ne 'include') { continue }
+    $gIncludes++
+    $inc = $r[2]
+    if ($inc -eq '$self' -or $inc -eq '$base' -or $inc -eq 'source.cpp') { continue }
+    if ($inc.StartsWith('#')) { $scope = $r[0]; $key = $inc.Substring(1) }
+    elseif ($inc.Contains('#')) { $scope, $key = $inc.Split('#', 2) }
+    else { $gProblems += "$($r[0]) includes $inc, which is not one of ours or source.cpp"; continue }
+    if (-not $gRepos[$scope] -or -not $gRepos[$scope][$key]) { $gProblems += "$($r[0]) includes $inc, which does not exist" }
+}
+if ($gProblems.Count -gt 0) {
+    Write-Host "FAIL editors/vscode : $($gProblems[0..([Math]::Min(3, $gProblems.Count) - 1)] -join '; ')" -ForegroundColor Red
+    $script:fail++
+} else {
+    Write-Host "ok   editors/vscode : $($gRepos.Count) grammars parse, $gIncludes includes resolve" -ForegroundColor Green
+    $script:pass++
+}
+
+# Reserved: whatever the lexer's keyword table holds (src/lexer.cpp).
+$gReserved = @([regex]::Matches((Get-Content -Raw (Join-Path $root 'src\lexer.cpp')), '\{"(\w+)",\s*Tok::Kw') |
+               ForEach-Object { $_.Groups[1].Value })
+# Contextual: recognised by position in the parser, so no table to read.
+# Add a word here when the parser learns one.
+$gContextual = @(
+    'double', 'float', 'int', 'bool',              # SPEC 5.1, scalar type names
+    'buffer', 'string',                            # SPEC 5.1a, 5.1b
+    'link', 'include_dir', 'define', 'cflag', 'when',   # SPEC 12, build
+    'group',                                       # SPEC 6.9.3
+    'tests', 'set', 'within', 'step',              # SPEC 6.13
+    'default',                                     # SPEC 8.3a, `output default()`
+    'detach',                                      # SPEC 13.3
+    'root', 'record', 'log',                       # SPEC 13, sim entries with bodies
+    'clear', 'file', 'every', 'level', 'levels',   # SPEC 13.5, 13.7, record/log bodies
+    'param', 'in', 'out', 'state', 'der', 'prev', 'var'   # SPEC 6.10, 6.4c, accessors
+)
+# Drop regex escapes such as \b and \s before looking for a word, so `\bclear\b`
+# reads as ` clear ` rather than `bclear`.
+$gText = (($gRules | Where-Object { $_[1] -ne 'include' } | ForEach-Object { $_[2] }) -join "`n") -replace '\\[A-Za-z]', ' '
+$gMissing = @(($gReserved + $gContextual) | Sort-Object -Unique |
+              Where-Object { $gText -notmatch ('(?<![A-Za-z_])' + $_ + '(?![A-Za-z_])') })
+if ($gReserved.Count -lt 20) {
+    Write-Host "FAIL editors/vscode : read only $($gReserved.Count) reserved words from src/lexer.cpp; has its table changed shape?" -ForegroundColor Red
+    $script:fail++
+} elseif ($gMissing.Count -gt 0) {
+    Write-Host "FAIL editors/vscode : the grammar does not know $($gMissing -join ', ')" -ForegroundColor Red
+    $script:fail++
+} else {
+    Write-Host "ok   editors/vscode : grammar knows all $($gReserved.Count) reserved and $($gContextual.Count) contextual words" -ForegroundColor Green
+    $script:pass++
 }
 
 # -----------------------------------------------------------------------------

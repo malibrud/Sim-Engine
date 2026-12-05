@@ -1,0 +1,818 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "SE model",
+  "scopeName": "source.se",
+  "comment": "Model files (.se). SPECIFICATION.md §17 is the grammar this follows. Verbatim C++ regions (§11) are handed to VS Code's own C++ grammar; this grammar owns only their boundaries. The repository also holds the pieces the .sim and .settings grammars include: comments, strings, expressions, paths, bindings and the record/log/inputs bodies.",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#annotation" },
+    { "include": "#package" },
+    { "include": "#use" },
+    { "include": "#type-def" },
+    { "include": "#finite-def" },
+    { "include": "#node-def" },
+    { "include": "#build" },
+    { "include": "#declarations" }
+  ],
+  "injections": {
+    "L:meta.embedded.block.cpp.body.se -comment -string": {
+      "comment": "§6.10: the accessor prefixes and the builtin namespaces, coloured wherever they appear in a method body or a helper, at any depth of the C++ inside it.",
+      "patterns": [
+        {
+          "match": "(?<![\\w.>:])(param|in|out|state|der|next|prev|var)(?=\\s*\\.)",
+          "name": "variable.language.accessor.se"
+        },
+        {
+          "match": "(?<![\\w.>:])(sim|log)(?=\\s*\\.)",
+          "name": "variable.language.builtin.se"
+        }
+      ]
+    }
+  },
+  "repository": {
+    "comments": {
+      "comment": "§3.2. Exactly three slashes is a doc comment; four or more is ordinary.",
+      "patterns": [
+        {
+          "match": "(///)(?!/).*$",
+          "name": "comment.line.documentation.se",
+          "captures": { "1": { "name": "punctuation.definition.comment.se" } }
+        },
+        {
+          "match": "(//).*$",
+          "name": "comment.line.double-slash.se",
+          "captures": { "1": { "name": "punctuation.definition.comment.se" } }
+        },
+        {
+          "begin": "/\\*",
+          "end": "\\*/",
+          "name": "comment.block.se",
+          "beginCaptures": { "0": { "name": "punctuation.definition.comment.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.comment.end.se" } }
+        }
+      ]
+    },
+
+    "string": {
+      "comment": "§3.6. One line only, and only these escapes.",
+      "begin": "\"",
+      "end": "\"|$",
+      "name": "string.quoted.double.se",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.se" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.se" } },
+      "patterns": [
+        { "match": "\\\\[\"\\\\nrt0]", "name": "constant.character.escape.se" },
+        { "match": "\\\\.", "name": "invalid.illegal.unknown-escape.se" }
+      ]
+    },
+
+    "number": {
+      "comment": "§3.5. No suffixes, separators, hex or octal.",
+      "match": "(?<![\\w.])(?:\\d+\\.\\d*(?:[eE][+-]?\\d+)?|\\.\\d+(?:[eE][+-]?\\d+)?|\\d+[eE][+-]?\\d+|\\d+)(?![\\w.])",
+      "name": "constant.numeric.se"
+    },
+
+    "number-with-unit": {
+      "comment": "A literal with a unit suffix, `5 (s)` or `0.9 (kg*m^2)` (§4.1).",
+      "begin": "(?<![\\w.])(\\d+\\.\\d*(?:[eE][+-]?\\d+)?|\\.\\d+(?:[eE][+-]?\\d+)?|\\d+[eE][+-]?\\d+|\\d+)\\s*(\\()",
+      "end": "\\)",
+      "name": "meta.unit.se",
+      "beginCaptures": {
+        "1": { "name": "constant.numeric.se" },
+        "2": { "name": "punctuation.section.unit.begin.se" }
+      },
+      "endCaptures": { "0": { "name": "punctuation.section.unit.end.se" } },
+      "patterns": [ { "include": "#unit-inner" } ]
+    },
+
+    "unit": {
+      "comment": "A parenthesised unit list after a type or an instance's type (§4.1, §6.2a). A buffer or string capacity sits in the same parentheses.",
+      "begin": "\\(",
+      "end": "\\)",
+      "name": "meta.unit.se",
+      "beginCaptures": { "0": { "name": "punctuation.section.unit.begin.se" } },
+      "endCaptures": { "0": { "name": "punctuation.section.unit.end.se" } },
+      "patterns": [
+        { "include": "#unit-inner" },
+        { "match": ",", "name": "punctuation.separator.comma.se" }
+      ]
+    },
+
+    "unit-inner": {
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "beginCaptures": { "0": { "name": "punctuation.section.unit.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.unit.end.se" } },
+          "patterns": [ { "include": "#unit-inner" } ]
+        },
+        { "match": "\\d+", "name": "constant.numeric.se" },
+        { "match": "[A-Za-z_]\\w*|%", "name": "keyword.other.unit.se" },
+        { "match": "-", "name": "keyword.other.unit.dimensionless.se" },
+        { "match": "[*/^]", "name": "keyword.operator.unit.se" }
+      ]
+    },
+
+    "type-ref": {
+      "comment": "§5: a scalar, buffer or string type, or a record/finite type by qualified name, each with an optional parenthesised unit list.",
+      "patterns": [
+        { "include": "#comments" },
+        { "match": "\\b(double|float|int|bool|buffer|string)\\b", "name": "storage.type.primitive.se" },
+        { "include": "#unit" },
+        { "match": "[A-Za-z_]\\w*", "name": "entity.name.type.se" },
+        { "match": "\\.", "name": "punctuation.separator.dot.se" }
+      ]
+    },
+
+    "accessor-prefix": {
+      "comment": "§6.10 namespaces where the DSL itself names them: `param.x` in an expression, `in.e` in a test, `whl.state.omega` in a record path.",
+      "match": "(?<![\\w])(param|in|out|state|der|next|prev|var)(?=\\s*\\.)",
+      "name": "variable.language.accessor.se"
+    },
+
+    "expression": {
+      "comment": "§7, plus record brace lists (§6.2c).",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#string" },
+        { "include": "#number-with-unit" },
+        { "include": "#number" },
+        { "include": "#accessor-prefix" },
+        {
+          "match": "\\b([A-Za-z_]\\w*)\\s*(?=\\()",
+          "captures": { "1": { "name": "support.function.se" } }
+        },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "name": "meta.aggregate.se",
+          "beginCaptures": { "0": { "name": "punctuation.section.braces.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.braces.end.se" } },
+          "patterns": [
+            {
+              "match": "\\b([A-Za-z_]\\w*)\\s*(=)(?!=)",
+              "captures": {
+                "1": { "name": "variable.other.field.se" },
+                "2": { "name": "keyword.operator.assignment.se" }
+              }
+            },
+            { "include": "#expression" }
+          ]
+        },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "beginCaptures": { "0": { "name": "punctuation.section.parens.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.parens.end.se" } },
+          "patterns": [ { "include": "#expression" } ]
+        },
+        { "match": "[-+*/^]", "name": "keyword.operator.arithmetic.se" },
+        { "match": ",", "name": "punctuation.separator.comma.se" },
+        { "match": "\\.", "name": "punctuation.separator.dot.se" }
+      ]
+    },
+
+    "path": {
+      "comment": "A dotted path: a setting override, a record line, a wire endpoint. `*`, `**` and `[*]` are §13.5's wildcards.",
+      "patterns": [
+        { "include": "#accessor-prefix" },
+        { "match": "\\bsim\\b", "name": "keyword.other.sim.se" },
+        { "match": "\\bself\\b", "name": "variable.language.self.se" },
+        {
+          "begin": "\\[",
+          "end": "\\]",
+          "beginCaptures": { "0": { "name": "punctuation.section.brackets.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.brackets.end.se" } },
+          "patterns": [
+            { "include": "#number" },
+            { "match": "\\*", "name": "keyword.operator.wildcard.se" }
+          ]
+        },
+        { "match": "\\*\\*|\\*", "name": "keyword.operator.wildcard.se" },
+        { "match": "[A-Za-z_]\\w*", "name": "variable.other.path.se" },
+        { "match": "\\.", "name": "punctuation.separator.dot.se" }
+      ]
+    },
+
+    "binding": {
+      "comment": "`name = expression;` in an instance's settings block, a test's settings, a .sim root block or a .settings file. `detach` (§13.3) is contextual.",
+      "begin": "(?:\\b(detach)\\s+)?(?=[A-Za-z_][\\w.\\[\\]\\s]*=(?!=))",
+      "end": ";",
+      "beginCaptures": { "1": { "name": "keyword.other.detach.se" } },
+      "endCaptures": { "0": { "name": "punctuation.terminator.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "=",
+          "end": "(?=;)",
+          "beginCaptures": { "0": { "name": "keyword.operator.assignment.se" } },
+          "patterns": [ { "include": "#expression" } ]
+        },
+        { "include": "#path" }
+      ]
+    },
+
+    "binding-block": {
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#binding" }
+      ]
+    },
+
+    "annotation": {
+      "comment": "§6.15: `@diagram(collapsed)`. Arguments are literals, never expressions.",
+      "patterns": [
+        {
+          "begin": "(@)([A-Za-z_]\\w*)\\s*(\\()",
+          "end": "\\)",
+          "name": "meta.annotation.se",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.annotation.se" },
+            "2": { "name": "storage.type.annotation.se" },
+            "3": { "name": "punctuation.section.parens.begin.se" }
+          },
+          "endCaptures": { "0": { "name": "punctuation.section.parens.end.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#string" },
+            { "include": "#number" },
+            { "match": "=", "name": "keyword.operator.assignment.se" },
+            { "match": "-", "name": "keyword.operator.arithmetic.se" },
+            { "match": ",", "name": "punctuation.separator.comma.se" },
+            { "match": "[A-Za-z_]\\w*", "name": "variable.parameter.annotation.se" }
+          ]
+        },
+        {
+          "match": "(@)([A-Za-z_]\\w*)",
+          "name": "meta.annotation.se",
+          "captures": {
+            "1": { "name": "punctuation.definition.annotation.se" },
+            "2": { "name": "storage.type.annotation.se" }
+          }
+        }
+      ]
+    },
+
+    "package": {
+      "begin": "\\b(package)\\b",
+      "end": ";",
+      "beginCaptures": { "1": { "name": "keyword.other.package.se" } },
+      "endCaptures": { "0": { "name": "punctuation.terminator.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "match": "[A-Za-z_]\\w*", "name": "entity.name.namespace.se" },
+        { "match": "\\.", "name": "punctuation.separator.dot.se" }
+      ]
+    },
+
+    "use": {
+      "begin": "\\b(use)\\b",
+      "end": ";",
+      "beginCaptures": { "1": { "name": "keyword.control.import.se" } },
+      "endCaptures": { "0": { "name": "punctuation.terminator.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "match": "[A-Za-z_]\\w*", "name": "entity.name.namespace.se" },
+        { "match": "\\.", "name": "punctuation.separator.dot.se" }
+      ]
+    },
+
+    "type-def": {
+      "comment": "§5.2 record types.",
+      "begin": "\\b(type)\\s+([A-Za-z_]\\w*)",
+      "end": "(?<=\\})",
+      "beginCaptures": {
+        "1": { "name": "storage.type.record.se" },
+        "2": { "name": "entity.name.type.record.se" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#decl-section" },
+            { "include": "#declaration" }
+          ]
+        }
+      ]
+    },
+
+    "finite-def": {
+      "comment": "§5.2a finite types.",
+      "begin": "\\b(finite)\\s+([A-Za-z_]\\w*)",
+      "end": "(?<=\\})",
+      "beginCaptures": {
+        "1": { "name": "storage.type.finite.se" },
+        "2": { "name": "entity.name.type.finite.se" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#number" },
+            { "match": "=", "name": "keyword.operator.assignment.se" },
+            { "match": "-", "name": "keyword.operator.arithmetic.se" },
+            { "match": ",", "name": "punctuation.separator.comma.se" },
+            { "match": "[A-Za-z_]\\w*", "name": "variable.other.enummember.se" }
+          ]
+        }
+      ]
+    },
+
+    "node-def": {
+      "begin": "\\b(node)\\s+([A-Za-z_]\\w*)",
+      "end": "(?<=\\})",
+      "beginCaptures": {
+        "1": { "name": "storage.type.node.se" },
+        "2": { "name": "entity.name.type.node.se" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "name": "meta.node.body.se",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [ { "include": "#node-item" } ]
+        }
+      ]
+    },
+
+    "node-item": {
+      "comment": "§6. Order matters: sections and lifecycle methods first, and anything else that starts with a name is a helper function (§11.4).",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#annotation" },
+        { "include": "#decl-section" },
+        { "include": "#native" },
+        { "include": "#declarations" },
+        { "include": "#build" },
+        { "include": "#structure" },
+        { "include": "#tests" },
+        { "include": "#lifecycle" },
+        { "include": "#helper" }
+      ]
+    },
+
+    "decl-section": {
+      "comment": "`settings`, `inputs`, `outputs`, `states`, `vars`, `units`. Holds declarations in a node and bindings in `tests` (§6.13).",
+      "begin": "\\b(settings|inputs|outputs|states|vars|units)\\b(?=\\s*(?:\\{|$|//|/\\*))",
+      "end": "(?<=\\})",
+      "beginCaptures": { "1": { "name": "keyword.other.section.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#declaration" },
+            { "include": "#binding" },
+            {
+              "match": "\\b([A-Za-z_]\\w*)\\s*(;)",
+              "captures": {
+                "1": { "name": "entity.name.type.parameter.se" },
+                "2": { "name": "punctuation.terminator.se" }
+              }
+            }
+          ]
+        }
+      ]
+    },
+
+    "declaration": {
+      "comment": "`[kind] name [extent] : type [= expression] ;` for settings, ports, states, vars and record fields.",
+      "begin": "(?:\\b(continuous|discrete|finite)\\s+)?\\b([A-Za-z_]\\w*)\\s*(?=[\\[:])",
+      "end": ";",
+      "beginCaptures": {
+        "1": { "name": "storage.modifier.se" },
+        "2": { "name": "variable.other.declaration.se" }
+      },
+      "endCaptures": { "0": { "name": "punctuation.terminator.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\[",
+          "end": "\\]",
+          "beginCaptures": { "0": { "name": "punctuation.section.brackets.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.brackets.end.se" } },
+          "patterns": [ { "include": "#expression" } ]
+        },
+        {
+          "begin": ":",
+          "end": "(?=[=;])",
+          "beginCaptures": { "0": { "name": "punctuation.separator.colon.se" } },
+          "patterns": [ { "include": "#type-ref" } ]
+        },
+        {
+          "begin": "=",
+          "end": "(?=;)",
+          "beginCaptures": { "0": { "name": "keyword.operator.assignment.se" } },
+          "patterns": [ { "include": "#expression" } ]
+        }
+      ]
+    },
+
+    "native": {
+      "comment": "§6.7, §11.3: each member's type text is verbatim C++ up to its `;`.",
+      "begin": "\\b(native)\\b",
+      "end": "(?<=\\})",
+      "beginCaptures": { "1": { "name": "keyword.other.section.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            {
+              "begin": "\\b([A-Za-z_]\\w*)\\s*(:)",
+              "end": ";",
+              "contentName": "meta.embedded.inline.cpp.se",
+              "beginCaptures": {
+                "1": { "name": "variable.other.declaration.se" },
+                "2": { "name": "punctuation.separator.colon.se" }
+              },
+              "endCaptures": { "0": { "name": "punctuation.terminator.se" } },
+              "patterns": [ { "include": "#cpp-balanced" }, { "include": "source.cpp" } ]
+            }
+          ]
+        }
+      ]
+    },
+
+    "declarations": {
+      "comment": "§6.6, §2.6: a verbatim C++ block, in a node or a package manifest.",
+      "begin": "\\b(declarations)\\b",
+      "end": "(?<=\\})",
+      "beginCaptures": { "1": { "name": "keyword.other.section.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "contentName": "meta.embedded.block.cpp.declarations.se",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [ { "include": "#cpp-braces" }, { "include": "source.cpp" } ]
+        }
+      ]
+    },
+
+    "build": {
+      "comment": "§12. The primitives, `when` and the platform atoms are contextual.",
+      "begin": "\\b(build)\\b",
+      "end": "(?<=\\})",
+      "beginCaptures": { "1": { "name": "keyword.other.section.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#string" },
+            { "match": "\\b(link|include_dir|define|cflag)\\b", "name": "keyword.other.build.se" },
+            {
+              "match": "\\b(when)\\s+([A-Za-z_]\\w*)",
+              "captures": {
+                "1": { "name": "keyword.control.when.se" },
+                "2": { "name": "constant.language.platform.se" }
+              }
+            },
+            { "match": ";", "name": "punctuation.terminator.se" }
+          ]
+        }
+      ]
+    },
+
+    "structure": {
+      "comment": "§6.9: instances, groups and wires.",
+      "begin": "\\b(structure)\\b",
+      "end": "(?<=\\})",
+      "beginCaptures": { "1": { "name": "keyword.other.section.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [ { "include": "#structure-item" } ]
+        }
+      ]
+    },
+
+    "structure-item": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#annotation" },
+        {
+          "comment": "`node name: pkg.Type (units) { bindings };`",
+          "begin": "\\b(node)\\s+([A-Za-z_]\\w*)\\s*(:)",
+          "end": ";",
+          "name": "meta.instance.se",
+          "beginCaptures": {
+            "1": { "name": "storage.type.node.se" },
+            "2": { "name": "variable.other.instance.se" },
+            "3": { "name": "punctuation.separator.colon.se" }
+          },
+          "endCaptures": { "0": { "name": "punctuation.terminator.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#unit" },
+            { "include": "#binding-block" },
+            { "match": "[A-Za-z_]\\w*", "name": "entity.name.type.se" },
+            { "match": "\\.", "name": "punctuation.separator.dot.se" }
+          ]
+        },
+        {
+          "comment": "§6.9.3: `group \"label\" { ... }`, contextual.",
+          "begin": "\\b(group)\\b(?=\\s*\")",
+          "end": "(?<=\\})",
+          "beginCaptures": { "1": { "name": "keyword.other.group.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#string" },
+            {
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+              "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+              "patterns": [ { "include": "#structure-item" } ]
+            }
+          ]
+        },
+        { "match": "-->", "name": "keyword.operator.wire.se" },
+        { "include": "#string" },
+        { "include": "#number-with-unit" },
+        { "include": "#number" },
+        { "match": "[-+]", "name": "keyword.operator.arithmetic.se" },
+        { "include": "#path" },
+        { "match": ",", "name": "punctuation.separator.comma.se" },
+        { "match": ";", "name": "punctuation.terminator.se" }
+      ]
+    },
+
+    "tests": {
+      "comment": "§6.13. `tests`, `set`, `within` and `step` are contextual.",
+      "begin": "\\b(tests)\\b(?=\\s*(?:\\{|$|//|/\\*))",
+      "end": "(?<=\\})",
+      "beginCaptures": { "1": { "name": "keyword.other.section.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#decl-section" },
+            {
+              "begin": "\\b(step)\\s*(:)",
+              "end": ";",
+              "beginCaptures": {
+                "1": { "name": "support.type.property-name.se" },
+                "2": { "name": "punctuation.separator.colon.se" }
+              },
+              "endCaptures": { "0": { "name": "punctuation.terminator.se" } },
+              "patterns": [ { "include": "#expression" } ]
+            },
+            { "include": "#test-set" }
+          ]
+        }
+      ]
+    },
+
+    "test-set": {
+      "begin": "\\b(set)\\b(?=\\s*\")",
+      "end": "(?<=\\})",
+      "name": "meta.test-set.se",
+      "beginCaptures": { "1": { "name": "keyword.other.set.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "name": "meta.test-rows.se",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [
+            { "include": "#expression" },
+            { "match": ";", "name": "punctuation.terminator.se" }
+          ]
+        },
+        { "match": "\\bwithin\\b", "name": "keyword.other.within.se" },
+        { "match": "\\bstep\\b", "name": "keyword.other.step.se" },
+        { "match": "~=", "name": "keyword.operator.comparison.se" },
+        { "match": "=", "name": "keyword.operator.comparison.se" },
+        { "include": "#expression" }
+      ]
+    },
+
+    "lifecycle": {
+      "comment": "§8.1: `init()`, `output [names|default] (inputs)`, `derivative(...)`, `next(...)`, `final([ctx])`, each with a verbatim body.",
+      "begin": "\\b(init|output|derivative|next|final)\\b(?=\\s*(?:[A-Za-z_({]|$|//|/\\*))",
+      "end": "(?<=\\})",
+      "name": "meta.function.lifecycle.se",
+      "beginCaptures": { "1": { "name": "entity.name.function.lifecycle.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "match": "\\bdefault\\b", "name": "keyword.other.default.se" },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "beginCaptures": { "0": { "name": "punctuation.section.parameters.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.parameters.end.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            { "match": "[A-Za-z_]\\w*", "name": "variable.parameter.se" },
+            { "match": ",", "name": "punctuation.separator.comma.se" }
+          ]
+        },
+        { "match": "[A-Za-z_]\\w*", "name": "variable.other.output.se" },
+        { "match": ",", "name": "punctuation.separator.comma.se" },
+        { "include": "#cpp-body" }
+      ]
+    },
+
+    "helper": {
+      "comment": "§11.4: any other node item is a helper, verbatim C++ from its first token through its brace-matched body. VS Code's C++ grammar colours the signature and usually owns the body; the region ends after the first `}` that closes at this level, or at a `;` before any body, which `sec` rejects as SE0240.",
+      "begin": "(?=[A-Za-z_~:\\[])(?!(?:settings|inputs|outputs|states|vars|units|native|declarations|build|structure|tests|init|output|derivative|next|final)\\b)",
+      "end": "(?<=\\})|;",
+      "endCaptures": { "0": { "name": "punctuation.terminator.se" } },
+      "name": "meta.function.helper.se",
+      "contentName": "meta.embedded.block.cpp.body.se",
+      "patterns": [ { "include": "#cpp-body-inner" }, { "include": "source.cpp" } ]
+    },
+
+    "cpp-body": {
+      "begin": "\\{",
+      "end": "\\}",
+      "contentName": "meta.embedded.block.cpp.body.se",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+      "patterns": [ { "include": "#cpp-braces" }, { "include": "source.cpp" } ]
+    },
+
+    "cpp-body-inner": {
+      "comment": "A helper's own body, when the C++ grammar has not already claimed it as a function definition.",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+      "patterns": [ { "include": "#cpp-braces" }, { "include": "source.cpp" } ]
+    },
+
+    "cpp-braces": {
+      "comment": "A safety net that keeps braces the C++ grammar leaves loose balanced, so a verbatim region ends where `sec` ends it (§11.2).",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.bracket.curly.cpp" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.bracket.curly.cpp" } },
+      "patterns": [ { "include": "#cpp-braces" }, { "include": "source.cpp" } ]
+    },
+
+    "cpp-balanced": {
+      "comment": "§11.3: a `;` inside (), [] or {} does not end a native member's type text.",
+      "patterns": [
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "patterns": [ { "include": "#cpp-balanced" }, { "include": "source.cpp" } ]
+        },
+        {
+          "begin": "\\[",
+          "end": "\\]",
+          "patterns": [ { "include": "#cpp-balanced" }, { "include": "source.cpp" } ]
+        },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [ { "include": "#cpp-balanced" }, { "include": "source.cpp" } ]
+        }
+      ]
+    },
+
+    "record-body": {
+      "comment": "§13.5: the body shared by a .sim `record:` entry and a .settings `record` section.",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "match": "\\bclear\\b(?=\\s*;)", "name": "keyword.other.clear.se" },
+        {
+          "begin": "\\b(file|every)\\s*(=)",
+          "end": "(?=;)",
+          "beginCaptures": {
+            "1": { "name": "support.type.property-name.se" },
+            "2": { "name": "keyword.operator.assignment.se" }
+          },
+          "patterns": [ { "include": "#expression" } ]
+        },
+        { "match": "-", "name": "keyword.operator.exclude.se" },
+        { "include": "#path" },
+        { "match": ";", "name": "punctuation.terminator.se" }
+      ]
+    },
+
+    "log-body": {
+      "comment": "§13.7.",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\b(levels)\\b",
+          "end": "(?<=\\})",
+          "beginCaptures": { "1": { "name": "support.type.property-name.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            {
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+              "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+              "patterns": [
+                { "include": "#comments" },
+                {
+                  "match": "(=)\\s*([A-Za-z_]\\w*)",
+                  "captures": {
+                    "1": { "name": "keyword.operator.assignment.se" },
+                    "2": { "name": "constant.language.level.se" }
+                  }
+                },
+                { "include": "#path" },
+                { "match": ";", "name": "punctuation.terminator.se" }
+              ]
+            }
+          ]
+        },
+        {
+          "match": "\\b(level)\\s*(=)\\s*([A-Za-z_]\\w*)",
+          "captures": {
+            "1": { "name": "support.type.property-name.se" },
+            "2": { "name": "keyword.operator.assignment.se" },
+            "3": { "name": "constant.language.level.se" }
+          }
+        },
+        {
+          "match": "\\b(file)\\s*(=)",
+          "captures": {
+            "1": { "name": "support.type.property-name.se" },
+            "2": { "name": "keyword.operator.assignment.se" }
+          }
+        },
+        { "include": "#string" },
+        { "match": ";", "name": "punctuation.terminator.se" }
+      ]
+    },
+
+    "inputs-body": {
+      "comment": "§13.8.",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "match": "\\b(file)\\s*(=)",
+          "captures": {
+            "1": { "name": "support.type.property-name.se" },
+            "2": { "name": "keyword.operator.assignment.se" }
+          }
+        },
+        { "include": "#string" },
+        { "match": ";", "name": "punctuation.terminator.se" }
+      ]
+    }
+  }
+}

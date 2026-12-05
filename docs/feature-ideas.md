@@ -44,6 +44,10 @@ because trim and batch runs build on it.
    back. Today a restart means constructing a new `Sim` (`sim = Sim{}`) and
    loading settings again; a snapshot would replace the parked `restart()` and
    allow checkpointing a long run, or resuming from a known instant.
+   *Deferred 2026-12-05: no application for it yet.* If it is taken up, note
+   that a `var` written in `next()` is state too (the `se.net` nodes keep
+   `var.t_last` and `var.st` across ticks), so the four blocks alone are not
+   a complete checkpoint.
 
 6. **Trim and linearization.** Find an equilibrium (states whose derivatives
    are zero for given inputs), then extract the A/B/C/D matrices around it by
@@ -64,10 +68,11 @@ because trim and batch runs build on it.
 
 ## Authoring and tooling
 
-9. **Editor support.** A TextMate grammar for `.se`/`.sim`/`.settings` first,
-   which costs nothing to ship; then a small language server that runs `sec`
-   for diagnostics, hover (the `///` doc comments) and go-to-definition across
-   roots.
+9. **Editor support.** The first half is built: a VS Code grammar for
+   `.se`/`.sim`/`.settings` in [editors/vscode](../editors/vscode/README.md),
+   with C++ highlighting in verbatim regions. Still open: a small language
+   server that runs `sec` for diagnostics, hover (the `///` doc comments) and
+   go-to-definition across roots.
 
 ## Parked
 

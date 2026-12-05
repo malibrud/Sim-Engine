@@ -1,0 +1,88 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "SE sim",
+  "scopeName": "source.se.sim",
+  "comment": "Sim files (.sim), SPECIFICATION.md §13 and the sim_file production of §17. Every key but `sim` is contextual, so an unknown key still colours as a key.",
+  "patterns": [
+    { "include": "source.se#comments" },
+    {
+      "begin": "\\b(sim)\\s+([A-Za-z_]\\w*)",
+      "end": "(?<=\\})",
+      "beginCaptures": {
+        "1": { "name": "keyword.other.sim.se" },
+        "2": { "name": "entity.name.type.sim.se" }
+      },
+      "patterns": [
+        { "include": "source.se#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [ { "include": "#sim-item" } ]
+        }
+      ]
+    }
+  ],
+  "repository": {
+    "sim-item": {
+      "patterns": [
+        { "include": "source.se#comments" },
+        {
+          "comment": "`root: pkg.Type { [detach] name = value; };` (§13.3)",
+          "begin": "\\b(root)\\s*(:)",
+          "end": ";",
+          "beginCaptures": {
+            "1": { "name": "support.type.property-name.se" },
+            "2": { "name": "punctuation.separator.colon.se" }
+          },
+          "endCaptures": { "0": { "name": "punctuation.terminator.se" } },
+          "patterns": [
+            { "include": "source.se#comments" },
+            { "include": "source.se#binding-block" },
+            { "match": "[A-Za-z_]\\w*", "name": "entity.name.type.se" },
+            { "match": "\\.", "name": "punctuation.separator.dot.se" }
+          ]
+        },
+        {
+          "begin": "\\b(record)\\s*(:)",
+          "end": "(?<=\\})",
+          "beginCaptures": {
+            "1": { "name": "support.type.property-name.se" },
+            "2": { "name": "punctuation.separator.colon.se" }
+          },
+          "patterns": [ { "include": "source.se#comments" }, { "include": "source.se#record-body" } ]
+        },
+        {
+          "begin": "\\b(log)\\s*(:)",
+          "end": "(?<=\\})",
+          "beginCaptures": {
+            "1": { "name": "support.type.property-name.se" },
+            "2": { "name": "punctuation.separator.colon.se" }
+          },
+          "patterns": [ { "include": "source.se#comments" }, { "include": "source.se#log-body" } ]
+        },
+        {
+          "begin": "\\b(inputs)\\s*(:)",
+          "end": "(?<=\\})",
+          "beginCaptures": {
+            "1": { "name": "support.type.property-name.se" },
+            "2": { "name": "punctuation.separator.colon.se" }
+          },
+          "patterns": [ { "include": "source.se#comments" }, { "include": "source.se#inputs-body" } ]
+        },
+        {
+          "comment": "Any other `key: value;`: step, solver, duration, settings, and keys not yet known.",
+          "begin": "\\b([A-Za-z_]\\w*)\\s*(:)",
+          "end": ";",
+          "beginCaptures": {
+            "1": { "name": "support.type.property-name.se" },
+            "2": { "name": "punctuation.separator.colon.se" }
+          },
+          "endCaptures": { "0": { "name": "punctuation.terminator.se" } },
+          "patterns": [ { "include": "source.se#expression" } ]
+        }
+      ]
+    }
+  }
+}

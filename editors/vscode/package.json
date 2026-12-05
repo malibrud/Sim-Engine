@@ -1,0 +1,53 @@
+{
+  "name": "se-language",
+  "displayName": "SE model language",
+  "description": "Syntax highlighting for sim-engine model (.se), sim (.sim) and settings (.settings) files, with C++ highlighting inside verbatim regions.",
+  "publisher": "sim-engine",
+  "version": "0.1.0",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "se",
+        "aliases": ["SE model"],
+        "extensions": [".se"],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "se-sim",
+        "aliases": ["SE sim"],
+        "extensions": [".sim"],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "se-settings",
+        "aliases": ["SE settings"],
+        "extensions": [".settings"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "se",
+        "scopeName": "source.se",
+        "path": "./syntaxes/se.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.cpp": "cpp",
+          "meta.embedded.inline.cpp": "cpp"
+        }
+      },
+      {
+        "language": "se-sim",
+        "scopeName": "source.se.sim",
+        "path": "./syntaxes/sim.tmLanguage.json"
+      },
+      {
+        "language": "se-settings",
+        "scopeName": "source.se.settings",
+        "path": "./syntaxes/settings.tmLanguage.json"
+      }
+    ]
+  }
+}

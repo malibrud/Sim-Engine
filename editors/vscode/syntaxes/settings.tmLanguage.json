@@ -1,0 +1,28 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "SE settings",
+  "scopeName": "source.se.settings",
+  "comment": "Settings sources (.settings), SPECIFICATION.md §14 and the settings_file production of §17: path overrides, plus record, log and inputs sections.",
+  "patterns": [
+    { "include": "source.se#comments" },
+    {
+      "begin": "\\b(record)\\b(?=\\s*(?:\\{|$|//|/\\*))",
+      "end": "(?<=\\})",
+      "beginCaptures": { "1": { "name": "keyword.other.section.se" } },
+      "patterns": [ { "include": "source.se#comments" }, { "include": "source.se#record-body" } ]
+    },
+    {
+      "begin": "\\b(log)\\b(?=\\s*(?:\\{|$|//|/\\*))",
+      "end": "(?<=\\})",
+      "beginCaptures": { "1": { "name": "keyword.other.section.se" } },
+      "patterns": [ { "include": "source.se#comments" }, { "include": "source.se#log-body" } ]
+    },
+    {
+      "begin": "\\b(inputs)\\b(?=\\s*(?:\\{|$|//|/\\*))",
+      "end": "(?<=\\})",
+      "beginCaptures": { "1": { "name": "keyword.other.section.se" } },
+      "patterns": [ { "include": "source.se#comments" }, { "include": "source.se#inputs-body" } ]
+    },
+    { "include": "source.se#binding" }
+  ]
+}
