@@ -3228,17 +3228,23 @@ if (-not $Update) {
             $linuxArgs += ((& $rel (Join-Path $emitOut $cf.name)) + ':' + $cf.member + ':' + $cf.legal + ':' + $type)
         }
         foreach ($name in ($emitDirs.Keys | Sort-Object)) { $linuxArgs += (& $rel $emitDirs[$name]) }
+        # While wsl.exe runs it holds the console in a mode where a newline
+        # does not return to column 0, so each line printed meanwhile would
+        # start where the last one ended. A carriage return before the newline
+        # puts it back; a redirected run does not need one in its log.
+        $eol = ''
+        if (-not [Console]::IsOutputRedirected) { $eol = "`r" }
         # --exec: no shell in between, so nothing in an argument is expanded.
         & wsl.exe --cd $root --exec bash tests/linux.sh @linuxArgs 2>&1 | ForEach-Object {
             $line = "$_"
             if ($line.StartsWith('ok   ')) {
-                Write-Host $line -ForegroundColor Green
+                Write-Host ($line + $eol) -ForegroundColor Green
                 $script:pass++
             } elseif ($line.StartsWith('FAIL ')) {
-                Write-Host $line -ForegroundColor Red
+                Write-Host ($line + $eol) -ForegroundColor Red
                 $script:fail++
             } else {
-                Write-Host $line
+                Write-Host ($line + $eol)
             }
         }
     }
