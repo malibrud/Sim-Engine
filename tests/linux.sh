@@ -15,6 +15,7 @@
 #    Decay            `build.sh test` under AddressSanitizer and UBSan, and the
 #                     release run against exp(-2t)
 #    udp_host.cpp     se.net over loopback, through the POSIX sockets branch
+#    tcp_host.cpp     se.net's TCP nodes the same way
 #    c_host.c         the C interface as a .so: se_ exports only, found by name
 #                     with dlsym, and the run's table byte for byte the exe's
 #
@@ -23,7 +24,7 @@
 #  directories emitted there. Each model is COPIED into the work directory
 #  before it is built, so the emitted trees and their MSVC builds are never
 #  touched. The compiles run in parallel; the runs do not, since two copies of
-#  udp_host would fight over the same ports.
+#  udp_host or tcp_host would fight over the same ports.
 #
 #      tests/linux.sh [--cppfail DIR:MEMBER:LEGAL:TYPE]... DIR...
 #
@@ -247,6 +248,28 @@ for cxx in $compilers; do
             ok "$cxx" "tests/emit/udp_host.cpp : UdpSender, UdpReceiver, UdpClient and UdpServer over loopback"
         else
             bad "$cxx" "tests/emit/udp_host.cpp"
+            echo "$out"
+        fi
+    fi
+
+    # se.net's TCP nodes over loopback: tests/emit/tcp_host.cpp includes TcpLoop.cpp.
+    t=$(find_model TcpLoop)
+    if [ -z "$t" ]; then
+        bad "$cxx" "TcpLoop was not among the compiled models"
+    else
+        cp "$root/tests/emit/tcp_host.cpp" "$t/"
+        out=$(cd "$t" && $cxx -std=c++20 -Wall -Wextra -O2 -o tcp_host tcp_host.cpp 2>&1)
+        rc=$?
+        if [ $rc = 0 ] && ! echo "$out" | grep -q 'warning:'; then
+            out=$(cd "$t" && ./tcp_host 2>&1)
+            rc=$?
+        else
+            rc=1
+        fi
+        if [ $rc = 0 ]; then
+            ok "$cxx" "tests/emit/tcp_host.cpp : TcpClient and TcpServer over loopback"
+        else
+            bad "$cxx" "tests/emit/tcp_host.cpp"
             echo "$out"
         fi
     fi

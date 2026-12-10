@@ -1,0 +1,126 @@
+// se.net's TCP nodes over loopback. A client and a server of the model's own
+// talk to each other, the server echoing; and a second server, a second client
+// and a flooding client face the host, which plays their peers with sockets of
+// its own. Reassemblers turn each stream back into the counter it carries, the
+// way TcpLink says a consumer should, so tests/emit/tcp_host.cpp can read
+// through handles what crossed.
+package tcploop;
+
+// A counter, as four little-endian bytes. Registered: next() counts, and
+// output() publishes the count the tick started with.
+node Counter {
+    outputs { payload: buffer(4); k: int(-); }
+    states  { discrete n: int(-) = 0; }
+
+    next() { next.n = state.n + 1; }
+
+    output() {
+        const std::uint32_t v = static_cast<std::uint32_t>(state.n);
+        const std::uint8_t b[4] = {static_cast<std::uint8_t>(v), static_cast<std::uint8_t>(v >> 8),
+                                   static_cast<std::uint8_t>(v >> 16), static_cast<std::uint8_t>(v >> 24)};
+        out.payload.assign(b, 4);
+        out.k = state.n;
+    }
+}
+
+// 60000 bytes of zeros: a payload big enough that a peer which stops reading
+// fills the system's buffers and the outbound queue in a few hundred steps.
+node Blob {
+    outputs { payload: buffer(60000); }
+
+    output() { out.payload.resize(60000); }
+}
+
+// A stream back into four-byte counters, kept in step by the gap rule: what
+// it holds of a counter is cleared whenever the link is not OPEN, so one
+// stream's tail is never glued to the next one's head. `last` is the latest
+// whole counter in this stream, -1 before one; `skips` counts the times one
+// was not the last plus 1, which a torn or glued stream would make happen.
+node Reasm {
+    inputs  { b: buffer; link: se.net.TcpLink; }
+    outputs { last: int(-); skips: int(-); msgs: int(-); }
+    states  { discrete taken: int(-) = 0; }   // whole counters, over the run
+    vars    { part: buffer(4); prev: int(-); bad: int(-); }
+
+    init() {
+        var.prev = -1;
+        var.bad = 0;
+    }
+
+    next(b, link) {
+        next.taken = state.taken;
+        if (in.link != se::net::TcpLink::OPEN) {
+            var.part.resize(0);
+            var.prev = -1;
+            return;
+        }
+        int got = 0;
+        const std::uint8_t* p = in.b.data();
+        for (std::size_t i = 0; i < in.b.size(); ++i) {
+            const std::size_t at = var.part.size();
+            var.part.resize(at + 1);
+            var.part.data()[at] = p[i];
+            if (var.part.size() < 4) continue;
+            const std::uint8_t* q = var.part.data();
+            const int v = static_cast<int>(q[0] | (q[1] << 8) | (q[2] << 16) |
+                                           (static_cast<std::uint32_t>(q[3]) << 24));
+            if (var.prev >= 0 && v != var.prev + 1) ++var.bad;
+            var.prev = v;
+            var.part.resize(0);
+            ++got;
+        }
+        next.taken = state.taken + got;
+    }
+
+    output() {
+        out.last  = var.prev;
+        out.skips = var.bad;
+        out.msgs  = state.taken;
+    }
+}
+
+node Loop {
+    structure {
+        node src  : Counter;
+        node blob : Blob;
+
+        // The model's own pair: the client sends the counter, the server
+        // echoes every byte back.
+        node cli    : se.net.TcpClient { host = "localhost"; port = 47011; };
+        node srv    : se.net.TcpServer { port = 47011; };
+        node re_srv : Reasm;
+        node re_cli : Reasm;
+        src.payload --> cli.payload;
+        1 --> cli.send;
+        srv.data --> srv.payload, re_srv.b;
+        srv.link --> re_srv.link;
+        1 --> srv.send;
+        cli.data --> re_cli.b;
+        cli.link --> re_cli.link;
+
+        // The host's peers send the model nothing back. A host socket closed
+        // with bytes still unread ends its stream with a reset, not a close,
+        // and the close is what the host means to test.
+
+        // A server the host's clients connect to.
+        node hsrv    : se.net.TcpServer { port = 47012; };
+        node re_hsrv : Reasm;
+        src.payload --> hsrv.payload;
+        0 --> hsrv.send;
+        hsrv.data --> re_hsrv.b;
+        hsrv.link --> re_hsrv.link;
+
+        // A client that dials a listener the host opens when it likes.
+        node hcli    : se.net.TcpClient { port = 47013; };
+        node re_hcli : Reasm;
+        src.payload --> hcli.payload;
+        0 --> hcli.send;
+        hcli.data --> re_hcli.b;
+        hcli.link --> re_hcli.link;
+
+        // A client that floods a listener which never reads.
+        node bcli : se.net.TcpClient { port = 47014; };
+        blob.payload --> bcli.payload;
+        1 --> bcli.send;
+    }
+}

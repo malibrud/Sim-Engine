@@ -6,8 +6,9 @@
 // pure `output()` can publish. Decoding those bytes into typed signals is the
 // job of a leaf that knows the protocol; this package does not guess at one.
 //
-// This manifest is the package's shared C++ (§2.6): the one socket wrapper
-// every node here uses, emitted once into any model that loads the package.
+// This manifest is the package's shared C++ (§2.6): the two socket wrappers
+// the nodes here use, one for datagrams and one for streams, emitted once into
+// any model that loads the package.
 package se.net;
 
 build {
@@ -28,6 +29,8 @@ declarations {
     #  include <arpa/inet.h>
     #  include <netdb.h>
     #  include <netinet/in.h>
+    #  include <netinet/tcp.h>
+    #  include <poll.h>
     #  include <sys/socket.h>
     #  include <sys/uio.h>
     #  include <fcntl.h>
@@ -38,11 +41,13 @@ declarations {
     #include <cstdint>
     #include <cstring>
     #include <string>
+    #include <utility>
 
     // The platform headers define `ERROR` (wingdi.h, via windows.h) and
     // `NO_DATA` (winsock2.h's h_errno codes) as macros, and both are
-    // enumerators of `se.net.RxStatus`. Nothing in this package uses the
-    // macros, and every body after this point names the enumerators.
+    // enumerators of `se.net.RxStatus`, and `ERROR` of `se.net.TcpLink`
+    // too. Nothing in this package uses the macros, and every body after
+    // this point names the enumerators.
     #ifdef ERROR
     #  undef ERROR
     #endif
@@ -307,6 +312,425 @@ declarations {
             return false;
         }
     };
+
+    // ── Streams ─────────────────────────────────────────────────────────────
+
+    // A system error as one line: `connect: Connection refused (111)`.
+    inline std::string error_line(const char* what, int code) {
+        std::string text;
+    #if defined(_WIN32)
+        char* msg = nullptr;
+        const DWORD len = FormatMessageA(
+            FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                FORMAT_MESSAGE_IGNORE_INSERTS,
+            nullptr, static_cast<DWORD>(code), 0, reinterpret_cast<char*>(&msg), 0, nullptr);
+        if (len && msg) text.assign(msg, len);
+        if (msg) LocalFree(msg);
+    #else
+        text = std::strerror(code);
+    #endif
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r' ||
+                                 text.back() == ' ' || text.back() == '.'))
+            text.pop_back();
+        return std::string(what) + ": " + text + " (" + std::to_string(code) + ")";
+    }
+
+    inline int socket_error() {
+    #if defined(_WIN32)
+        return WSAGetLastError();
+    #else
+        return errno;
+    #endif
+    }
+
+    // What one non-blocking stream call came back with. `Done` means bytes
+    // moved, or for accept() that a connection was taken; `Closed` is the
+    // peer's orderly end of its stream, which only a read reports.
+    enum class Io { Done, WouldBlock, Closed, Error };
+
+    // Where a non-blocking connect stands.
+    enum class Dial { Open, Pending, Failed };
+
+    // A non-blocking IPv4 TCP socket: a listener, a connection a listener
+    // accepted, or a connection being dialled. Every call returns at once.
+    //
+    // Unlike UdpSocket, a TcpSocket is closed and opened again during a run
+    // (a client dials again after a failed attempt; a server's connection
+    // goes, and the next client's comes), so Winsock is started once per
+    // object, on first use, and stopped by the destructor, not by close().
+    //
+    // RAII for the reason UdpSocket is: `final()` does not run for a node
+    // whose `init()` did not complete (§8.1).
+    class TcpSocket {
+    public:
+        TcpSocket() = default;
+        ~TcpSocket() {
+            close();
+    #if defined(_WIN32)
+            if (wsa_) WSACleanup();
+    #endif
+        }
+        TcpSocket(const TcpSocket&) = delete;
+        TcpSocket& operator=(const TcpSocket&) = delete;
+
+        bool is_open() const { return s_ != kNoSocket; }
+        const std::string& error_text() const { return err_; }
+
+        // `host`, an IPv4 address or a name, looked up once through the
+        // system's resolver, IPv4 only; the first answer wins. Blocks while
+        // the resolver works, so it belongs in init().
+        bool resolve(const char* host, int port, sockaddr_in& out) {
+            std::memset(&out, 0, sizeof out);
+            if (!start()) return false;
+            addrinfo hints;
+            std::memset(&hints, 0, sizeof hints);
+            hints.ai_family = AF_INET;
+            hints.ai_socktype = SOCK_STREAM;
+            addrinfo* found = nullptr;
+            const int r = ::getaddrinfo(host, nullptr, &hints, &found);
+            if (r != 0 || !found) {
+    #if defined(_WIN32)
+                err_ = error_line("getaddrinfo", r);
+    #else
+                err_ = std::string("getaddrinfo: ") + ::gai_strerror(r);
+    #endif
+                return false;
+            }
+            std::memcpy(&out, found->ai_addr, sizeof out);
+            ::freeaddrinfo(found);
+            out.sin_port = htons(static_cast<std::uint16_t>(port));
+            err_.clear();
+            return true;
+        }
+
+        // Listens on `port` on every interface.
+        //
+        // SO_REUSEADDR off Windows only. On Linux and macOS it lets a model
+        // that has just stopped listen again at once, past the connections
+        // its last run left in TIME_WAIT, and it still refuses a port that
+        // another socket is listening on, so a second copy of a model fails to
+        // bind as it should. On Windows the same option means something else
+        // entirely: another program may take the port while this one holds it.
+        bool listen(int port) {
+            if (!open_stream()) return false;
+    #if !defined(_WIN32)
+            int one = 1;
+            ::setsockopt(s_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    #endif
+            sockaddr_in addr;
+            std::memset(&addr, 0, sizeof addr);
+            addr.sin_family = AF_INET;
+            addr.sin_port = htons(static_cast<std::uint16_t>(port));
+            addr.sin_addr.s_addr = htonl(INADDR_ANY);
+            if (::bind(s_, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0)
+                return fail("bind");
+            if (::listen(s_, 8) != 0) return fail("listen");
+            err_.clear();
+            return true;
+        }
+
+        // Takes one waiting connection into `conn`, closing whatever `conn`
+        // held, and says who it came from. WouldBlock when none is waiting.
+        Io accept(TcpSocket& conn, sockaddr_in& from) {
+            std::memset(&from, 0, sizeof from);
+    #if defined(_WIN32)
+            int len = sizeof from;
+    #else
+            socklen_t len = sizeof from;
+    #endif
+            const native_socket c = ::accept(s_, reinterpret_cast<sockaddr*>(&from), &len);
+            if (c == kNoSocket) {
+                const int e = socket_error();
+                if (would_block(e)) return Io::WouldBlock;
+                err_ = error_line("accept", e);
+                return Io::Error;
+            }
+            conn.close();
+            if (!conn.start()) {
+                close_raw(c);
+                err_ = conn.err_;
+                return Io::Error;
+            }
+            conn.s_ = c;
+            if (!conn.configure()) {
+                err_ = conn.err_;
+                return Io::Error;
+            }
+            return Io::Done;
+        }
+
+        // Starts dialling `to`. Open if it connected at once, which loopback
+        // sometimes does; Pending while the handshake runs, to be followed
+        // with dialling(); Failed, with the socket closed, if it could not
+        // even start.
+        Dial dial(const sockaddr_in& to) {
+            if (!open_stream()) return Dial::Failed;
+            if (::connect(s_, reinterpret_cast<const sockaddr*>(&to), sizeof to) == 0)
+                return Dial::Open;
+            const int e = socket_error();
+    #if defined(_WIN32)
+            if (e == WSAEWOULDBLOCK) return Dial::Pending;
+    #else
+            if (e == EINPROGRESS || e == EINTR) return Dial::Pending;
+    #endif
+            err_ = error_line("connect", e);
+            close();
+            return Dial::Failed;
+        }
+
+        // Where a dial() that said Pending stands now. Failed closes the
+        // socket, so the next dial() starts a fresh attempt.
+        Dial dialling() {
+            if (!is_open()) return Dial::Failed;
+    #if defined(_WIN32)
+            // A failed connect is reported in the except set, not the write
+            // set, on Windows; select() has no descriptor ceiling there.
+            fd_set w, x;
+            FD_ZERO(&w);
+            FD_ZERO(&x);
+            FD_SET(s_, &w);
+            FD_SET(s_, &x);
+            timeval now = {0, 0};
+            const int r = ::select(0, nullptr, &w, &x, &now);
+            if (r == 0) return Dial::Pending;
+            if (r < 0) return dial_failed(error_line("select", socket_error()));
+    #else
+            // poll(), not select(): a descriptor past FD_SETSIZE is undefined
+            // behaviour in an fd_set, and a long-lived host may well have one.
+            pollfd p;
+            p.fd = s_;
+            p.events = POLLOUT;
+            p.revents = 0;
+            const int r = ::poll(&p, 1, 0);
+            if (r == 0) return Dial::Pending;
+            if (r < 0) {
+                if (errno == EINTR) return Dial::Pending;
+                return dial_failed(error_line("poll", errno));
+            }
+    #endif
+            int so = 0;
+    #if defined(_WIN32)
+            int len = sizeof so;
+    #else
+            socklen_t len = sizeof so;
+    #endif
+            if (::getsockopt(s_, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so), &len) != 0)
+                return dial_failed(error_line("getsockopt(SO_ERROR)", socket_error()));
+            if (so != 0) return dial_failed(error_line("connect", so));
+            return Dial::Open;
+        }
+
+        // Up to `cap` bytes into `buf`; `n` is how many came. Closed is the
+        // peer's orderly end of its stream.
+        Io read(void* buf, std::size_t cap, std::size_t& n) {
+            n = 0;
+            for (;;) {
+    #if defined(_WIN32)
+                const int r = ::recv(s_, static_cast<char*>(buf), static_cast<int>(cap), 0);
+    #else
+                const ssize_t r = ::recv(s_, buf, cap, 0);
+    #endif
+                if (r > 0) {
+                    n = static_cast<std::size_t>(r);
+                    return Io::Done;
+                }
+                if (r == 0) return Io::Closed;
+                const int e = socket_error();
+    #if !defined(_WIN32)
+                if (e == EINTR) continue;
+    #endif
+                if (would_block(e)) return Io::WouldBlock;
+                err_ = error_line("recv", e);
+                return Io::Error;
+            }
+        }
+
+        // As much of `n` bytes as the system takes now; `sent` is how many.
+        // Never raises SIGPIPE: a peer that has gone is an Error, not a
+        // signal that ends the process.
+        Io write(const void* p, std::size_t n, std::size_t& sent) {
+            sent = 0;
+            if (n == 0) return Io::Done;
+            for (;;) {
+    #if defined(_WIN32)
+                const int r = ::send(s_, static_cast<const char*>(p), static_cast<int>(n), 0);
+    #elif defined(MSG_NOSIGNAL)
+                const ssize_t r = ::send(s_, p, n, MSG_NOSIGNAL);
+    #else
+                const ssize_t r = ::send(s_, p, n, 0);   // SO_NOSIGPIPE is set instead
+    #endif
+                if (r >= 0) {
+                    sent = static_cast<std::size_t>(r);
+                    return Io::Done;
+                }
+                const int e = socket_error();
+    #if !defined(_WIN32)
+                if (e == EINTR) continue;
+    #endif
+                if (would_block(e)) return Io::WouldBlock;
+                err_ = error_line("send", e);
+                return Io::Error;
+            }
+        }
+
+        // The port this socket is bound to.
+        int local_port() const {
+            sockaddr_in a;
+            std::memset(&a, 0, sizeof a);
+    #if defined(_WIN32)
+            int len = sizeof a;
+    #else
+            socklen_t len = sizeof a;
+    #endif
+            if (::getsockname(s_, reinterpret_cast<sockaddr*>(&a), &len) != 0) return 0;
+            return ntohs(a.sin_port);
+        }
+
+        static std::string address(const sockaddr_in& a) { return UdpSocket::address(a); }
+
+        void close() {
+            close_raw(s_);
+            s_ = kNoSocket;
+        }
+
+    private:
+        native_socket s_ = kNoSocket;
+        std::string err_;
+    #if defined(_WIN32)
+        bool wsa_ = false;
+    #endif
+
+        bool start() {
+    #if defined(_WIN32)
+            if (!wsa_) {
+                WSADATA wsa;
+                const int started = WSAStartup(MAKEWORD(2, 2), &wsa);
+                if (started != 0) {
+                    err_ = error_line("WSAStartup", started);
+                    return false;
+                }
+                wsa_ = true;
+            }
+    #endif
+            return true;
+        }
+
+        static bool would_block(int e) {
+    #if defined(_WIN32)
+            return e == WSAEWOULDBLOCK;
+    #else
+            return e == EAGAIN || e == EWOULDBLOCK;
+    #endif
+        }
+
+        static void close_raw(native_socket s) {
+            if (s == kNoSocket) return;
+    #if defined(_WIN32)
+            ::closesocket(s);
+    #else
+            ::close(s);
+    #endif
+        }
+
+        // A fresh stream socket, configured.
+        bool open_stream() {
+            close();
+            if (!start()) return false;
+            s_ = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (s_ == kNoSocket) {
+                err_ = error_line("socket", socket_error());
+                return false;
+            }
+            return configure();
+        }
+
+        // Non-blocking, with Nagle's algorithm off: a model's payloads are
+        // small and frequent, and holding one back to batch it with the next
+        // costs up to tens of milliseconds. And no SIGPIPE where the platform
+        // has no per-call way to say so.
+        bool configure() {
+    #if defined(_WIN32)
+            u_long nonblocking = 1;
+            if (ioctlsocket(s_, FIONBIO, &nonblocking) != 0) return fail("ioctlsocket(FIONBIO)");
+            BOOL one = TRUE;
+    #else
+            const int flags = ::fcntl(s_, F_GETFL, 0);
+            if (flags < 0 || ::fcntl(s_, F_SETFL, flags | O_NONBLOCK) < 0)
+                return fail("fcntl(O_NONBLOCK)");
+            int one = 1;
+    #  if defined(SO_NOSIGPIPE)
+            ::setsockopt(s_, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    #  endif
+    #endif
+            ::setsockopt(s_, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one),
+                         sizeof one);
+            return true;
+        }
+
+        bool fail(const char* what) {
+            err_ = error_line(what, socket_error());
+            close();
+            return false;
+        }
+
+        Dial dial_failed(std::string why) {
+            err_ = std::move(why);
+            close();
+            return Dial::Failed;
+        }
+    };
+
+    // What TcpClient and TcpServer do alike with an open connection, on
+    // buffers of any capacity.
+
+    // One step's reading: up to `max` bytes into `rx`, which ends up the size
+    // of what came. Done while the stream is still open; Closed or Error if
+    // it ended, with the bytes read before the end kept in `rx`.
+    template <class Buf>
+    Io read_step(TcpSocket& s, Buf& rx, std::size_t max) {
+        std::size_t total = 0;
+        Io end = Io::Done;
+        while (total < max) {
+            std::size_t got = 0;
+            const Io r = s.read(rx.data() + total, max - total, got);
+            if (r == Io::Done) {
+                total += got;
+                continue;
+            }
+            if (r != Io::WouldBlock) end = r;
+            break;
+        }
+        rx.resize(total);
+        return end;
+    }
+
+    // Hands the system as much of the outbound queue `q` as it takes now and
+    // keeps the rest, in order, for the next step. False if the system
+    // refused the stream.
+    template <class Buf>
+    bool flush(TcpSocket& s, Buf& q) {
+        while (q.size() > 0) {
+            std::size_t sent = 0;
+            const Io r = s.write(q.data(), q.size(), sent);
+            if (r == Io::Error) return false;
+            if (r == Io::WouldBlock || sent == 0) break;
+            std::memmove(q.data(), q.data() + sent, q.size() - sent);
+            q.resize(q.size() - sent);
+        }
+        return true;
+    }
+
+    // Appends `p` to the queue whole, or not at all: a payload cut short
+    // would leave the peer reading the rest of the stream out of step. False
+    // if it does not fit.
+    template <class Buf, class View>
+    bool enqueue(Buf& q, const View& p) {
+        if (p.size() == 0) return true;
+        if (p.size() > q.capacity() - q.size()) return false;
+        std::memcpy(q.data() + q.size(), p.data(), p.size());
+        q.resize(q.size() + p.size());
+        return true;
+    }
 
     }  // namespace se_net_detail
 }

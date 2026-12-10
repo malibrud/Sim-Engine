@@ -1,0 +1,26 @@
+// Where a TCP node's connection stands. One type for TcpClient and TcpServer,
+// so a leaf that reassembles messages from either takes the same `link` input.
+//
+//   WAITING   no connection yet: a client is dialling its peer, a server is
+//             waiting for a client. `data` is empty
+//   OPEN      connected; `data` holds whatever arrived this step, which may be
+//             nothing
+//   CLOSED    the peer ended its stream cleanly. Final on a client; on a
+//             server it lasts one step, and then the server is WAITING again
+//   ERROR     the connection failed: reset, or a send the system refused. The
+//             log names the reason. Final on a client; one step on a server,
+//             as for CLOSED
+//
+// THE GAP RULE. `data` is non-empty only while the link is OPEN, and between
+// two streams the link is not OPEN for at least one step. So a consumer that
+// keeps a partial message clears it whenever the link is not OPEN, and never
+// glues one stream's tail to the next one's head:
+//
+//     if (in.link != TcpLink::OPEN) var.partial.resize(0);
+//     else { /* append in.data to var.partial, take out whole messages */ }
+//
+// A peer's last bytes and its close can arrive in one read; the bytes come out
+// on a step that still reads OPEN, and CLOSED follows on the next.
+package se.net;
+
+finite TcpLink { WAITING, OPEN, CLOSED, ERROR }

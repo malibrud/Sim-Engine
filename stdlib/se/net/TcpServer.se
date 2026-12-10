@@ -1,0 +1,204 @@
+// A non-blocking TCP server: listens on `port` and serves one client at a
+// time, in turn, with a stream of raw bytes both ways.
+//
+// RAW BYTES, EMPTY WHEN QUIET, AT MOST `max_read` A STEP, as for TcpClient:
+// `data` is exactly the bytes that arrived this step and empty on a step when
+// none did, `count` is its size, `payload` goes out as it is, and what arrives
+// faster than `max_read` a step waits in the system's buffers until it is read.
+//
+// ONE CLIENT AT A TIME, IN TURN. The first client to connect is served. Anyone
+// who connects while it is is let in and closed again at once, so it sees a
+// refusal rather than hanging in the backlog; the first of a run of them is a
+// warning naming who. When the client leaves, the link shows CLOSED (or ERROR,
+// with the reason logged) for one step, then WAITING, and the next client to
+// connect is served. `peer` and `peer_port` say who the current client is, or
+// the last one; they latch, and are empty before anyone has connected.
+//
+// SEVERAL STREAMS PER RUN, THEREFORE, and a consumer must not glue one
+// client's tail to the next one's head. TcpLink's gap rule is what keeps it
+// apart: `data` is non-empty only while the link is OPEN, and between two
+// clients the link is not OPEN for at least one step, so a consumer clears what
+// it holds whenever the link is not OPEN.
+//
+// A CLIENT THAT VANISHES holds the server. A client whose machine crashes or
+// whose cable is pulled never closes its end, and nothing here probes for it,
+// so the server goes on serving a connection that will never speak again. A
+// model that knows how often its client talks can time the silence itself,
+// from `count`.
+//
+// SENDS THROUGH A QUEUE, to the current client, as TcpClient does: a payload
+// joins a 65536-byte outbound queue whole or not at all, a drop is logged, and
+// a send while no client is connected is discarded quietly. A new client
+// starts with an empty queue; what was left belonged to the last one's stream.
+//
+// A FAILED LISTEN ENDS THE RUN: the port is in use, often by another copy of
+// the same model, or not permitted. `init()` aborts naming the port and the
+// system's reason. Listening on every interface makes the operating system
+// treat the program as a server; on Windows that shows the firewall's prompt
+// the first time each executable runs, and loopback connections are let
+// through whatever is chosen there.
+//
+// The data arrives one step late, a sort root held by `received`, as for
+// every receiver in this package.
+package se.net;
+
+node TcpServer {
+    settings {
+        port:     int(-);                     // 1..65535
+        max_read: int(-) = 65536;             // bytes taken per step, 1..65536
+    }
+
+    inputs {
+        payload: buffer;                      // bytes to send, as they are
+        send:    bool;                        // queue `payload` on this step
+    }
+
+    outputs {
+        data:      buffer(65536);             // the bytes that arrived this step
+        count:     int(-);                    // how many: data's size
+        link:      TcpLink;
+        peer:      string(64);                // the client: an IPv4 address
+        peer_port: int(-);                    // and its port; 0 before anyone has connected
+    }
+
+    states { discrete received: double(-) = 0; }   // bytes taken since the run began
+
+    vars {
+        rx:        buffer(65536);
+        n:         int(-);
+        lk:        TcpLink;
+        ending:    TcpLink;                   // an end to show on the next step; OPEN for none
+        tx:        buffer(65536);             // the outbound queue
+        dropping:  bool;                      // the last payload did not fit
+        refusing:  bool;                      // a turned-away client has been logged
+        faulting:  bool;                      // a failed accept has been logged
+        who:       string(64);
+        who_port:  int(-);
+    }
+
+    native {
+        listener: se_net_detail::TcpSocket;
+        conn:     se_net_detail::TcpSocket;
+    }
+
+    init() {
+        if (!sim.require(param.port >= 1 && param.port <= 65535, "1 <= port <= 65535",
+                         static_cast<double>(param.port)) ||
+            !sim.require(param.max_read >= 1 && param.max_read <= 65536,
+                         "1 <= max_read <= 65536", static_cast<double>(param.max_read)))
+            return;
+        if (!listener.listen(param.port)) {
+            log.error("cannot serve on TCP port {}: {}", param.port, listener.error_text());
+            sim.abort(se_rt::format("TCP port {} is not available: {}", param.port,
+                                    listener.error_text()));
+            return;
+        }
+        var.lk = TcpLink::WAITING;
+        var.ending = TcpLink::OPEN;
+        var.dropping = false;
+        var.refusing = false;
+        var.faulting = false;
+        var.who_port = 0;
+        log.info("listening on TCP port {}", param.port);
+    }
+
+    next(payload, send) {
+        next.received = state.received;
+        var.rx.resize(0);
+        var.n = 0;
+
+        // The client's stream is over: show how, and let go of its socket.
+        auto end = [&](TcpLink how) {
+            var.lk = how;
+            var.ending = TcpLink::OPEN;
+            if (how == TcpLink::CLOSED)
+                log.info("{}:{} closed the connection", var.who, var.who_port);
+            else
+                log.warn("the connection from {}:{} failed: {}", var.who, var.who_port,
+                         conn.error_text());
+            conn.close();
+            var.tx.resize(0);
+        };
+
+        // The step after an end shows it; this one starts waiting for the
+        // next client, so the link is not OPEN for at least a step between two.
+        if (var.lk == TcpLink::CLOSED || var.lk == TcpLink::ERROR) {
+            var.lk = TcpLink::WAITING;
+            return;
+        }
+        if (var.lk == TcpLink::WAITING) {
+            sockaddr_in from;
+            const se_net_detail::Io r = listener.accept(conn, from);
+            if (r == se_net_detail::Io::WouldBlock) return;
+            if (r == se_net_detail::Io::Error) {
+                if (!var.faulting)
+                    log.warn("accepting a client on TCP port {} failed: {}", param.port,
+                             listener.error_text());
+                var.faulting = true;
+                return;
+            }
+            var.faulting = false;
+            var.who = se_net_detail::TcpSocket::address(from);
+            var.who_port = ntohs(from.sin_port);
+            var.lk = TcpLink::OPEN;
+            var.tx.resize(0);
+            var.dropping = false;
+            var.refusing = false;
+            log.info("serving {}:{}", var.who, var.who_port);
+        } else if (var.ending != TcpLink::OPEN) {
+            end(var.ending);
+            return;
+        }
+
+        // Anyone else is let in and shown out at once: `extra` closes as it
+        // goes out of scope.
+        for (;;) {
+            se_net_detail::TcpSocket extra;
+            sockaddr_in from;
+            if (listener.accept(extra, from) != se_net_detail::Io::Done) break;
+            if (!var.refusing)
+                log.warn("turned away {}:{}: serving {}:{} already",
+                         se_net_detail::TcpSocket::address(from), ntohs(from.sin_port), var.who,
+                         var.who_port);
+            var.refusing = true;
+        }
+
+        TcpLink how = TcpLink::OPEN;   // how the stream ended this step, if it did
+        const se_net_detail::Io r =
+            se_net_detail::read_step(conn, var.rx, static_cast<std::size_t>(param.max_read));
+        if (r == se_net_detail::Io::Closed) how = TcpLink::CLOSED;
+        if (r == se_net_detail::Io::Error) how = TcpLink::ERROR;
+        var.n = static_cast<int>(var.rx.size());
+        next.received = state.received + var.n;
+
+        if (how == TcpLink::OPEN) {
+            bool ok = se_net_detail::flush(conn, var.tx);
+            if (ok && in.send) {
+                if (se_net_detail::enqueue(var.tx, in.payload)) {
+                    if (var.dropping) log.info("sending to {}:{} again", var.who, var.who_port);
+                    var.dropping = false;
+                    ok = se_net_detail::flush(conn, var.tx);
+                } else {
+                    if (!var.dropping)
+                        log.warn("dropped a {}-byte payload to {}:{}: the outbound queue is full",
+                                 in.payload.size(), var.who, var.who_port);
+                    var.dropping = true;
+                }
+            }
+            if (!ok) how = TcpLink::ERROR;
+        }
+        if (how == TcpLink::OPEN) return;
+        if (var.n > 0)
+            var.ending = how;   // the last bytes first, on a step that still reads OPEN
+        else
+            end(how);
+    }
+
+    output() {
+        out.data      = var.rx;
+        out.count     = var.n;
+        out.link      = var.lk;
+        out.peer      = var.who;
+        out.peer_port = var.who_port;
+    }
+}

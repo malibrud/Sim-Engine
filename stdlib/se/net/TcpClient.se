@@ -1,0 +1,179 @@
+// A non-blocking TCP client: one connection to `host`:`port`, a stream of raw
+// bytes both ways.
+//
+// RAW BYTES. TCP carries a stream, not messages, and this node does not guess
+// where one message ends: `data` is exactly the bytes that arrived this step,
+// and `payload` goes out exactly as it is. Cutting the stream into messages is
+// the job of a leaf that knows the protocol, as decoding a datagram is for the
+// UDP nodes; TcpLink says how such a leaf stays in step.
+//
+// EMPTY WHEN QUIET. On a step when nothing arrived, `data` is empty and
+// `count` is 0; nothing latches. A consumer can append `data` to what it holds
+// on every step without asking whether it is new, since appending nothing is
+// harmless and appending a chunk twice is not. `count` is `data`'s size, there
+// for wires and recordings, which cannot see a buffer's size.
+//
+// AT MOST `max_read` BYTES A STEP. What arrives faster than that waits in the
+// system's buffers and is read on later steps; nothing is dropped. When those
+// buffers fill, TCP's flow control holds the peer back. Lowering `max_read` is
+// therefore how a run bounds a consumer's work per step on purpose.
+//
+// DIALS UNTIL IT CONNECTS. `host` is looked up once in `init()`, and a name
+// that does not resolve ends the run. Then the node dials on every step until
+// the peer answers: an attempt still under way is left to finish, and a new
+// one starts on the step after one fails. The model runs meanwhile, with the
+// link WAITING and `data` empty, so the peer can start before or after the
+// model. There is no timeout; a person who wants to give up stops the run. The
+// first refusal is logged, once.
+//
+// ONE STREAM PER RUN. When the peer closes, the link is CLOSED; when the
+// connection fails, ERROR, with the reason logged. Either is final: the client
+// does not dial again, so everything `data` carried in a run is one stream.
+//
+// SENDS THROUGH A QUEUE. On a step when `send` is true and the link is OPEN,
+// `payload` joins an outbound queue of 65536 bytes, which is handed to the
+// system as fast as it takes it, oldest first. A payload joins whole or not at
+// all: when it does not fit, because the peer has stopped reading for long
+// enough to fill both the system's buffers and the queue, it is dropped. The
+// first drop is a warning and the first payload queued after a run of them one
+// info line, as for a failed UDP send, and neither stops the run. A send while
+// the link is not OPEN is discarded quietly.
+//
+// The data arrives one step late, as from every receiver in this package: the
+// socket is read in `next()`, which cannot write an output, so what it read is
+// staged in a var and published by `output()` at the next tick, which makes
+// the node a sort root. The discrete state `received` keeps it held (§9.3).
+// The socket has Nagle's algorithm off, so a small payload goes at once.
+package se.net;
+
+node TcpClient {
+    settings {
+        host:     string(64) = "127.0.0.1";   // the peer: an IPv4 address or a name
+        port:     int(-);                     // the peer's port, 1..65535
+        max_read: int(-) = 65536;             // bytes taken per step, 1..65536
+    }
+
+    inputs {
+        payload: buffer;                      // bytes to send, as they are
+        send:    bool;                        // queue `payload` on this step
+    }
+
+    outputs {
+        data:  buffer(65536);                 // the bytes that arrived this step
+        count: int(-);                        // how many: data's size
+        link:  TcpLink;
+    }
+
+    states { discrete received: double(-) = 0; }   // bytes taken since the run began
+
+    vars {
+        rx:       buffer(65536);
+        n:        int(-);
+        lk:       TcpLink;
+        ending:   TcpLink;                    // an end to show on the next step; OPEN for none
+        tx:       buffer(65536);              // the outbound queue
+        dropping: bool;                       // the last payload did not fit
+        told:     bool;                       // a refused dial has been logged
+    }
+
+    native {
+        sock: se_net_detail::TcpSocket;
+        peer: sockaddr_in;
+    }
+
+    init() {
+        if (!sim.require(param.port >= 1 && param.port <= 65535, "1 <= port <= 65535",
+                         static_cast<double>(param.port)) ||
+            !sim.require(param.max_read >= 1 && param.max_read <= 65536,
+                         "1 <= max_read <= 65536", static_cast<double>(param.max_read)))
+            return;
+        if (param.host.empty()) {
+            sim.abort("TcpClient has no host to talk to");
+            return;
+        }
+        if (!sock.resolve(param.host.c_str(), param.port, peer)) {
+            log.error("cannot find {}: {}", param.host, sock.error_text());
+            sim.abort(se_rt::format("cannot find {}: {}", param.host, sock.error_text()));
+            return;
+        }
+        var.lk = TcpLink::WAITING;
+        var.ending = TcpLink::OPEN;
+        var.dropping = false;
+        var.told = false;
+        log.info("dialling {} ({}):{}", param.host, se_net_detail::TcpSocket::address(peer),
+                 param.port);
+    }
+
+    next(payload, send) {
+        next.received = state.received;
+        var.rx.resize(0);
+        var.n = 0;
+
+        // The stream is over: show how, and let go of the socket for good.
+        auto end = [&](TcpLink how) {
+            var.lk = how;
+            var.ending = TcpLink::OPEN;
+            if (how == TcpLink::CLOSED)
+                log.info("{}:{} closed the connection", param.host, param.port);
+            else
+                log.warn("the connection to {}:{} failed: {}", param.host, param.port,
+                         sock.error_text());
+            sock.close();
+        };
+
+        if (var.lk == TcpLink::CLOSED || var.lk == TcpLink::ERROR) return;
+        if (var.lk == TcpLink::WAITING) {
+            const se_net_detail::Dial d = sock.is_open() ? sock.dialling() : sock.dial(peer);
+            if (d == se_net_detail::Dial::Pending) return;
+            if (d == se_net_detail::Dial::Failed) {
+                if (!var.told)
+                    log.info("{}:{} is not answering yet: {}", param.host, param.port,
+                             sock.error_text());
+                var.told = true;
+                return;
+            }
+            var.lk = TcpLink::OPEN;
+            log.info("connected to {}:{} from TCP port {}", param.host, param.port,
+                     sock.local_port());
+        } else if (var.ending != TcpLink::OPEN) {
+            end(var.ending);
+            return;
+        }
+
+        TcpLink how = TcpLink::OPEN;   // how the stream ended this step, if it did
+        const se_net_detail::Io r =
+            se_net_detail::read_step(sock, var.rx, static_cast<std::size_t>(param.max_read));
+        if (r == se_net_detail::Io::Closed) how = TcpLink::CLOSED;
+        if (r == se_net_detail::Io::Error) how = TcpLink::ERROR;
+        var.n = static_cast<int>(var.rx.size());
+        next.received = state.received + var.n;
+
+        if (how == TcpLink::OPEN) {
+            bool ok = se_net_detail::flush(sock, var.tx);
+            if (ok && in.send) {
+                if (se_net_detail::enqueue(var.tx, in.payload)) {
+                    if (var.dropping) log.info("sending to {}:{} again", param.host, param.port);
+                    var.dropping = false;
+                    ok = se_net_detail::flush(sock, var.tx);
+                } else {
+                    if (!var.dropping)
+                        log.warn("dropped a {}-byte payload to {}:{}: the outbound queue is full",
+                                 in.payload.size(), param.host, param.port);
+                    var.dropping = true;
+                }
+            }
+            if (!ok) how = TcpLink::ERROR;
+        }
+        if (how == TcpLink::OPEN) return;
+        if (var.n > 0)
+            var.ending = how;   // the last bytes first, on a step that still reads OPEN
+        else
+            end(how);
+    }
+
+    output() {
+        out.data  = var.rx;
+        out.count = var.n;
+        out.link  = var.lk;
+    }
+}

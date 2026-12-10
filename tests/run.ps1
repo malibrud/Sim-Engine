@@ -774,6 +774,8 @@ $smokeSettings = @{
     'se.net.UdpSender'              = 'port = 47001;'
     'se.net.UdpClient'              = 'port = 47001;'
     'se.net.UdpServer'              = 'port = 47001;'
+    'se.net.TcpClient'              = 'port = 47001;'
+    'se.net.TcpServer'              = 'port = 47001;'
 }
 
 # Sec. 6.3: an unconnected input is an error, there is no implicit zero, so
@@ -2973,6 +2975,36 @@ if (-not $cl) {
             $script:pass++
         } else {
             Write-Host "FAIL tests/emit/udp_host.cpp" -ForegroundColor Red
+            if (-not $built) { Write-Host $out } else { Write-Host $said }
+            $script:fail++
+        }
+    }
+
+    # se.net's TCP nodes over loopback. tests/emit/tcp_host.cpp runs TcpLoop:
+    # a TcpClient and an echoing TcpServer in the model, and a server and two
+    # clients whose peers the host plays. It checks that the streams arrive
+    # whole, the gap rule, serving clients in turn, a final close, a dropped
+    # payload, and the four faults that stop a run at init(). Ports 47011 to
+    # 47014 on 127.0.0.1.
+    if ($emitDirs.ContainsKey('TcpLoop')) {
+        $tcpDir = $emitDirs['TcpLoop']
+        Copy-Item (Join-Path $root 'tests\emit\tcp_host.cpp') $tcpDir -Force
+        Push-Location $tcpDir
+        $out = (& cl /nologo /std:c++20 /EHsc /W4 /permissive- /utf-8 /O2 /MD `
+                    /D_CRT_SECURE_NO_WARNINGS /Fe:tcp_host.exe tcp_host.cpp ws2_32.lib 2>&1 | Out-String)
+        $built = ($LASTEXITCODE -eq 0 -and $out -notmatch 'warning')
+        $said = ''
+        $ran = $false
+        if ($built) {
+            $said = (& '.\tcp_host.exe' 2>&1 | Out-String)
+            $ran = ($LASTEXITCODE -eq 0)
+        }
+        Pop-Location
+        if ($built -and $ran) {
+            Write-Host "ok   tests/emit/tcp_host.cpp : TcpClient and TcpServer over loopback" -ForegroundColor Green
+            $script:pass++
+        } else {
+            Write-Host "FAIL tests/emit/tcp_host.cpp" -ForegroundColor Red
             if (-not $built) { Write-Host $out } else { Write-Host $said }
             $script:fail++
         }
