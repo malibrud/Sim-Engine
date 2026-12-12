@@ -7,14 +7,12 @@
 // five nodes exist either way. What this node buys is that the MODEL says one
 // instance and one design instead of five instances and eight wires, and that
 // the three sections cannot drift apart afterwards.
-// `examples/washout/Classical.se` and `ClassicalFromScratch.se` are the same
-// channel written both ways.
 //
 // THE COEFFICIENTS ARE ENTERED ONCE, which is the point, and this is where the
 // node differs in spirit from `ScaleLimit3`. There the three axes are
 // deliberately NOT interchangeable -- heave is scaled less and limited harder
 // than surge or sway -- so its parameters are a `Vec3` and it stays a leaf.
-// Here they are one `A` and one `B`, because a washout's three channels are
+// Here they are one `A` and one `B`, because the common case is three axes
 // filtered by one design; three axes wanting three different responses are
 // three instances, and saying so with three instances is clearer than a setting
 // that permits it silently. `A` and `B` reach the sections by ordinary setting

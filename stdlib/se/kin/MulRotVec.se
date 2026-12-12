@@ -4,7 +4,7 @@
 // local-to-global -- so this is the forward block and `MulRotInvVec` is its
 // inverse. Taking a `kin.Rot` rather than a `kin.Quat` keeps the one place a
 // quaternion becomes a matrix in `QuatToRot`, and lets an attitude that is used
-// in both directions, as a commanded washout orientation is, build its matrix
+// in both directions, as a commanded orientation often is, build its matrix
 // once and feed both blocks.
 //
 // THE UNIT IS A PARAMETER here, where `QuatExp` and `QuatLog` fix theirs at
@@ -12,8 +12,8 @@
 // argues a rotation vector IS an angle and can be nothing else, and names
 // `math.Norm3` and `math.Cross3` as the contrasting case, where the caller
 // genuinely has a dimension to choose. A vector being rotated is that case. A
-// rotation is dimension-preserving and dimension-agnostic, and this same block
-// turns m/s^2 and rad/s in the washout.
+// rotation is dimension-preserving and dimension-agnostic, and one model can
+// use this same block to turn an acceleration in m/s^2 and a rate in rad/s.
 package se.kin;
 
 use se.kin;

@@ -22,7 +22,7 @@
 // against rounding. A contract is checked at every solver stage (SPEC 10.6),
 // and an RK4 stage state `q + (h/2) q_dot` leaves the sphere by about
 // `(h|w|/4)^2 / 2` before `next()` ever sees it: 1.3e-7 at a 1 ms step and
-// the washout's 2 rad/s rate limit, 1.3e-5 at 10 ms. That drift moves the
+// a 2 rad/s body rate, 1.3e-5 at 10 ms. That drift moves the
 // angles by the same order, so it is harmless, and a check that fired on it
 // would fail correct runs. The misuse worth catching -- a quaternion that is
 // not an attitude at all reaching this port -- is off by order one.
@@ -30,10 +30,10 @@
 // GIMBAL LOCK. At pitch = +-90 deg roll and heading stop being separately
 // defined -- only their sum or difference is -- and both atan2 arguments go to
 // zero, so each angle is whatever the rounding makes it. Nothing is done about
-// that, as nothing is in the C++ this is ported from: the output is an angle
-// report, not something integrated. Rounding can also carry the asin argument
-// just past 1 there, which is what the clamp is for; without it the pitch is
-// NaN at exactly the attitude where it is most obviously 90 deg.
+// that: the output is an angle report, not something integrated. Rounding
+// can also carry the asin argument just past 1 there, which is what the clamp
+// is for; without it the pitch is NaN at exactly the attitude where it is most
+// obviously 90 deg.
 package se.kin;
 
 use se.math;

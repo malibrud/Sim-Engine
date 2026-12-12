@@ -1,8 +1,7 @@
 // Odd-symmetric gain with a saturation limit: y = clamp(gain*x, -limit, +limit).
 //
-// This is the two-breakpoint case of a piecewise-linear scale curve, which is
-// the only case the Reid & Nahon parameter sets actually use — every curve in
-// them is `0:0  L:K*L`, which is exactly a gain plus a limit. The general
+// This is the two-breakpoint case of a piecewise-linear scale curve, and the
+// common one: a curve `0:0  L:K*L` is exactly a gain plus a limit. The general
 // multi-breakpoint curve needs array-valued settings and is deferred.
 //
 // `limit` is declared in the unit parameter, so it is checked and converted per

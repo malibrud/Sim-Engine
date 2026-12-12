@@ -7,10 +7,11 @@
 // from a non-unit quaternion and `MulRotVec` composed with this block scales
 // instead of round-tripping. Nothing checks it, for the reason `QuatLog` gives.
 //
-// NAME THE OPERATION, NOT THE FRAME. The C++ this ports from spells this
-// `globalToLocal`, then calls it on a washout attitude with an argument that is
-// not in the global frame at all. What the block knows is "undo this rotation";
-// which frames that moves between is the call site's business.
+// NAME THE OPERATION, NOT THE FRAME. A name like `globalToLocal` reads wrong
+// the first time the argument is not in the global frame at all -- undoing one
+// body frame's rotation relative to another is just as common. What the block
+// knows is "undo this rotation"; which frames that moves between is the call
+// site's business.
 //
 // See `MulRotVec` for why the unit is a parameter here but fixed in `QuatExp`.
 package se.kin;

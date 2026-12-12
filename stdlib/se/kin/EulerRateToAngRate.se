@@ -14,16 +14,17 @@
 // ONLY THIS DIRECTION EXISTS, ON PURPOSE. The matrix above is polynomial in
 // sines and cosines and is defined at every attitude. Its inverse, body rate to
 // Euler rates, carries `tan(pitch)` and `1/cos(pitch)` and is singular at
-// +-90 deg -- Reid & Nahon's TT matrix, which is exactly what the C++ this is
-// ported from redesigned its rotation channel to get away from. At 90 deg
+// +-90 deg, which is why an attitude that has to reach every orientation is
+// carried as a quaternion rather than integrated as Euler rates. At 90 deg
 // pitch this block still has an answer: a heading rate there IS a roll rate,
 // with the sign of the pitch's sine against it. That is gimbal lock seen from
 // the side where it costs nothing.
 //
-// The washout's tilt channel is the caller that needs it: `TiltCalc` produces
-// the lean as Euler angles with their rates, and the platform's commanded body
-// rate needs the lean's contribution as a body rate. With heading' = 0 this
-// reduces to the C++'s `(roll', cos(roll)*pitch', -sin(roll)*pitch')`.
+// The caller that needs it has an attitude described as Euler angles with
+// their rates -- a commanded lean, say -- and needs that attitude's
+// contribution as a body rate, to add to another body rate or to feed a
+// quaternion integrator. With heading' = 0 this reduces to
+// `(roll', cos(roll)*pitch', -sin(roll)*pitch')`.
 package se.kin;
 
 use se.math;
@@ -59,8 +60,8 @@ node EulerRateToAngRate {
             { 90 (deg),  90 (deg),  0       }, { 1, 0, 0 }, { 1, 0, 0 }, "at gimbal lock";
         }
 
-        // The C++'s tilt body rate, with heading' = 0: (roll', cos(roll)*pitch',
-        // -sin(roll)*pitch'). cos(30 deg) = sqrt(0.75).
+        // The heading' = 0 case: (roll', cos(roll)*pitch', -sin(roll)*pitch').
+        // cos(30 deg) = sqrt(0.75).
         set "a rolled pitch rate tips into body z", in.e, in.ed ~= out.w within 1e-15 {
             { 30 (deg), 0, 0 }, { 0.5, 1, 0 }, { 0.5, sqrt(0.75), -0.5 }, "rolled 30 deg";
             { 90 (deg), 0, 0 }, { 0,   1, 0 }, { 0,   0,          -1   }, "rolled 90 deg";

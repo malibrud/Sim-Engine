@@ -1,11 +1,11 @@
-// `QuatIntegrator` with the classical-washout leak folded in: integrates a body
-// rate into an attitude that decays back toward neutral.
+// `QuatIntegrator` with a leak folded in: integrates a body rate into an
+// attitude that decays back toward neutral.
 //
 //     q_dot = 1/2 q (x) ( w - wc * log q )
 //
-// This is the rotation channel's B14 -- the counterpart of the translational
-// channel's `s/(s+0.2)` high-pass -- and the whole reason it is ONE LEAF rather
-// than a graph is the bracket. Everything the leak needs happens in RATE space,
+// This is the rotational counterpart of a first-order `s/(s+wc)` high-pass on
+// a translational signal, and the whole reason it is ONE LEAF rather than a
+// graph is the bracket. Everything the leak needs happens in RATE space,
 // before the Hamilton product, so no step size appears anywhere in this block.
 //
 // WHY IT TAKES A BODY RATE AND NOT A `QuatRate`. The leak is an angular
@@ -25,7 +25,7 @@
 // `QuatLog`, `math.Scale3`, `math.Diff3` and `QuatIntegrator`.
 //
 // THE LEAK IS PUBLISHED AS `wleak`, and ONLY the leak. A caller that needs the
-// attitude's own body rate -- the washout does, for its commanded rates -- has
+// attitude's own body rate -- a model commanding rates from it does -- has
 // `w - wleak`, and forms it with a `math.Diff3` from the same `w` it feeds in.
 // Publishing that difference directly would save the caller one node and cost
 // every caller the property this block exists for: `output()` would have to
@@ -39,16 +39,16 @@
 // w - wc*theta`, so the orientation is `theta(s) = w(s)/(s + wc)` -- and
 // against the TRUE orientation `w/s` that ratio is `s/(s + wc)`, a first-order
 // high pass with its corner at `wc`. It is declared `(rad/s)` because that is
-// how a corner frequency is specified and how the washout literature quotes
-// it. Strictly, `wc` multiplies `log q` in `rad` and the product must be
-// `rad/s`, which makes it `1/s`; units are erased in the body (SPEC 4.4), so
-// this is a choice about how the SETTING reads, made deliberately.
+// how a corner frequency is specified and how filter designs quote it.
+// Strictly, `wc` multiplies `log q` in `rad` and the product must be `rad/s`,
+// which makes it `1/s`; units are erased in the body (SPEC 4.4), so this is a
+// choice about how the SETTING reads, made deliberately.
 //
 // THE DECAY IS LINEAR IN `theta = log q`, NOT IN `q`. Scaling the quaternion's
 // vector part toward zero and renormalising is the obvious cheap alternative
 // and it is a DIFFERENT FILTER: it decays `tan(theta/2)`, the Gibbs vector,
 // which agrees with this only in the small-angle limit and diverges from it
-// exactly where a motion platform's rotation channel is interesting.
+// exactly at the large angles where the leak matters most.
 //
 // The log map here is `QuatLog`'s, and both of its load-bearing properties are
 // load-bearing again. The shortest-rotation flip is what makes "decay toward
@@ -98,7 +98,7 @@ node QuatLeakyIntegrator {
         double lx, ly, lz;
         leakOf(qw, qx, qy, qz, lx, ly, lz);
 
-        // The washout rate: the commanded rate, less the rate at which the
+        // The leaked rate: the commanded rate, less the rate at which the
         // accumulated orientation is being returned to neutral.
         const double wx = in.w.x - lx;
         const double wy = in.w.y - ly;

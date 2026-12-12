@@ -2,10 +2,8 @@
 //
 //     H(s) = wn^2 / (s^2 + 2 zeta wn s + wn^2)
 //
-// This is the motion-cueing field's native parameterisation — Reid & Nahon
-// Table 5.3 quotes zeta = 1.4 for the translational and tilt paths and 1.0 for
-// the rotational one. A second-order Butterworth is the special case
-// zeta = 1/sqrt(2).
+// This is the parameterisation most second-order specifications are quoted
+// in. A second-order Butterworth is the special case zeta = 1/sqrt(2).
 //
 // The design algebra lives in DERIVED SETTINGS, not in `init()`, and that is
 // the whole point: a setting default is checked against its declared unit

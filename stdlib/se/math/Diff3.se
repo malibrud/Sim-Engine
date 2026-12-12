@@ -7,9 +7,9 @@
 // unambiguously. Chain them when more is needed.
 //
 // It exists because `Sum3` with a negated constant is the same arithmetic
-// written so that the reader has to check two signs instead of one -- see the
-// gravity term in `examples/washout/ClassicalFromScratch.se`, where getting
-// that pair wrong doubles the g and the high-pass then hides it.
+// written so that the reader has to check two signs instead of one. Removing
+// gravity from a specific force is the classic case: get that pair wrong and
+// the g doubles, and a high-pass downstream hides it.
 package se.math;
 
 use se.math;

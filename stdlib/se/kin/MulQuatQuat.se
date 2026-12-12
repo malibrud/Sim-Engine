@@ -3,10 +3,10 @@
 // ORDER IS NOT A DETAIL. The product does not commute, and the two spellings
 // differ by which frame the second rotation is taken in: `q2` acts in the frame
 // `q1` has already established, so `R(q1 (x) q2) = R(q1) R(q2)` with the
-// local-to-global `R` that `QuatToRot` pins. Composing a washout attitude with a
-// tilt lean as `qWash (x) qTilt` therefore leans the platform in its own turned
-// frame; the reverse leans it in the inertial one. That is a different machine,
-// and it looks identical on a plot until the heading is large.
+// local-to-global `R` that `QuatToRot` pins. Composing an attitude with a lean
+// as `qAtt (x) qLean` therefore leans the body in its own turned frame; the
+// reverse leans it in the inertial one. That is a different machine, and it
+// looks identical on a plot until the heading is large.
 //
 // Unit quaternions in give a unit quaternion out, to rounding -- the product of
 // two unit quaternions is exact in norm -- so nothing here renormalises, for the

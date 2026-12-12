@@ -5,9 +5,8 @@
 //     log(q) = 2*atan2(|q_v|, q_w) * q_v/|q_v|
 //
 // Named for the map, but the field calls this the quaternion to ROTATION VECTOR
-// conversion -- the C++ this is ported from names it `toRotationVector`, MATLAB
-// names it `quat2rotvec`. See `QuatExp.se` for why it is not the axis-angle
-// conversion.
+// conversion -- MATLAB names it `quat2rotvec`. See `QuatExp.se` for why it is
+// not the axis-angle conversion.
 //
 // Two properties of this form are load-bearing, and neither is free.
 //
@@ -15,10 +14,10 @@
 // determined once one of them is chosen. Flipping to `q_w >= 0` first picks the
 // half-turn-or-less reading, |theta| <= pi: a rotation of 4 rad about z comes
 // back as -2.283 rad about z, the same attitude reached the short way round.
-// This is what makes the map usable in a washout leak, where decaying `theta`
-// toward zero has to mean returning to neutral by the shorter path and not
-// winding the long way around. Without the flip, an orientation past pi decays
-// away from neutral.
+// This is what makes the map usable in an attitude leak, as in
+// `QuatLeakyIntegrator`, where decaying `theta` toward zero has to mean
+// returning to neutral by the shorter path and not winding the long way
+// around. Without the flip, an orientation past pi decays away from neutral.
 //
 // SCALE INVARIANCE. `2*atan2(|q_v|, q_w)` is the angle for any positive
 // multiple of `q`, so a quaternion that has drifted off the unit sphere gives

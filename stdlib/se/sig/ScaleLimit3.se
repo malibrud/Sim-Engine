@@ -6,13 +6,12 @@
 // settings (§6.2c) the only spelling available was `Split3` -> three scalar
 // `ScaleLimit` blocks -> `Merge3`: six nodes and eleven wires for one vector
 // operation, with the three axes' parameters scattered across three instances
-// that nothing ties together. `examples/washout/Classical.se` and
-// `ClassicalFromScratch.se` are the same channel written both ways.
+// that nothing ties together.
 //
 // THE THREE AXES ARE NOT INTERCHANGEABLE, which is why the parameters are a
-// `Vec3` and not a scalar. In a motion-cueing washout the vertical channel is
-// limited harder and scaled less than the horizontal ones, because a platform
-// has far less heave travel than surge or sway.
+// `Vec3` and not a scalar. A vertical channel is often limited harder and
+// scaled less than the horizontal ones, because a mechanism commonly has far
+// less heave travel than surge or sway.
 //
 // `limit` is declared in the unit parameter, so it is checked and converted per
 // field and per instance: bind it as `(mm/s^2)` on an `(m/s^2)` instance and
