@@ -201,6 +201,13 @@ A state's starting value is decided in this order:
 | 2 | Override | The sim file, a `.settings` file, or `load_settings()` |
 | 3 | The node's `init()` | `state.omega = equilibrium();` |
 
+A declared default may read a setting: `discrete z: double(U) = param.initial;`.
+The state then starts at whatever that setting resolves to, so moving the setting,
+at generation or in the compiled binary, moves the state with it. In the generated
+code this is a line at the end of `resolve_settings()`. Overriding such a state by
+its own path cuts the link, so it is written `detach dly.z = 4 (m);`, as for a
+linked setting.
+
 The consequence of that order: **every override is in place before any `init()`
 runs.** An `init()` may do real work, such as opening a socket or solving for an
 equilibrium, and it does that work once, against the configuration the run will

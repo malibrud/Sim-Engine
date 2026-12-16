@@ -51,7 +51,7 @@ error[SE0463]: `detach` on `c.x`, which has no link to cut
   |
 5 | detach c.x = 1.0;           // SE0463: a state's initial value
   | ^^^^^^ nothing to detach
-  = note: a state's initial value is not linked to anything; `detach` marks an override that cuts a setting off from the binding or derived default that drives it (§13.3)
+  = note: its default is a literal; `detach` marks an override that cuts a setting off from the binding or derived default that drives it (§13.3)
   = help: write `c.x = …;`
 
 7 errors emitted

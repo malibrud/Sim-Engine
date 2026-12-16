@@ -1,0 +1,3 @@
+package iclink;
+
+finite Phase { IDLE, ARMED, FIRED }

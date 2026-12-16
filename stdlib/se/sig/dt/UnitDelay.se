@@ -9,17 +9,20 @@
 // The output is held for the whole step (§9.3). A continuous node fed from
 // here sees a staircase, whatever the solver's order.
 //
-// The first output is the initial value of the state `z`, zero unless the run
-// says otherwise: `dly.z = 4 (m);` in a sim or settings file (§13.4).
+// `initial` is the first output, before any input has arrived. The state `z`
+// starts from it, so it can be bound where the node is created, or set from a
+// sim or settings file like any other setting.
 package se.sig.dt;
 
 node UnitDelay {
     units { U; }
 
+    settings { initial: double(U) = 0.0; }
+
     inputs  { vin:  double(U); }
     outputs { vout: double(U); }
 
-    states { discrete z: double(U) = 0.0; }
+    states { discrete z: double(U) = param.initial; }
 
     output() { out.vout = state.z; }
 
@@ -33,6 +36,10 @@ node UnitDelay {
             state.z, in.vin = out.vout, next.z {
             7.0, 2.0, 7.0, 2.0, "7 leaves, 2 is stored for the next step";
             0.0, 2.0, 0.0, 2.0, "nothing of the input gets through early";
+        }
+
+        set "the first output is the initial value", param.initial, in.vin = out.vout {
+            4.0, 2.0, 4.0, "4 until an input has been stored";
         }
     }
 }

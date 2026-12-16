@@ -1713,6 +1713,62 @@ if (-not $cl) {
         }
     }
 
+    # SPECIFICATION 13.4 -- an initial value whose default reads a setting
+    # follows it in the compiled binary, is cut only by `detach`, and is dumped
+    # as a linked setting is. One run per case; the first CSV row is the states
+    # as they started, the finite one as its number. IcArr is the same through
+    # the dynamic lowering, 15.5a.
+    function Check-Initial([string]$stem, [string]$what, [string[]]$flags, $want) {
+        Push-Location $emitDirs[$stem]
+        $csv = $stem.ToLower() + '.csv'
+        if (Test-Path $csv) { Remove-Item $csv }
+        # A refusal is expected on stderr, which 5.1 would turn into an error.
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $said = (& (".\build\release\bin\$stem.exe") @flags 2>&1 | Out-String)
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = $eap
+        $row  = if (Test-Path $csv) { @(Get-Content $csv)[1] } else { '' }
+        Pop-Location
+        $flat = $said -replace '\s+', ' '
+        $ok = if ($want -is [string]) { $code -eq 0 -and $row -eq $want }
+              else { -not (@($want.says) | Where-Object { -not $flat.Contains($_) }) -and
+                     ($code -eq $want.code) }
+        if ($ok) {
+            Write-Host "ok   build/emit/$stem : $what" -ForegroundColor Green
+            $script:pass++
+        } else {
+            Write-Host "FAIL build/emit/$stem : $what" -ForegroundColor Red
+            Write-Host "     exit $code, row [$row], said: $flat"
+            $script:fail++
+        }
+    }
+    if ($emitDirs.ContainsKey('IcLink')) {
+        Check-Initial 'IcLink' 'initial values take the settings they read' @() '0,6,3,2,1,9,3'
+        Check-Initial 'IcLink' 'a setting moved at run time moves them, and not the one cut at generation' `
+            @('--set', 'start = 5 (m)', '--set', 'left.count = 7', '--set', 'left.phase = FIRED') `
+            '0,10,5,7,2,9,5'
+        Check-Initial 'IcLink' 'one cut at run time stays put when the setting then moves' `
+            @('--set', 'detach left.z = 1 (m)', '--set', 'start = 5 (m)') '0,1,5,2,1,9,5'
+        Check-Initial 'IcLink' 'a linked one without detach is refused' @('--set', 'left.z = 1 (m)') `
+            @{ code = 2; says = @('left.z: follows left.start', '`detach left.z = ...;`') }
+        Check-Initial 'IcLink' 'and one cut at generation is still linked' @('--set', 'right.z = 1 (m)') `
+            @{ code = 2; says = @('right.z: follows right.start') }
+        Check-Initial 'IcLink' 'the dump says what follows and what was cut' @('--dump-settings') `
+            @{ code = 0; says = @('// left.z = 6 (m); follows left.start', 'detach right.z = 9 (m);') }
+    }
+    if ($emitDirs.ContainsKey('IcArr')) {
+        Check-Initial 'IcArr' 'a linked default fills an array state' @('--set', 'start = 5 (m)') `
+            '0,5,5,10,10,15'
+        Check-Initial 'IcArr' 'an element is cut on its own' `
+            @('--set', 'detach d[2] = 7 (m)', '--set', 'start = 5 (m)') '0,5,7,10,10,15'
+        Check-Initial 'IcArr' 'and without detach is refused by its index' @('--set', 'd[2] = 7 (m)') `
+            @{ code = 2; says = @('d[2]: follows start', '`detach d[2] = ...;`') }
+        Check-Initial 'IcArr' 'the dump writes a cut element as detach' `
+            @('--set', 'detach d[2] = 7 (m)', '--dump-settings') `
+            @{ code = 0; says = @('detach d[2] = 7 (m);', '// s = 3 (m); follows start') }
+    }
+
     # SPECIFICATION 6.9.2 -- a literal as a wire source. LitWire drives all five
     # spellings (bare literals taking the site's unit, a suffixed literal, a
     # negative one, one fanned out to two destinations, and one folded down a

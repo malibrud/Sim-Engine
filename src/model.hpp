@@ -408,6 +408,13 @@ struct StateSlot {
     std::string scalar;
     const EnumInfo* enm = nullptr;     // §5.2a — an enum state
     double initial = 0.0;
+    // §13.4 — a default that reads a setting: the initial value is linked, as a
+    // derived setting is, and `expr` is emitted to follow it. `preset` is an
+    // override `sec` saw cut that link; `initial` is then the override's value.
+    ExprCode expr;
+    bool linked = false;
+    std::string link;                  // what it reads: "pid.integral0"
+    bool preset = false;
     std::size_t slot = 0;              // index into Sim::x — continuous only
     // §6.4a — when the model has any array-shaped state, EVERY state's
     // position is settled at configuration rather than here, and `slot` gives

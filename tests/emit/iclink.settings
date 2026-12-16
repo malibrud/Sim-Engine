@@ -1,0 +1,3 @@
+// A linked initial value, cut at generation: it stays put when `start` moves,
+// and the binary still knows it is linked (§13.3).
+detach right.z = 9 (m);

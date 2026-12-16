@@ -1,0 +1,9 @@
+﻿error[SE0462]: override of `left.z` cuts its link to `left.start`
+ --> tests/emit/iclinkbad.settings:1:1
+  |
+1 | left.z = 4 (m);          // reads left.start: SE0462
+  | ^^^^ a linked initial value
+  = note: its default reads `left.start`; overridden, it stops following, and a later change there no longer reaches it (§13.3)
+  = help: mark the cut: `detach left.z = …;`
+
+1 error emitted

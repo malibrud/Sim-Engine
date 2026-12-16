@@ -1832,16 +1832,34 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
                                  slot.extent);
         if (st.initial) {
             Value v;
-            if (eval_at(st.initial, type, def_src, env, v))
+            if (eval_at(st.initial, type, def_src, env, v) &&
                 coerce(v, type, def_src, st.initial->loc,
-                       ("state `" + st.name + "`").c_str(), slot.initial);
+                       ("state `" + st.name + "`").c_str(), slot.initial, &slot.expr) &&
+                !v.constant) {
+                slot.linked = true;
+                slot.link = link_names(slot.expr, false);
+            }
         }
+        // §13.3 — an initial value that reads a setting is linked to it, so an
+        // override is a cut and says so, exactly as a derived setting's does.
+        auto check_cut = [&](const OverrideEntry& o) {
+            if (slot.linked && !o.detach) {
+                const std::string names = link_names(slot.expr, true);
+                diag_.error("SE0462", *o.src, o.loc,
+                            "override of `" + o.path + "` cuts its link to " + names,
+                            "a linked initial value",
+                            {note("its default reads " + names +
+                                  "; overridden, it stops following, and a later change there "
+                                  "no longer reaches it (\xc2\xa7""13.3)"),
+                             help("mark the cut: `detach " + o.path + " = \xe2\x80\xa6;`")});
+                failed_ = true;
+            } else if (!slot.linked && o.detach) {
+                no_link(*o.src, o.loc, o.path, "its default is a literal");
+            }
+        };
         // §13.4 — an IC override rides the SAME channel as a setting.
         known_setting_paths_.push_back(sub(path, st.name));
         if (OverrideEntry* o = find_override(sub(path, st.name))) {
-            if (o->detach)
-                no_link(*o->src, o->loc, o->path,
-                        "a state's initial value is not linked to anything");
             if (slot.extent.present) {
                 // §6.4a — there is no path naming the whole array. §7 has
                 // no aggregate value to assign to it, and the declared default
@@ -1856,6 +1874,8 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
                                   "element (§6.4a)")});
                 failed_ = true;
             } else {
+                check_cut(*o);
+                slot.preset = slot.linked;
                 Value v;
                 if (eval_at(o->value, type, *o->src, Env{}, v))
                     coerce(v, type, *o->src, o->loc,
@@ -1872,9 +1892,7 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
                 std::size_t index = 0;
                 if (!split_index(o.path, seg, index) || seg != base) continue;
                 o.used = true;
-                if (o.detach)
-                    no_link(*o.src, o.loc, o.path,
-                            "a state's initial value is not linked to anything");
+                check_cut(o);
                 StateSlot::ElementIC ic;
                 ic.index = index;
                 Value v;

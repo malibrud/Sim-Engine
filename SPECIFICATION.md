@@ -1276,7 +1276,8 @@ Between construction and `init()`, a compiled model passes through
 4. **Array extents (§6.4, §6.5) are evaluated**, each node reports its slot
    counts, and `Sim` sums them into the block sizes.
 5. **The host queries those sizes, provides the state buffers, and `Sim` binds
-   every state proxy to its slot** (§15.5). Initial conditions are applied.
+   every state proxy to its slot** (§15.5). Initial conditions are applied,
+   those whose default reads a setting (§13.4) at the values step 3 settled.
 6. `init()` runs.
 
 Step 3 is what makes overriding `total_mass` recompute `corner_mass` in a
@@ -1519,8 +1520,10 @@ differs is what that does to the schedule.
   number that only ever jumps is either a counter (`int`) or a `discrete`
   state.
 - **The declared default is the initial condition.** There is no separate
-  `initial` section — ICs ride the one override channel (§13.4). `init()` is the
-  escape hatch for a computed or equilibrium IC. It runs after every override
+  `initial` section — ICs ride the one override channel (§13.4). The default is
+  a §7 expression, so it may read `param.*`, and then it follows the setting
+  wherever an override moves it (§13.4). `init()` is the escape hatch for an IC
+  that §7 cannot compute, or an equilibrium. It runs after every override
   has been applied, so it starts from the IC the run was configured with.
 - Discrete and finite states earn their place over `vars` precisely via that IC
   channel: a declarative default plus a sim-file override, which `vars` never
@@ -3904,8 +3907,10 @@ front.left.mass = 340 (kg);
 The cost is the user's to own: **an override of a linked setting detaches it.**
 A setting is **linked** when something else drives it: a binding that reads the
 parent's `param.*` (§6.9.1), or a derived default that reads the node's own
-(§6.2). Set `total_mass` and `front.left.mass` and that corner no longer equals
-total/4, and a later change to `total_mass` no longer reaches it.
+(§6.2). A state's initial value is linked in the same way when its declared
+default reads a setting (§13.4). Set `total_mass` and `front.left.mass` and that
+corner no longer equals total/4, and a later change to `total_mass` no longer
+reaches it.
 
 So **the cut is said**. An override of a linked setting is written with
 `detach`, and without it the override is refused (`SE0462`):
@@ -3915,7 +3920,8 @@ detach front.left.mass = 340 (kg);   // stops following total_mass
 ```
 
 A `detach` on a setting that is not linked is refused as well (`SE0463`): a
-literal default, a literal binding, a state's initial value, `sim.duration`.
+literal default, a literal binding, a state whose default is a literal,
+`sim.duration`.
 Every `detach` in a source therefore cuts something, and every cut in a source
 says so. A reader, or a script, can find each place a configuration departs
 from the relationships the model's author drew by searching for one word.
@@ -3981,6 +3987,21 @@ quantity to be tunable exposes the input to the computation as a setting
 (`se.sig.src.Prbs` computes `reg` from `seed`). A `finite` state's initial value
 rides the channel exactly as a `discrete` one's does, and one of finite type is
 written as a bare enumerator.
+
+**An initial value may follow a setting.** A default that reads `param.*` is
+evaluated at configuration, after every setting has settled (§6.2b), so a node
+can let whoever creates it choose where it starts:
+
+```
+settings { initial: double(U) = 0.0; }
+states   { discrete z: double(U) = param.initial; }
+```
+
+Such an initial value is **linked** to what it reads, exactly as a derived
+setting is (§13.3). Setting `dly.initial` moves it; an override of `dly.z`
+itself cuts the link, and is written `detach dly.z = 4 (m);`. On an array state
+the default still fills every element, and an override of one element is a cut
+of that element alone: `detach bw.w1[3] = 0 (-);`.
 
 **A record setting is addressed one leaf at a time** (§6.2c), and never as a
 whole (`SE0460`):
@@ -4471,10 +4492,10 @@ they are shape, and shape was fixed when the binary was generated. The mark is a
 comment — the row is written commented out, with the reason beside it — so a
 dump stays loadable and the round trip above holds for a model that has one.
 
-A **linked** setting (§13.3) is written the same way while it still follows its
-link — commented out, with what it follows beside it — because loading it as a
-line would cut the link, and loading the rest reproduces it anyway. Once it is
-detached it is written as the line that detached it:
+A **linked** setting or initial value (§13.3) is written the same way while it
+still follows its link — commented out, with what it follows beside it — because
+loading it as a line would cut the link, and loading the rest reproduces it
+anyway. Once it is detached it is written as the line that detached it:
 
 ```
 // whl.inertia = 0.95 (kg*m^2);   follows wheel_inertia
@@ -5770,7 +5791,7 @@ of thing wearing the same name.
 | `SE0451` | — | *Retired.* `sync` is not an integer multiple of `step` — the frame is the host's now (§9.4). The number stays burned; codes are stable. |
 | `SE0460` | 4 | Override target is ambiguous, or is an output |
 | `SE0461` | 4 | Recorded signal path is ambiguous |
-| `SE0462` | 4 | An override cuts a linked setting without `detach` (§13.3) |
+| `SE0462` | 4 | An override cuts a linked setting or initial value without `detach` (§13.3) |
 | `SE0463` | 4 | A `detach` with no link to cut, or on a binding (§13.3) |
 | `SE0470` | 4 | A set reaches a rate-derived setting with no `step` |
 | `SE0510` | 5 | Algebraic loop |

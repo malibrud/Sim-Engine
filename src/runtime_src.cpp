@@ -1388,7 +1388,7 @@ struct SettingRow {
     std::size_t n_enumerators;
     bool structural;         // fixed at generation (section 6.2); refused on load
     std::size_t capacity;    // a string's, in bytes (section 5.1b); 0 for anything else
-    const char* link;        // a linked setting: what it follows (section 13.3); else null
+    const char* link;        // a linked row: what it follows (section 13.3); else null
 };
 
 // Section 5.1b: whether a row holds text.
@@ -2252,14 +2252,14 @@ private:
         if (row->link && !detach)
             return fail(shown, std::string("follows ") + row->link +
                                    ", and overriding it cuts that link, so the cut is marked: " +
-                                   (located_ ? "`detach " + path + " = ...;`"
+                                   (located_ ? "`detach " + shown + " = ...;`"
                                              : std::string("set it with Cut::Detach, or SE_DETACH "
                                                            "from C")) +
                                    " (section 13.3)");
         if (!row->link && detach)
-            return fail(shown, row->kind == RowKind::Setting
-                                   ? "nothing drives it, so there is no link to detach (section 13.3)"
-                                   : "not a setting, so there is no link to detach (section 13.3)");
+            return fail(shown, row->kind == RowKind::Run
+                                   ? "not a setting, so there is no link to detach (section 13.3)"
+                                   : "nothing drives it, so there is no link to detach (section 13.3)");
         a.index = index;
 
         // The value. Section 5.1b: text goes only to text, and must fit.
@@ -2379,9 +2379,10 @@ inline std::string source_string(const std::string& s) {
 // Section 14.1's dump. `values[r]` is row r's current value for a Setting or
 // Initial row and is unused for an Element row, whose bound elements arrive
 // in `elements` instead: an array's uniform default has no path to write.
-// `pins[r]` says a Setting row was overridden (a setting's row is its pin):
-// a linked one is then written `detach`, and a linked one that still follows
-// its link is written as a comment, since loading it would cut the link.
+// `pins[r]` says row r was overridden, and is read only for a linked row, which
+// is then written `detach`; one that still follows its link is written as a
+// comment, since loading it would cut the link. An element is here because it
+// was bound, so under a linked default it is a cut.
 inline std::string dump_source(const char* title, const SettingRow* rows, std::size_t n,
                                const double* values, const std::vector<Assignment>& elements,
                                const std::string* texts = nullptr, const bool* pins = nullptr) {
@@ -2415,7 +2416,7 @@ inline std::string dump_source(const char* title, const SettingRow* rows, std::s
     }
     for (const Assignment& e : elements)
         initial.push_back(Line{std::string(rows[e.row].path) + "[" + std::to_string(e.index) + "]",
-                               text(rows[e.row], e.value), Plain, ""});
+                               text(rows[e.row], e.value), rows[e.row].link ? Detached : Plain, ""});
     // The model's values share one column; the run's own line keeps to itself.
     // A `detach` line's keyword does not count toward it: the line stands out.
     auto lead = [](const Line& l) { return l.how == Detached ? std::string("detach ") : std::string(); };

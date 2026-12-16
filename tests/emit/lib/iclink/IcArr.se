@@ -1,0 +1,20 @@
+// The same through the dynamic lowering (§15.5a): a linked default fills an
+// array state, in both kinds, and a scalar state beside them is linked too.
+package iclink;
+
+node IcArr {
+    settings {
+        start: double(m) = 1.0;
+        n:     int(-)    = 3;
+    }
+    outputs { y: double(m); }
+    states {
+        discrete   d [param.n]: double(m) = param.start;
+        continuous c [param.n]: double(m) = 2.0 * param.start;
+        discrete   s:           double(m) = 3.0 * param.start;
+    }
+
+    derivative() { for (std::size_t i = 0; i < state.c.size(); ++i) der.c[i] = 0.0; }
+    output()     { out.y = state.s; }
+    next()       { }
+}

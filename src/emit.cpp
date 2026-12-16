@@ -408,6 +408,9 @@ private:
     void build_param_bases();
     std::string param_base(const std::string& owner) const;
     std::string render_expr(const ExprCode& c) const;
+    std::string render_as(const ExprCode& c, const std::string& scalar, const EnumInfo* enm,
+                          bool is_text = false) const;
+    std::size_t pin_count() const;   // §13.3 — how many rows can be pinned
     std::map<std::string, std::string> param_base_;
     void sim_init();
     void sim_output_pass();
@@ -1183,6 +1186,9 @@ bool Emitter::minor_step_output(const Leaf& leaf) const {
 bool Emitter::any_preset() const {
     for (const SettingSlot& s : m_.settings)
         if (s.preset) return true;
+    for (const Leaf& leaf : m_.leaves)
+        for (const StateSlot& st : leaf.states)
+            if (st.preset) return true;
     return false;
 }
 
@@ -1540,7 +1546,7 @@ void Emitter::sim_members() {
     // sets the flag for each path it binds, and `resolve_settings` then leaves
     // that setting alone (§13.3). One array rather than a named member each:
     // the loader has to reach a setting by index anyway.
-    o_ << "\n    std::array<bool, " << m_.settings.size()
+    o_ << "\n    std::array<bool, " << pin_count()
        << "> se_pin_{};   // pinned by a settings source, §6.2b\n";
     // §16.4 — the first configuration failure, recorded rather than raised.
     // resolve_settings() runs from the constructor, where there is no run yet
@@ -1767,6 +1773,34 @@ std::string Emitter::render_expr(const ExprCode& c) const {
     return r;
 }
 
+// `c` as the value of a member of type `scalar`.
+//
+// §7 evaluates in `double`, so every emitted expression is a `double`
+// expression -- but §5.1 lets a setting or a state be declared `int`, `float`
+// or `bool`. The narrowing has to be SPELLED: an implicit conversion here is
+// C4244 under /W4, and §12.4 promises a warning-free build. The cast performs
+// exactly the truncation elaboration already applied, so it changes no value
+// -- it only stops the C++ compiler guessing that it might.
+//
+// An enum needs neither (§7.2a): its expression is an enumerator or a copy of
+// a setting of the same enum, already of the member's type. §7.2b — text is a
+// string literal or a copy of a string setting.
+std::string Emitter::render_as(const ExprCode& c, const std::string& scalar, const EnumInfo* enm,
+                               bool is_text) const {
+    return scalar == "double" || enm || is_text ? render_expr(c)
+                                                : "static_cast<" + scalar + ">(" + render_expr(c) + ")";
+}
+
+// A pin per row a source can cut or set. The settings are the first rows of
+// setting_rows(), so a setting's row is its pin; the states' rows follow, and
+// get pins only in a model where some initial value is linked (§13.4).
+std::size_t Emitter::pin_count() const {
+    for (const Leaf& leaf : m_.leaves)
+        for (const StateSlot& st : leaf.states)
+            if (st.linked && !st.extent.present) return load_rows().size();
+    return m_.settings.size();
+}
+
 // §6.2b — the configuration program. Straight-line code in dependency order:
 // the sort happened at elaboration, so the runtime holds no graph and does no
 // ordering work. A setting a §14 source bound is PINNED and its expression is
@@ -1783,20 +1817,7 @@ void Emitter::sim_resolve_settings() {
     constexpr std::size_t kValueCap = 24;
     auto pin_text = [](std::size_t i) { return "if (!se_pin_[" + std::to_string(i) + "])"; };
     auto rhs_of = [&](const SettingSlot& s) {
-        // §7 evaluates in `double`, so every emitted expression is a `double`
-        // expression -- but §5.1 lets a setting be declared `int`, `float` or
-        // `bool`. The narrowing has to be SPELLED: an implicit conversion here
-        // is C4244 under /W4, and §12.4 promises a warning-free build. The cast
-        // performs exactly the truncation elaboration already applied, so it
-        // changes no value -- it only stops the C++ compiler guessing that it
-        // might.
-        //
-        // An enum needs neither (§7.2a): its expression is an enumerator or a
-        // copy of a setting of the same enum, already of the member's type.
-        // §7.2b — text is a string literal or a copy of a string setting.
-        return s.scalar == "double" || s.enm || s.is_text
-                   ? render_expr(s.expr)
-                   : "static_cast<" + s.scalar + ">(" + render_expr(s.expr) + ")";
+        return render_as(s.expr, s.scalar, s.enm, s.is_text);
     };
     std::size_t w = 0, wpin = 0, wv = 0;
     for (std::size_t i = 0; i < m_.settings.size(); ++i) {
@@ -1810,6 +1831,20 @@ void Emitter::sim_resolve_settings() {
         const std::string lhs = param_base(s.owner) + "." + s.name;
         o_ << "    " << pad(pin_text(i), wpin) << " " << pad(lhs, w) << " = "
            << col(rhs_of(s) + ";", wv) << "  // " << s.unit.str() << "\n";
+    }
+
+    // §13.4 — the initial values that read a setting, after every setting they
+    // could read. An array state's is not a member of se_ic_:
+    // apply_initial_conditions() fills the array from the expression itself.
+    const std::vector<LoadRow> rows = load_rows();
+    bool first_ic = true;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].kind != LoadRow::Kind::Initial || !rows[i].state->linked) continue;
+        const StateSlot& st = *rows[i].state;
+        if (first_ic) o_ << "\n    // Initial conditions whose default reads a setting (§13.4).\n";
+        first_ic = false;
+        o_ << "    " << pin_text(i) << " se_ic_." << ic_member(*rows[i].leaf, st) << " = "
+           << render_as(st.expr, st.scalar, st.enm) << ";   // " << st.unit.str() << "\n";
     }
 
     o_ << "}\n";
@@ -1839,6 +1874,12 @@ void Emitter::sim_resolve_settings() {
         o_ << "    " << pad("se_pin_[" + std::to_string(i) + "]", wp + 9) << " = true;  "
            << pad(param_base(s.owner) + "." + s.name, wl) << " = " << pad(rhs_of(lit) + ";", wr)
            << "  // cut from " << s.link << "\n";
+    }
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].kind != LoadRow::Kind::Initial || !rows[i].state->preset) continue;
+        const StateSlot& st = *rows[i].state;
+        o_ << "    se_pin_[" << i << "] = true;  se_ic_." << ic_member(*rows[i].leaf, st) << " = "
+           << literal(st.initial, st.scalar, st.enm) << ";  // cut from " << st.link << "\n";
     }
     o_ << "}\n";
 }
@@ -2135,8 +2176,9 @@ void Emitter::sim_elaborate() {
             // is no per-element default syntax: non-uniform initialisation is
             // init()'s job, which is where a computed IC already belonged.
             if (s.extent.present) {
-                o_ << "    " << pad(base + ".fill(" + literal(s.initial, s.scalar, s.enm) + ");",
-                                    w + 13)
+                const std::string v = s.linked ? render_as(s.expr, s.scalar, s.enm)
+                                               : literal(s.initial, s.scalar, s.enm);
+                o_ << "    " << pad(base + ".fill(" + v + ");", w + 13)
                    << " // " << s.unit.str() << "\n";
                 continue;
             }
@@ -3393,9 +3435,14 @@ void Emitter::sim_settings_source() {
                 r.kind == LoadRow::Kind::Setting && m_.settings[r.setting].structural;
             c.push_back(std::string(structural ? "true" : "false") + ",");
             c.push_back(std::to_string(text_of(r) ? text_of(r)->capacity : 0) + ",");
-            const bool linked = r.kind == LoadRow::Kind::Setting && m_.settings[r.setting].linked;
-            c.push_back((linked ? quote(m_.settings[r.setting].link) : std::string("nullptr")) +
-                        "},");
+            // §13.3 — what the row follows. A setting's link and an initial
+            // value's are one thing to a source: an override has to cut it.
+            const std::string link = r.kind == LoadRow::Kind::Setting
+                                         ? (m_.settings[r.setting].linked ? m_.settings[r.setting].link
+                                                                          : std::string())
+                                     : r.state && r.state->linked ? r.state->link
+                                                                  : std::string();
+            c.push_back((link.empty() ? std::string("nullptr") : quote(link)) + "},");
             cells.push_back(c);
         }
         std::vector<std::size_t> w(cells.front().size(), 0);
@@ -3405,7 +3452,7 @@ void Emitter::sim_settings_source() {
         o_ << "    static const se_rt::SettingRow rows[] = {\n";
         o_ << "        // path, kind, type, unit, {m kg s A K mol cd rad}, scale, offset,\n";
         o_ << "        // enumerators, structural, capacity (a string's, in bytes),\n";
-        o_ << "        // link (what a linked setting follows; an override cuts it, §13.3)\n";
+        o_ << "        // link (what a linked row follows; an override cuts it, §13.3)\n";
         for (const auto& c : cells) {
             o_ << "        ";
             for (std::size_t k = 0; k < c.size(); ++k)
@@ -3452,7 +3499,9 @@ void Emitter::sim_settings_source() {
                                     : sc == "bool"   ? std::string("v != 0.0")
                                                      : "static_cast<" + sc + ">(v)";
             o_ << "        case " << i << ": " << member(r) << " = " << rhs << ";";
-            if (r.kind == LoadRow::Kind::Setting) o_ << " se_pin_[" << i << "] = true;";
+            if (r.kind == LoadRow::Kind::Setting ||
+                (r.kind == LoadRow::Kind::Initial && r.state->linked))
+                o_ << " se_pin_[" << i << "] = true;";
             if (r.kind == LoadRow::Kind::Run)
                 o_ << "\n            se_end_tick_ = static_cast<std::uint64_t>("
                       "std::floor(v / step_seconds + 0.5));";
@@ -3474,7 +3523,8 @@ void Emitter::sim_settings_source() {
         for (std::size_t i = 0; i < rows.size(); ++i) {
             const LoadRow& r = rows[i];
             if (r.kind == LoadRow::Kind::Element) {
-                o_ << "        case " << i << ": return " << dbl(r.state->initial) << ";   // "
+                o_ << "        case " << i << ": return "
+                   << (r.state->linked ? render_expr(r.state->expr) : dbl(r.state->initial)) << ";   // "
                    << r.path << "[*]\n";
                 continue;
             }
@@ -4117,7 +4167,7 @@ void Emitter::public_class() {
     o_ << "        bool        linked = false;     // follows another setting; set it with\n";
     o_ << "                                        // Cut::Detach (§13.3)\n";
     o_ << "    };\n";
-    o_ << "    //  Overriding a linked setting cuts it off from what it follows, and\n";
+    o_ << "    //  Overriding a linked value cuts it off from what it follows, and\n";
     o_ << "    //  the cut is said: Cut::Detach, as `detach` says it in a source.\n";
     o_ << "    enum class Cut { None, Detach };\n";
     o_ << "    //  One channel the run can record (§13.5), and whether it is selected.\n";

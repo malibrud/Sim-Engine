@@ -7,19 +7,23 @@
 //   x[n+1] = x[n] + 0.5*(ref - x[n])     x      = 4, 8, 10, 11 m
 //   energy = (2 N/m * x) * x             energy = 32, 128, 200, 242 N*m
 //
-// The 4 m is the delay's initial value, set by path in delay.settings and in mm:
-// the state is declared `(U)`, so the value must be checked and converted
-// against the `(m)` this instance binds (§6.2a, §13.4).
+// The delay starts at `x0`, 1 m here, flowed down to its `initial`.
+// delay.settings cuts that by setting the state itself to 4 m, in mm: the state
+// is declared `(U)`, so the value must be checked and converted against the (m)
+// this instance binds (§6.2a, §13.4). The suite also moves `x0` instead.
 package delay;
 
 use se.math;
 use se.sig;
 
 node Delay {
-    settings { ref: double(m) = 12.0; }
+    settings {
+        ref: double(m) = 12.0;
+        x0:  double(m) = 1.0;
+    }
 
     structure {
-        node dly:    sig.dt.UnitDelay (m) {};
+        node dly:    sig.dt.UnitDelay (m) { initial = param.x0; };
         node err:    math.Diff (m) {};
         node half:   math.Scale (m, -) { k = 0.5; };
         node acc:    math.Sum (m) {};

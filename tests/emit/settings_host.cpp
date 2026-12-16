@@ -198,7 +198,7 @@ int main() {
         check(has(refusal("detach whl.radius = 0.3 (m);"),
                   "t:1: whl.radius: nothing drives it, so there is no link to detach"),
               "a `detach` on a setting nothing drives is refused");
-        check(has(refusal("detach whl.omega = 1;"), "whl.omega: not a setting, so there is no link"),
+        check(has(refusal("detach whl.omega = 1;"), "whl.omega: nothing drives it, so there is no link"),
               "and so is one on a state");
         check(refusal("detach whl.inertia = 1.2 (kg*m^2);\ndetach = 1;").find("detach: not a setting") !=
                   std::string::npos,

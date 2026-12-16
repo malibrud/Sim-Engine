@@ -1,0 +1,9 @@
+// §13.3 — an override of a linked initial value that does not say `detach`.
+sim IcLinkBad {
+    root: iclink.IcLink {};
+
+    settings: "iclinkbad.settings";
+
+    step:     1 (ms);
+    duration: 1 (ms);
+}

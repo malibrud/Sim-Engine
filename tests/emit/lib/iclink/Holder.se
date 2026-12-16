@@ -1,0 +1,24 @@
+// Holds what it started with: every state keeps its initial value, so one row
+// of the recording is the whole answer.
+package iclink;
+
+node Holder {
+    units { U; }
+
+    settings {
+        start: double(U) = 0.0;
+        count: int(-)    = 2;
+        phase: Phase     = ARMED;
+    }
+    outputs { y: double(U); }
+    states {
+        discrete   z: double(U) = 2.0 * param.start;
+        continuous x: double(U) = param.start;
+        discrete   n: int(-)    = param.count;
+        finite     p: Phase     = param.phase;
+    }
+
+    derivative() { der.x = 0.0; }
+    output()     { out.y = state.z; }
+    next()       { }
+}

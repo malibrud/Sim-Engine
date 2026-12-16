@@ -1,0 +1,12 @@
+// §13.4 — a linked default on array states. See lib/iclink/IcArr.se.
+sim IcArr {
+    root: iclink.IcArr {};
+
+    step:     1 (ms);
+    duration: 1 (ms);
+
+    record: {
+        file = "icarr.csv";
+        state.d[0];  state.d[2];  state.c[0];  state.c[2];  state.s;
+    }
+}

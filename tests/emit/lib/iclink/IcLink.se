@@ -1,0 +1,17 @@
+// §13.4 — an initial value whose default reads a setting follows it, in a
+// binary that is already compiled as much as at generation.
+//
+// `start` flows down to both holders. In each, `z` starts at twice it, `x` at
+// it, and the int and the finite state at settings of their own. IcLink.sim
+// cuts `right.z` at generation; the suite then moves and cuts the rest from the
+// command line.
+package iclink;
+
+node IcLink {
+    settings { start: double(m) = 1.0; }
+
+    structure {
+        node left: Holder (m) { start = param.start; };
+        node right: Holder (m) { start = param.start; };
+    }
+}
