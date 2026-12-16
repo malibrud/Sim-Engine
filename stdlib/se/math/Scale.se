@@ -1,0 +1,43 @@
+// Multiply a signal by a constant: `y = k * v`.
+//
+// The units multiply too: `(U1)` in, times a gain in `(U2)`, gives `(U1*U2)`
+// out. One node is therefore a spring on `(m, N/m)`, a damper on
+// `(m/s, N*s/m)` and a sensor's sensitivity on `(m/s^2, V*s^2/m)`. Bind `U2`
+// dimensionless for a plain gain, which leaves the signal's unit alone:
+//
+//     node half:   math.Scale (m, -)   { k = 0.5; };
+//     node spring: math.Scale (m, N/m) { k = 2000.0; };
+//
+// `k` is a setting, fixed for the run. For a gain that is itself a signal use
+// `se.math.Product`; for one that saturates, `se.sig.ScaleLimit`. `Scale2` and
+// `Scale3` are the vector forms.
+package se.math;
+
+node Scale {
+    units    { U1; U2; }
+    settings { k: double(U2) = 1.0; }
+
+    inputs   { v: double(U1); }
+    outputs  { y: double(U1*U2); }
+
+    output(v) { out.y = in.v * param.k; }
+
+    tests {
+        units { U1 = m; U2 = N/m; }
+
+        set "the output is the input times the gain", param.k, in.v = out.y {
+            2000.0,  0.5, 1000.0, "a spring stretched";
+            2000.0, -0.5, -1000.0, "and compressed";
+              -4.0,  3.0,  -12.0, "a negative gain flips the sign";
+               0.0,  3.0,    0.0, "a zero gain passes nothing";
+        }
+
+        set "the default gain is one", in.v = out.y {
+            3.0, 3.0, "the signal, unchanged";
+        }
+
+        set "cells convert into the declared units", param.k, in.v = out.y {
+            2 (kN/m), 500 (mm), 1 (kN), "kN/m times mm, in N";
+        }
+    }
+}

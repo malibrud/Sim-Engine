@@ -507,11 +507,11 @@ itself, so no `-I` is needed to use it.
 
 | Package | Contents |
 |---|---|
-| `se.math` | `Vec2`, `Vec3`, `Poly2`, `Poly3`; sums, scaling, norms, cross products; split/merge between records and scalars |
+| `se.math` | `Vec2`, `Vec3`, `Poly2`, `Poly3`; sums, differences, products, scaling, norms, cross products; split/merge between records and scalars |
 | `se.kin` | Quaternions and rotation matrices: `Quat`, `Rot`, Euler ↔ quaternion, quaternion products, exp/log, integrators (plain and leaky), frame rotations |
 | `se.sig` | Gain-and-limit blocks and `WnZetaToPoly` |
 | `se.sig.ct` | Continuous-time blocks: integrators, first- and second-order systems and low-passes, a sine |
-| `se.sig.dt` | Discrete-time blocks: biquad, Butterworth, integrator, differentiator, second-order low-pass |
+| `se.sig.dt` | Discrete-time blocks: biquad, Butterworth, integrator, differentiator, second-order low-pass, unit delay |
 | `se.sig.src` | Sources: constant, step, ramp, sine, square, triangle, sawtooth, rectangular pulse, chirp, PRBS, and uniform, white and pink noise |
 | `se.net` | Non-blocking UDP, datagrams as buffers: `UdpReceiver`, `UdpSender` (streams at a set rate), and full-duplex `UdpClient` (one fixed peer) and `UdpServer` (replies to whoever wrote last). Non-blocking TCP, a raw byte stream each way: `TcpClient` (dials until its peer answers) and `TcpServer` (one client at a time, in turn), with `TcpLink` saying where the connection stands |
 

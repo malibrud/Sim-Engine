@@ -1,0 +1,17 @@
+// §8.6 — a unit delay breaks a feedback loop, and §13.4 — a state declared in
+// a unit parameter takes an initial value in the unit its instance binds. See
+// lib/delay/Delay.se for the expected values.
+sim Delay {
+    root: delay.Delay {};
+
+    settings: "delay.settings";
+
+    step:     1 (ms);
+    duration: 3 (ms);
+
+    record: {
+        file = "delay.csv";
+        dly.vout;
+        energy.y;
+    }
+}

@@ -1677,6 +1677,42 @@ if (-not $cl) {
         }
     }
 
+    # SPECIFICATION 8.6 and 13.4 -- Delay closes a feedback loop through
+    # dt.UnitDelay and starts it from an initial value given in mm, on a state
+    # declared in a unit parameter. Columns: x, and Scale and Product's energy.
+    if ($emitDirs.ContainsKey('Delay')) {
+        $dlDir = $emitDirs['Delay']
+        Push-Location $dlDir
+        & '.\build\release\bin\Delay.exe' 2>&1 | Out-Null
+        $ran = ($LASTEXITCODE -eq 0)
+        Pop-Location
+        $want = @(@(4.0, 32.0), @(8.0, 128.0), @(10.0, 200.0), @(11.0, 242.0))
+        $csv  = Join-Path $dlDir 'delay.csv'
+        $bad  = 'the run failed'
+        if ($ran -and (Test-Path $csv)) {
+            $rows = @(Get-Content $csv | Select-Object -Skip 1 | Where-Object { $_ })
+            $bad  = ''
+            if ($rows.Count -ne $want.Count) { $bad = "$($rows.Count) rows, not $($want.Count)" }
+            for ($i = 0; $i -lt $want.Count -and -not $bad; $i++) {
+                $cols = $rows[$i] -split ','
+                for ($k = 0; $k -lt 2; $k++) {
+                    if ([double]$cols[$k + 1] -ne $want[$i][$k]) {
+                        $bad = "row $i is $($rows[$i]), not $($want[$i] -join ', ')"
+                    }
+                }
+            }
+        }
+        if (-not $bad) {
+            Write-Host ("ok   build/emit/Delay : a unit delay closes the loop, from an " +
+                        "initial value converted into the state's bound unit") `
+                -ForegroundColor Green
+            $script:pass++
+        } else {
+            Write-Host ("FAIL build/emit/Delay : " + $bad) -ForegroundColor Red
+            $script:fail++
+        }
+    }
+
     # SPECIFICATION 6.9.2 -- a literal as a wire source. LitWire drives all five
     # spellings (bare literals taking the site's unit, a suffixed literal, a
     # negative one, one fanned out to two destinations, and one folded down a

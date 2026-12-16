@@ -1,0 +1,38 @@
+// A feedback loop closed through `dt.UnitDelay`, from the library's scalar
+// blocks. Without the delay it is an algebraic loop (SE0510).
+//
+// Each step moves x half of the way to `ref`, and from x = 4 m toward 12 m
+// every value is exact in binary:
+//
+//   x[n+1] = x[n] + 0.5*(ref - x[n])     x      = 4, 8, 10, 11 m
+//   energy = (2 N/m * x) * x             energy = 32, 128, 200, 242 N*m
+//
+// The 4 m is the delay's initial value, set by path in delay.settings and in mm:
+// the state is declared `(U)`, so the value must be checked and converted
+// against the `(m)` this instance binds (§6.2a, §13.4).
+package delay;
+
+use se.math;
+use se.sig;
+
+node Delay {
+    settings { ref: double(m) = 12.0; }
+
+    structure {
+        node dly:    sig.dt.UnitDelay (m) {};
+        node err:    math.Diff (m) {};
+        node half:   math.Scale (m, -) { k = 0.5; };
+        node acc:    math.Sum (m) {};
+        node spring: math.Scale (m, N/m) { k = 2.0; };
+        node energy: math.Product (N, m) {};
+
+        param.ref --> err.a;
+        dly       --> err.b;
+        err --> half --> acc.a;
+        dly --> acc.b;
+        acc --> dly;
+
+        dly --> spring --> energy.a;
+        dly --> energy.b;
+    }
+}

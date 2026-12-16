@@ -1819,6 +1819,9 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
     const Source& def_src = *def->file->src;
     for (const auto& st : def->states) {
         StateSlot slot;
+        // §6.2a — a value for a `(U)` state is checked against what this
+        // instance binds `U` to, as a setting's is.
+        const Type type = bound_type(st.type);
         slot.name = st.name;
         slot.kind = st.kind;
         slot.unit = bound(st.type.unit);
@@ -1829,8 +1832,8 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
                                  slot.extent);
         if (st.initial) {
             Value v;
-            if (eval_at(st.initial, st.type, def_src, env, v))
-                coerce(v, st.type, def_src, st.initial->loc,
+            if (eval_at(st.initial, type, def_src, env, v))
+                coerce(v, type, def_src, st.initial->loc,
                        ("state `" + st.name + "`").c_str(), slot.initial);
         }
         // §13.4 — an IC override rides the SAME channel as a setting.
@@ -1854,8 +1857,8 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
                 failed_ = true;
             } else {
                 Value v;
-                if (eval_at(o->value, st.type, *o->src, Env{}, v))
-                    coerce(v, st.type, *o->src, o->loc,
+                if (eval_at(o->value, type, *o->src, Env{}, v))
+                    coerce(v, type, *o->src, o->loc,
                            ("initial condition `" + o->path + "`").c_str(), slot.initial);
             }
         }
@@ -1876,7 +1879,7 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
                 ic.index = index;
                 Value v;
                 if (!eval(o.value, *o.src, Env{}, v)) continue;
-                if (!coerce(v, st.type, *o.src, o.loc,
+                if (!coerce(v, type, *o.src, o.loc,
                             ("initial condition `" + o.path + "`").c_str(), ic.value))
                     continue;
                 slot.element_ic.push_back(ic);

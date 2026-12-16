@@ -1,0 +1,33 @@
+// Two-input difference: `y = a - b`, the scalar form of `se.math.Diff3`.
+//
+// The error in a feedback loop is the usual case: reference into `a`,
+// measurement into `b`. `Sum` fed by a negated signal is the same arithmetic
+// with the sign kept somewhere else.
+//
+// Feedthrough on both inputs, like `Sum`, so it cannot break a loop. That is
+// `se.sig.dt.UnitDelay`'s job, or an integrator's.
+package se.math;
+
+node Diff {
+    units { U; }
+
+    inputs  { a: double(U);  b: double(U); }
+    outputs { y: double(U); }
+
+    output(a, b) { out.y = in.a - in.b; }
+
+    tests {
+        units { U = m; }
+
+        set "b is taken from a", in.a, in.b = out.y {
+            5.0,  0.0,  5.0, "a alone";
+            0.0,  3.0, -3.0, "b alone, negated";
+            5.0,  3.0,  2.0, "both";
+            5.0, -3.0,  8.0, "a negative b adds";
+        }
+
+        set "a cell converts into the port's unit", in.a, in.b = out.y {
+            1 (km), 1.0, 999.0, "a km cell arrives in m";
+        }
+    }
+}

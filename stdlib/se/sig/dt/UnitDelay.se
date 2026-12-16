@@ -1,0 +1,38 @@
+// One-step delay, z^-1: `vout` is what `vin` was one base step ago.
+//
+// `output()` reads only the state, so this node has no feedthrough, and that
+// makes it one of the two ways to break an algebraic loop (§8.6); an
+// integrator is the other. Breaking a loop this way is not free: the signal
+// around it is one step old, which is a phase lag that grows with frequency.
+// Where the plant already has an integrator in the loop, no delay is needed.
+//
+// The output is held for the whole step (§9.3). A continuous node fed from
+// here sees a staircase, whatever the solver's order.
+//
+// The first output is the initial value of the state `z`, zero unless the run
+// says otherwise: `dly.z = 4 (m);` in a sim or settings file (§13.4).
+package se.sig.dt;
+
+node UnitDelay {
+    units { U; }
+
+    inputs  { vin:  double(U); }
+    outputs { vout: double(U); }
+
+    states { discrete z: double(U) = 0.0; }
+
+    output() { out.vout = state.z; }
+
+    next(vin) { next.z = in.vin; }
+
+    tests {
+        step: 10 (ms);
+        units { U = m; }
+
+        set "the output is the stored value, not the input",
+            state.z, in.vin = out.vout, next.z {
+            7.0, 2.0, 7.0, 2.0, "7 leaves, 2 is stored for the next step";
+            0.0, 2.0, 0.0, 2.0, "nothing of the input gets through early";
+        }
+    }
+}

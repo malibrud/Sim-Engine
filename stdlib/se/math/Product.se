@@ -1,0 +1,34 @@
+// Two-input multiplier: `y = a * b`, in the product of the two units.
+//
+// Both factors are signals. Torque times speed is a power, and a signal times
+// a 0-or-1 one is gated. When one factor is a constant, `se.math.Scale` says
+// so and makes it a setting.
+//
+// Two inputs, not N, matching `Sum`. Chain them for more.
+package se.math;
+
+node Product {
+    units { P; Q; }
+
+    inputs  { a: double(P);  b: double(Q); }
+    outputs { y: double(P*Q); }
+
+    output(a, b) { out.y = in.a * in.b; }
+
+    tests {
+        units { P = N; Q = m; }
+
+        set "the inputs multiply", in.a, in.b = out.y {
+             2.0,  3.0,  6.0, "both positive";
+            -2.0,  3.0, -6.0, "a negative";
+             2.0, -3.0, -6.0, "b negative";
+            -2.0, -3.0,  6.0, "both negative";
+             5.0,  0.0,  0.0, "gated off";
+             5.0,  1.0,  5.0, "gated on";
+        }
+
+        set "cells convert into the declared units", in.a, in.b = out.y {
+            2 (kN), 500 (mm), 1 (kN*m), "kN times mm, in N*m";
+        }
+    }
+}
