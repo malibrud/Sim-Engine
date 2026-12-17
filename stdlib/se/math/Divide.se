@@ -1,0 +1,40 @@
+// Two-input divider: `y = a / b`, in the quotient of the two units.
+//
+// Both operands are signals. Power over speed is a torque, and a distance over
+// a duration is a mean speed. Bind `P` dimensionless for a reciprocal. When the
+// divisor is a constant, `se.math.Scale` with the reciprocal gain says so and
+// makes it a setting.
+//
+// Plain IEEE division, with no guard on `b`. A zero divisor gives an infinity
+// with the sign of the quotient, and 0/0 gives a NaN. Both travel downstream
+// and into the recording, so a divisor that reaches zero shows itself rather
+// than turning into a finite number nobody chose. Where zero is a value the
+// model should survive, limit `b` upstream: `se.math.Max` against a small
+// constant does it for a divisor that is never negative.
+package se.math;
+
+node Divide {
+    units { P; Q; }
+
+    inputs  { a: double(P);  b: double(Q); }
+    outputs { y: double(P/Q); }
+
+    output(a, b) { out.y = in.a / in.b; }
+
+    tests {
+        units { P = N*m; Q = m; }
+
+        set "a is divided by b", in.a, in.b = out.y {
+             6.0,  2.0,  3.0, "both positive";
+            -6.0,  2.0, -3.0, "a negative";
+             6.0, -2.0, -3.0, "b negative";
+            -6.0, -2.0,  3.0, "both negative";
+             2.0,  8.0, 0.25, "a smaller than b, a fraction";
+             0.0,  2.0,  0.0, "nothing to divide";
+        }
+
+        set "cells convert into the declared units", in.a, in.b = out.y {
+            1 (kN*m), 500 (mm), 2 (kN), "kN*m over mm, in N";
+        }
+    }
+}

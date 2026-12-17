@@ -1,0 +1,35 @@
+// What a zero divisor does, and what the scalar blocks after it do with the
+// result. §6.13 cannot say this in a `tests` table: a §7 expression that is not
+// finite is refused, so no cell can hold an infinity or a NaN.
+//
+// `Divide` is plain IEEE division. `Min` and `Max` are wired both ways round,
+// since a NaN has to come out whichever input it arrives on.
+package divzero;
+
+use se.math;
+
+node DivZero {
+    settings {
+        num: double(m) = 6.0;
+        den: double(s) = 2.0;
+        lim: double(m/s) = 1.0;
+    }
+
+    structure {
+        node div:   math.Divide (m, s) {};
+        node size:  math.Abs (m/s) {};
+        node min_a: math.Min (m/s) {};
+        node min_b: math.Min (m/s) {};
+        node max_a: math.Max (m/s) {};
+        node max_b: math.Max (m/s) {};
+
+        param.num --> div.a;
+        param.den --> div.b;
+
+        div --> size;
+        div --> min_a.a;   param.lim --> min_a.b;
+        param.lim --> min_b.a;   div --> min_b.b;
+        div --> max_a.a;   param.lim --> max_a.b;
+        param.lim --> max_b.a;   div --> max_b.b;
+    }
+}

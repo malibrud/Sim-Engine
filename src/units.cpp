@@ -351,7 +351,8 @@ Unit unit_div(const Unit& a, const Unit& b) {
     r.nonradian_angle = a.nonradian_angle || b.nonradian_angle;
     param_combine(r.param_exp, a.param_exp, b.param_exp, true);
     r.display = a.display;
-    for (const UnitFactor& f : b.display) merge_factor(r.display, {f.sym, rat_neg(f.exp)});
+    for (const UnitFactor& f : b.display)
+        merge_factor(r.display, {f.sym, rat_neg(f.exp), f.is_param});
     drop_zero_factors(r.display);
     return r;
 }

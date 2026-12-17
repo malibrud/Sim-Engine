@@ -1,0 +1,39 @@
+// The larger of two signals: `y = max(a, b)`.
+//
+// Against a constant it is a lower limit: `y` never falls below `b`.
+// `se.math.Min` gives the upper one.
+//
+// A NaN on either input comes out, where C++'s `std::fmax` would drop it and
+// return the other one. A fault upstream then stays visible.
+//
+// Two inputs, not N, matching `Sum`. Chain them for more.
+package se.math;
+
+node Max {
+    units { U; }
+
+    inputs  { a: double(U);  b: double(U); }
+    outputs { y: double(U); }
+
+    output(a, b) {
+        // A NaN `a` is asked for by name. A NaN `b` needs no test: every
+        // comparison with it is false, and false picks `b`.
+        out.y = (in.a > in.b || std::isnan(in.a)) ? in.a : in.b;
+    }
+
+    tests {
+        units { U = m; }
+
+        set "the larger input comes out", in.a, in.b = out.y {
+             2.0,  5.0,  5.0, "b is larger";
+             5.0,  2.0,  5.0, "a is larger";
+             3.0,  3.0,  3.0, "equal";
+            -2.0,  1.0,  1.0, "by value, not by size";
+            -2.0, -5.0, -2.0, "both negative";
+        }
+
+        set "a cell converts into the port's unit", in.a, in.b = out.y {
+            1 (km), 5.0, 1000.0, "a km is the larger";
+        }
+    }
+}

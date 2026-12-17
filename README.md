@@ -507,7 +507,7 @@ itself, so no `-I` is needed to use it.
 
 | Package | Contents |
 |---|---|
-| `se.math` | `Vec2`, `Vec3`, `Poly2`, `Poly3`; sums, differences, products, scaling, norms, cross products; split/merge between records and scalars |
+| `se.math` | `Vec2`, `Vec3`, `Poly2`, `Poly3`; sums, differences, products, quotients, scaling, absolute value, minimum and maximum, norms, cross products; split/merge between records and scalars |
 | `se.kin` | Quaternions and rotation matrices: `Quat`, `Rot`, Euler ↔ quaternion, quaternion products, exp/log, integrators (plain and leaky), frame rotations |
 | `se.sig` | Gain-and-limit blocks and `WnZetaToPoly` |
 | `se.sig.ct` | Continuous-time blocks: integrators, first- and second-order systems and low-passes, a sine |

@@ -1,0 +1,36 @@
+// Absolute value: `y = |v|`, in the signal's own unit.
+//
+// The scalar counterpart of `se.math.Norm3`. The size of an error regardless of
+// its direction is the usual case, or full-wave rectification.
+//
+// A negative zero comes out positive, and a NaN stays a NaN.
+package se.math;
+
+node Abs {
+    units { U; }
+
+    inputs  { v: double(U); }
+    outputs { y: double(U); }
+
+    output(v) { out.y = std::fabs(in.v); }
+
+    tests {
+        units { U = m; }
+
+        set "the sign is dropped", in.v = out.y {
+             3.0, 3.0, "positive, unchanged";
+            -3.0, 3.0, "negative, negated";
+             0.0, 0.0, "zero";
+            -0.0, 0.0, "a negative zero";
+        }
+
+        // Nothing is rounded to a whole number on the way through.
+        set "a fraction survives", in.v = out.y {
+            -0.25, 0.25, "a quarter";
+        }
+
+        set "a cell converts into the port's unit", in.v = out.y {
+            -2 (km), 2000.0, "a km cell arrives in m";
+        }
+    }
+}

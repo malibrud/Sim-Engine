@@ -1713,6 +1713,41 @@ if (-not $cl) {
         }
     }
 
+    # Divide is plain IEEE division, and Min and Max hand a NaN on from either
+    # input. A section 6.13 cell cannot hold an infinity or a NaN, so this is a
+    # model, run once per quotient. Columns: num/den, its Abs, then Min and Max
+    # against 1 m/s, each wired both ways round. The header pins the label of a
+    # port declared `(P/Q)`, whose divisor is a unit parameter.
+    if ($emitDirs.ContainsKey('DivZero')) {
+        Push-Location $emitDirs['DivZero']
+        $head = 'time (s),div.y [m/s],size.y [m/s],min_a.y [m/s],min_b.y [m/s],max_a.y [m/s],max_b.y [m/s]'
+        $bad  = ''
+        foreach ($c in @(@('6', '2', '0,3,3,1,1,3,3'),
+                         @('6', '0', '0,inf,inf,1,1,inf,inf'),
+                         @('-6', '0', '0,-inf,inf,-inf,-inf,1,1'),
+                         @('0', '0', '0,nan,nan,nan,nan,nan,nan'))) {
+            if (Test-Path 'divzero.csv') { Remove-Item 'divzero.csv' }
+            & '.\build\release\bin\DivZero.exe' --set "num = $($c[0]) (m)" --set "den = $($c[1]) (s)" 2>&1 | Out-Null
+            $code = $LASTEXITCODE
+            $csv  = if (Test-Path 'divzero.csv') { @(Get-Content 'divzero.csv') } else { @('', '') }
+            # MSVC prints 0/0 as -nan(ind); which NaN it is does not matter.
+            $row  = $csv[1] -replace '-?nan(\(ind\))?', 'nan'
+            if (-not $bad -and ($code -ne 0 -or $row -ne $c[2])) {
+                $bad = "$($c[0])/$($c[1]) exits $code with [$row], not [$($c[2])]"
+            }
+            if (-not $bad -and $csv[0] -ne $head) { $bad = "the header is [$($csv[0])]" }
+        }
+        Pop-Location
+        if (-not $bad) {
+            Write-Host ("ok   build/emit/DivZero : a zero divisor gives inf or nan, and Min and " +
+                        "Max pass a nan on from either input") -ForegroundColor Green
+            $script:pass++
+        } else {
+            Write-Host ("FAIL build/emit/DivZero : " + $bad) -ForegroundColor Red
+            $script:fail++
+        }
+    }
+
     # SPECIFICATION 13.4 -- an initial value whose default reads a setting
     # follows it in the compiled binary, is cut only by `detach`, and is dumped
     # as a linked setting is. One run per case; the first CSV row is the states

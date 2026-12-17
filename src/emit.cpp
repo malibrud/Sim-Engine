@@ -4679,6 +4679,7 @@ std::string Emitter::impl_cpp() {
     o_ << "#pragma warning(disable : 4100)   // unreferenced formal parameter\n";
     o_ << "#pragma warning(disable : 4189)   // local initialised but not referenced\n";
     o_ << "#pragma warning(disable : 4458)   // local `log` hides the trace-only member\n";
+    o_ << "#pragma warning(disable : 4723)   // a divisor known to be zero: IEEE, inf or nan\n";
     o_ << "#elif defined(__GNUC__)\n";
     o_ << "#pragma GCC diagnostic ignored \"-Wunused-parameter\"\n";
     o_ << "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n";
