@@ -3551,18 +3551,25 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
     // §I5 — generated identifiers are entirely the generator's business, so
     // uniqueness is guaranteed here by construction rather than by a language
     // rule the user has to know about.
-    std::map<std::string, int> used;
+    //
+    // A leaf `c` also owns `c_next` and `c_der`, the views its `next()` and
+    // `derivative()` write through, so all three have to be free.
+    std::set<std::string> used;
     for (Leaf& leaf : m.leaves) {
         // The root itself may be a leaf, in which case its model path is empty
         // — §13.2 addresses from the root without naming it.
         std::string base = leaf.path.empty() ? "root" : ident_of(leaf.path);
         // An instance name is a path segment, never a body's name for
-        // anything, so a C++ keyword is legal there (§6.11) and the identifier
-        // simply steps around it: `delete` at the root becomes `delete_`.
-        if (is_cpp_keyword(base)) base += "_";
-        int& n = used[base];
-        leaf.ident = n == 0 ? base : base + "_" + std::to_string(n);
-        ++n;
+        // anything, so a C++ keyword is legal there (§6.11), and so is a name
+        // the generated class uses for itself. The identifier simply steps
+        // around it: `delete` at the root becomes `delete_`, and `x` `x_`.
+        if (is_cpp_keyword(base) || is_generated_name(base)) base += "_";
+        auto taken = [&](const std::string& id) {
+            return used.count(id) || used.count(id + "_next") || used.count(id + "_der");
+        };
+        leaf.ident = base;
+        for (int n = 1; taken(leaf.ident); ++n) leaf.ident = base + "_" + std::to_string(n);
+        used.insert({leaf.ident, leaf.ident + "_next", leaf.ident + "_der"});
     }
 
     resolve_inputs(m);

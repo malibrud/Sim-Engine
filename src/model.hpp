@@ -50,6 +50,39 @@ inline bool is_cpp_keyword(const std::string& n) {
     return kw.count(n) != 0;
 }
 
+// §6.11 / I5 — a name that means something else where a leaf's identifier is
+// used: a member of the generated `Sim::Impl`, or a parameter or local of one
+// of its functions that also names leaves. An instance called `x` or `time` is
+// as legal as one called `delete`, and the generator steps around it the same
+// way. `errno`, `near` and `far` are macros, the last two from the Windows
+// headers `se.net` includes.
+//
+// A new member of Sim::Impl, or a new local in a function that names leaves,
+// belongs in this list.
+inline bool is_generated_name(const std::string& n) {
+    static const std::set<std::string> taken = {
+        "a", "accept_settings", "apply_initial_conditions", "assign", "bind",
+        "bind_discrete_array", "bind_state", "channel", "channel_extent", "channel_handle",
+        "channel_is_text", "channel_str", "channels_list", "check_columns", "check_cuts",
+        "config_error", "configure", "configure_run", "configuring", "count", "ctx",
+        "default_config", "derivatives", "detach_at_generation", "dis", "dis_arr",
+        "Discrete", "discrete_array_map", "discrete_array_size", "discrete_map", "done",
+        "drive_inputs", "dump_settings", "element_base", "element_extent", "errno", "error",
+        "exit_code", "far", "fin", "final_all", "finish", "Finite", "finite_map", "fnx",
+        "get", "get_text", "handle_value", "i", "Impl", "InitialConditions", "input_rows",
+        "inputs_file", "integrate", "list_signals", "load_inputs", "load_settings",
+        "load_settings_file", "log_file", "log_file_name", "log_level", "n", "n_dstates",
+        "n_states", "near", "next_tick", "nxt", "nxt_arr", "output_pass",
+        "output_pass_minor", "publish_outputs", "publish_settings", "px", "pxd", "read",
+        "read_text", "record", "record_clear", "record_every", "record_file",
+        "record_file_name", "record_open", "record_row", "resolve_settings", "row",
+        "sample_handles", "seed_next", "set", "set_text", "setting_rows", "settings_list",
+        "settle", "settle_columns", "sig", "signal_map", "Signals", "Sim", "start",
+        "state_map", "state_size", "step_seconds", "stop", "sync_realtime", "t", "tables",
+        "text_of", "tick", "tick_index", "time", "v", "value_of", "x", "xd", "xnx"};
+    return taken.count(n) != 0;
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 //  Stage 3 — the resolved program
 // ═════════════════════════════════════════════════════════════════════════════
