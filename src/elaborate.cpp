@@ -3384,6 +3384,64 @@ void Elaborator::resolve_log(const std::vector<LogLayer>& layers, Model& m) {
     }
 }
 
+// §13.8 — the file is one value, the last writer winning, and its name is kept
+// as written, because the run opens it where it runs, not where this source is.
+// A hold belongs to the input and not to the file, so a later `file =` keeps it.
+void Elaborator::resolve_inputs_file(const std::vector<InputsLayer>& layers, Model& m) {
+    m.inputs.present = !layers.empty();
+    std::vector<std::string> names;   // as a table's columns name them
+    std::function<void(const std::string&, const Type&)> flatten = [&](const std::string& name,
+                                                                       const Type& t) {
+        if (!t.is_record) {
+            names.push_back(name);
+            return;
+        }
+        for (const Field& f : t.record->fields) flatten(name + "." + f.name, field_type(t, f));
+    };
+    for (const BoundaryIn& b : m.boundary_in) flatten(b.ident, b.type);
+
+    for (const InputsLayer& layer : layers) {
+        for (const ast::InputsItem& it : layer.block->items) {
+            if (it.kind == ast::InputsItem::Kind::File) {
+                m.inputs.file = it.file;
+                continue;
+            }
+            if (it.kind == ast::InputsItem::Kind::Clear) {
+                m.inputs.holds.clear();
+                continue;
+            }
+            const std::string path = it.path.str();
+            if (std::find(names.begin(), names.end(), path) == names.end()) {
+                std::vector<Attachment> att;
+                std::string best, fields;
+                int best_d = 4;
+                for (const std::string& n : names) {
+                    if (n.compare(0, path.size() + 1, path + ".") == 0)
+                        fields += (fields.empty() ? "`" : ", `") + n + "`";
+                    const int d = path_distance(path, n);
+                    if (d < best_d) {
+                        best_d = d;
+                        best = n;
+                    }
+                }
+                if (!fields.empty())
+                    att.push_back(help("hold each field that steps: " + fields));
+                else if (!best.empty())
+                    att.push_back(help("did you mean `" + best + "`?"));
+                att.push_back(note("`hold` names a root input as a column of the file does (§13.8)"));
+                diag_.error("SE0304", *layer.src, it.path.loc,
+                            fields.empty() ? "no root input `" + path + "`"
+                                           : "`" + path + "` is a record, held field by field",
+                            fields.empty() ? "not a root input" : "a record", std::move(att));
+                failed_ = true;
+                continue;
+            }
+            std::vector<std::string>& h = m.inputs.holds;
+            if (std::find(h.begin(), h.end(), path) == h.end()) h.push_back(path);
+        }
+    }
+}
+
 // §13.3 — a settings source's `sim.` binding. `sim` is reserved, so nothing in
 // the model can be called this; `sim.duration` is the run's length, a whole
 // number of base steps, and `step` itself is not settable.
@@ -3617,20 +3675,14 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
         for (const ast::LogBlock& b : settings_asts_[i]->logs)
             log_layers.push_back({&b, settings_srcs_[i].get()});
     }
-    // §13.8 — the inputs file: one value, the last writer wins. The names are
-    // kept as written, because the run opens them where it runs, not where
-    // this file is.
-    {
-        std::vector<const ast::InputsBlock*> inputs_layers;
-        if (inputs_entry) inputs_layers.push_back(&inputs_entry->inputs);
-        for (std::size_t i = 0; i < settings_asts_.size(); ++i)
-            for (const ast::InputsBlock& b : settings_asts_[i]->inputs) inputs_layers.push_back(&b);
-        m.inputs.present = !inputs_layers.empty();
-        for (const ast::InputsBlock* b : inputs_layers)
-            for (const ast::InputsItem& it : b->items) m.inputs.file = it.file;
-    }
+    std::vector<InputsLayer> inputs_layers;
+    if (inputs_entry) inputs_layers.push_back({&inputs_entry->inputs, &sim_src});
+    for (std::size_t i = 0; i < settings_asts_.size(); ++i)
+        for (const ast::InputsBlock& b : settings_asts_[i]->inputs)
+            inputs_layers.push_back({&b, settings_srcs_[i].get()});
     resolve_record(record_layers, m);
     resolve_log(log_layers, m);
+    resolve_inputs_file(inputs_layers, m);
     // Only a model that elaborated cleanly has a table worth building: a type
     // that failed to resolve has no fields to walk.
     if (diag_.error_count() == before && !failed_) build_channels(sim_src, m);

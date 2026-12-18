@@ -271,6 +271,7 @@ $gContextual = @(
     'detach',                                      # SPEC 13.3
     'root', 'record', 'log',                       # SPEC 13, sim entries with bodies
     'clear', 'file', 'every', 'level', 'levels',   # SPEC 13.5, 13.7, record/log bodies
+    'hold',                                        # SPEC 13.8, the inputs body
     'param', 'in', 'out', 'state', 'der', 'prev', 'var'   # SPEC 6.10, 6.4c, accessors
 )
 # Drop regex escapes such as \b and \s before looking for a word, so `\bclear\b`
@@ -3003,6 +3004,29 @@ if (-not $cl) {
         } else {
             Write-Host "FAIL tests/emit/inputs_host.cpp" -ForegroundColor Red
             if (-not $built) { Write-Host $out } else { Write-Host $said }
+            $script:fail++
+        }
+    }
+
+    # SPEC 13.8 -- `hold` written in the .sim. Every column of the table changes
+    # over its one 40 ms gap: u and w.speed hold until the next row, n is an int
+    # and holds anyway, and w.heading, which no line names, ramps.
+    if ($emitDirs.ContainsKey('HoldIn')) {
+        Push-Location $emitDirs['HoldIn']
+        [IO.File]::WriteAllText((Join-Path (Get-Location) 'hold.csv'),
+            "time (s),u [m/s],n,w.speed [m/s],w.heading [rad]`n0,1,1,10,0`n0.04,5,2,20,4`n0.05,5,2,20,4`n")
+        if (Test-Path 'holdout.csv') { Remove-Item 'holdout.csv' }
+        $said = (& '.\build\release\bin\HoldIn.exe' 2>&1 | Out-String)
+        $code = $LASTEXITCODE
+        $got  = if (Test-Path 'holdout.csv') { @(Get-Content 'holdout.csv' | Select-Object -Skip 1) -join ' ' } else { '' }
+        Pop-Location
+        $want = '0,1,1,10,0 0.01,1,1,10,1 0.02,1,1,10,2 0.03,1,1,10,3 0.04,5,2,20,4 0.05,5,2,20,4'
+        if ($code -eq 0 -and $got -eq $want) {
+            Write-Host "ok   build/emit/HoldIn : held inputs step on their rows, the other one ramps" -ForegroundColor Green
+            $script:pass++
+        } else {
+            Write-Host "FAIL build/emit/HoldIn : exit $code, rows [$got], not [$want]" -ForegroundColor Red
+            Write-Host $said
             $script:fail++
         }
     }

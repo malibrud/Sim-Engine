@@ -24,3 +24,11 @@ log {
         mix        = trace;
     }
 }
+
+inputs {
+    clear;                      // every hold so far, and not the file
+    file = "drive.csv";
+    hold axle_torque;           // steps: no ramp between its rows
+    hold ws.speed;              // a record's field, as a column names it
+    hold hold;                  // an input may be called `hold`
+}

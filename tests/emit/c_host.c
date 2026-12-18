@@ -91,6 +91,8 @@ typedef void* lib_handle;
     X(int, se_log_path_level, (se_sim*, const char*, const char*))             \
     X(int, se_inputs_file, (se_sim*, const char*))                             \
     X(const char*, se_get_inputs_file, (se_sim*))                              \
+    X(int, se_inputs_hold, (se_sim*, const char*))                             \
+    X(void, se_inputs_clear, (se_sim*))                                        \
     X(int, se_init, (se_sim*))                                                 \
     X(const char*, se_error, (se_sim*))                                        \
     X(int, se_set_input, (se_sim*, int, double))                               \
@@ -300,7 +302,15 @@ int main(int argc, char** argv) {
         check(same(p_se_get_inputs_file(t), ""), "no inputs file unless one is named");
         check(p_se_inputs_file(t, "drive.csv") && same(p_se_get_inputs_file(t), "drive.csv"),
               "an inputs file, named and read back");
-        check(has(p_se_dump_settings(t), "inputs {\n    file = \"drive.csv\";\n}"), "and dumped");
+        check(p_se_inputs_hold(t, "axle_torque"), "an input held between its rows");
+        check(has(p_se_dump_settings(t), "inputs {\n    clear;\n    file = \"drive.csv\";\n"
+                                         "    hold axle_torque;\n}"), "both dumped");
+        check(!p_se_inputs_hold(t, "axle_torq") && has(p_se_error(t), "not a root input"),
+              "a name that is not an input is refused");
+        check(!p_se_inputs_hold(t, NULL), "and so is none at all");
+        p_se_inputs_clear(t);
+        check(has(p_se_dump_settings(t), "inputs {\n    clear;\n    file = \"drive.csv\";\n}"),
+              "clearing ends the hold and keeps the file");
         check(!p_se_inputs_file(t, "drive-{time}.csv"), "{time} in its name is refused");
         check(has(p_se_error(t), "`{time}` names a file the run writes"), "and se_error says why");
         check(!p_se_load_settings_file(t, "no_such.settings"), "an unreadable settings file is refused");

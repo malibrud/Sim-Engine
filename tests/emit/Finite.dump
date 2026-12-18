@@ -42,5 +42,6 @@ log {
 
 // the inputs (section 13.8)
 inputs {
+    clear;
     file = "";
 }

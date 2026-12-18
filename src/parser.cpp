@@ -3016,8 +3016,8 @@ bool Parser::parse_log_block(ast::LogBlock& out) {
 }
 
 // §13.8 — an inputs body, shared with the settings source's `inputs` section:
-// `file = "...";` and nothing else. The file is read, so `{time}`, which makes
-// a written name unique, is refused here.
+// `file = "...";`, `hold input;` and `clear;`. The file is read, so `{time}`,
+// which makes a written name unique, is refused here.
 bool Parser::parse_inputs_block(ast::InputsBlock& out) {
     if (!expect(Tok::LBrace, "SE0201", "to open the `inputs` body")) return false;
     while (!at(Tok::RBrace) && !at_end()) {
@@ -3048,17 +3048,35 @@ bool Parser::parse_inputs_block(ast::InputsBlock& out) {
             }
             if (ok) ok = expect(Tok::Semi, "SE0208", "after the file name");
             if (ok) out.items.push_back(std::move(it));
+        } else if (tok_.is_word() && tok_.text == "clear" && peek().kind == Tok::Semi) {
+            advance();
+            advance();
+            ast::InputsItem it;
+            it.kind = ast::InputsItem::Kind::Clear;
+            it.loc = start;
+            out.items.push_back(std::move(it));
+        } else if (tok_.is_word() && tok_.text == "hold" && peek().kind != Tok::Equal &&
+                   peek().kind != Tok::Colon) {
+            advance();
+            ast::InputsItem it;
+            it.kind = ast::InputsItem::Kind::Hold;
+            it.loc = start;
+            ok = parse_path(it.path, true) && expect(Tok::Semi, "SE0208", "after the input's name");
+            if (ok) out.items.push_back(std::move(it));
         } else if (tok_.is_word() && (peek().kind == Tok::Equal || peek().kind == Tok::Colon)) {
             static const std::vector<const char*> keys = {"file"};
             const std::string key = tok_.text;
             std::vector<Attachment> att;
             const std::string did = closest(key, keys);
-            if (!did.empty()) att.push_back(help("did you mean `" + did + "`?"));
-            att.push_back(note("an `inputs` body takes `file = …;` (\xc2\xa7""13.8)"));
+            if (key == "hold") att.push_back(help("`hold` takes no `=`: write `hold axle_torque;`"));
+            else if (!did.empty()) att.push_back(help("did you mean `" + did + "`?"));
+            att.push_back(note("an `inputs` body takes `file = …;`, `hold input;` and "
+                               "`clear;` (\xc2\xa7""13.8)"));
             err("SE0261", start, "unknown `inputs` key `" + key + "`", "", std::move(att));
             ok = false;
         } else {
-            err("SE0201", tok_.loc, std::string("expected `file =`, found ") + describe(tok_.kind),
+            err("SE0201", tok_.loc,
+                std::string("expected `file =`, `hold` or `clear`, found ") + describe(tok_.kind),
                 "expected an inputs line");
             ok = false;
         }

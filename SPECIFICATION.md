@@ -3860,7 +3860,8 @@ semicolon**; scalar entries require one.
 — is `SE0266`, and the help shows the new form. Each entry here is the bottom
 layer of its kind: `duration:` is what `sim.duration` overrides, `record:` is the
 selection a settings source's `record` section edits, `log:` is what a `log`
-section edits, and `inputs:` is the file an `inputs` section replaces (§13.3).
+section edits, and `inputs:` is the file an `inputs` section replaces and the
+holds it adds to (§13.3).
 
 The `root` entry is what makes a model runnable: it names the single top-level
 node to instantiate, and may bind its settings exactly as an instance in a
@@ -4270,12 +4271,20 @@ inputs: {
 }
 ```
 
-The body takes one line, `file = "…";`. A later section replaces the file, and
-`file = "";` means none: the host drives every root input, as it does with no
-section at all. The same body is an `inputs` section in a settings source
-(§14), and a generated application takes `--inputs FILE` as shorthand for one
-(§14.1). The file is read, not written, so its name may not hold `{time}`
-(`SE0269`); any other brace is `SE0268`, as in every file name (§13.5).
+**The body is a list of lines, applied in order:**
+
+| line | effect |
+|---|---|
+| `file = "…";` | the table to read; `""` for none |
+| `hold input;` | that input keeps the last row's value between rows (below) |
+| `clear;` | end every `hold`; the file stays |
+
+A later section replaces the file, and `file = "";` means none: the host drives
+every root input, as it does with no section at all. The same body is an
+`inputs` section in a settings source (§14), and a generated application takes
+`--inputs FILE` as shorthand for one that names a file (§14.1). The file is
+read, not written, so its name may not hold `{time}` (`SE0269`); any other
+brace is `SE0268`, as in every file name (§13.5).
 
 **The table is read whole when the run starts**, at `init()`, after
 configuration. Anything wrong with it is a configuration failure (§6.2b):
@@ -4320,12 +4329,34 @@ writes it, or absent, and a string input's may be `string` or absent.
 
 **Between rows, a value is interpolated or held, by its type.**
 - A `double` input is interpolated linearly between the last row at or before
-  *t*[k] and the next row.
+  *t*[k] and the next row, unless a `hold` line names it.
 - An `int`, `bool`, finite or string input holds the last row at or before
   *t*[k], because halfway between two gears is not a gear.
 - **Two rows with the same time make a step**: up to that time the value comes
   from the earlier row, and from that time on from the later one.
 - Times may repeat but never go backwards.
+
+**`hold` is for a `double` that steps**: a throttle schedule, or a command that a
+controller wrote at its own rate. Interpolated, each change would become a ramp
+from the row before it. Held, it takes the last row at or before *t*[k], as an
+`int` does:
+
+```
+inputs {
+    file = "drive.csv";
+    hold axle_torque;      // steps
+    hold ws.speed;         // a record's field; ws.heading still ramps
+}
+```
+
+- **It names a root input as a column does**, so a record is held field by
+  field. A name that is not a root input is `SE0304`, and a compiled model
+  refuses it too. Naming an input that holds anyway, or one the file has no
+  column for, changes nothing.
+- **A hold belongs to the input, not to the file.** A later `file` line keeps
+  it, so a `.sim` can say once which of its inputs step, and `--inputs` can
+  then name any table. `clear;` ends every hold.
+- The `info` line that names the inputs a file drives marks the held ones.
 
 **The file has to cover the start, and its end ends the run.**
 - The first row must be at or before *t* = 0. A table that starts later is
@@ -4368,10 +4399,27 @@ commas and line breaks, and a doubled quote inside it is one quote. An
 optional UTF-8 BOM is skipped, lines may end in LF or CRLF, and blank lines
 are skipped. A row with the wrong number of fields is refused.
 
-**A recorded run replays to the recorder's precision.** The recorder writes 9
-significant digits, so a replay drives the model with each input as recorded.
-That is the same value whenever the input was a number with 9 or fewer
+**A run recorded at every tick replays to the recorder's precision.** With
+`every = 1` (§13.5) and the same base step, the table holds each input at every
+tick, and nothing is filled in. The recorder writes 9 significant digits, so
+the replay reads the same value whenever the input was a number with 9 or fewer
 significant digits, and otherwise its nearest 9-digit neighbour.
+
+**A decimated recording does not hold what happened between its rows**, so its
+replay is only as good as the rules above for filling them in:
+- A `double` input comes back exactly, to those 9 digits, only where it was
+  linear between rows. A step becomes a ramp one row spacing long, which starts
+  *before* the step: at `step: 1 (ms)` and `every = 10`, a step at 2 s is
+  replayed as a rise from 1.99 s to 2 s.
+- An input that holds, such as an `int`, changes at the first row that shows the
+  change, up to `every - 1` ticks late.
+- The replay ends at the last row, up to `every - 1` ticks before the recorded
+  run did.
+
+To replay a run whose inputs step, record it with `every = 1`, or drive the
+replay from a table that writes each step as two rows with the same time. A
+`hold` on the input makes a decimated replay exact where each change fell on a
+recorded row. A change between rows still arrives late, at the next row.
 
 ---
 
@@ -4568,6 +4616,8 @@ bool log_level(const char* path, const char* level);
 
 // The inputs file (§13.8).
 bool inputs_file(const char* file);   const char*   inputs_file() const;   // "" for none
+bool inputs_hold(const char* input);              // `hold input;`
+void inputs_clear();                              // `clear;`
 ```
 
 `get` and `set(path, double)` speak the canonical unit, so a sweep or an
@@ -4698,11 +4748,12 @@ is **the recipe for the run**: the settings, in configuration order; the initial
 conditions — every scalar state's, and each array-state element that a source
 bound; `sim.duration`; a `record` section that starts with `clear;` and then
 names the file, the rate and the selected channels in column order; a `log`
-section; and an `inputs` section, `file = "";` when there is none. Numbers are written to round-trip exactly; units are the canonical ones
-(§15.6); enumerators are written by name; strings are written as literals,
-escaped as §3.6 says. Because the record section clears
-first, loading a dump on top of any configuration reproduces the selection
-exactly, column order included.
+section; and an `inputs` section that clears first and names each held input,
+with `file = "";` when there is no file. Numbers are written to round-trip
+exactly; units are the canonical ones (§15.6); enumerators are written by name;
+strings are written as literals, escaped as §3.6 says. Because the record and
+inputs sections clear first, loading a dump on top of any configuration
+reproduces the selection exactly, column order included, and the holds.
 
 `list_signals` is **the menu**: a `record` section that starts with `clear;` and
 lists every channel in the table, in tree order, each with its unit as a
@@ -4807,6 +4858,8 @@ SE_API int         se_log_level(se_sim* s, const char* level);
 SE_API int         se_log_path_level(se_sim* s, const char* path, const char* level);
 SE_API int         se_inputs_file(se_sim* s, const char* file);
 SE_API const char* se_get_inputs_file(se_sim* s);
+SE_API int         se_inputs_hold(se_sim* s, const char* input);
+SE_API void        se_inputs_clear(se_sim* s);
 
 /* ---- 2. start ------------------------------------------------------- */
 SE_API int         se_init(se_sim* s);
@@ -6017,7 +6070,10 @@ log_body        = "{" { log_item } "}" ;
 log_item        = "file"  "=" STRING ";"
                 | "level" "=" IDENT ";"
                 | "levels" "{" { signal_path "=" IDENT ";" } "}" ;
-inputs_body     = "{" { "file" "=" STRING ";" } "}" ;
+inputs_body     = "{" { inputs_item } "}" ;
+inputs_item     = "clear" ";"
+                | "hold" IDENT { "." IDENT } ";"
+                | "file" "=" STRING ";" ;
 signal_path     = IDENT { "." IDENT } [ "[" NUMBER "]" ] ;
 
 (* ─── settings source ────────────────────────────────────────────────── *)

@@ -1,0 +1,16 @@
+// §13.8 — `hold` names a root input as a column of the inputs file does.
+// Has an `.expected`, so this case must FAIL.
+sim HoldBad {
+    root: indrive.InDrive {};
+
+    step:     10 (ms);
+    duration: 50 (ms);
+
+    inputs: {
+        file = "hold.csv";
+        hold w;                 // a record is held field by field
+        hold w.sped;            // a misspelt field
+        hold u_out;             // an output
+        hold u;
+    }
+}

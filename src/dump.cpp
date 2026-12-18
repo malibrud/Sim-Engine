@@ -352,7 +352,15 @@ static void dump_log_body(std::ostream& o, int depth, const ast::LogBlock& b) {
 
 // §13.8 — the inputs body.
 static void dump_inputs_body(std::ostream& o, int depth, const ast::InputsBlock& b) {
-    for (const ast::InputsItem& it : b.items) o << indent(depth) << "file: \"" << it.file << "\"\n";
+    for (const ast::InputsItem& it : b.items) {
+        o << indent(depth);
+        switch (it.kind) {
+            case ast::InputsItem::Kind::File:  o << "file: \"" << it.file << "\""; break;
+            case ast::InputsItem::Kind::Hold:  o << "hold " << it.path.str(); break;
+            case ast::InputsItem::Kind::Clear: o << "clear"; break;
+        }
+        o << "\n";
+    }
 }
 
 void dump(std::ostream& o, const ast::SimFile& f) {

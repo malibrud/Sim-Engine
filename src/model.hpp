@@ -70,7 +70,7 @@ inline bool is_generated_name(const std::string& n) {
         "drive_inputs", "dump_settings", "element_base", "element_extent", "errno", "error",
         "exit_code", "far", "fin", "final_all", "finish", "Finite", "finite_map", "fnx",
         "get", "get_text", "handle_value", "i", "Impl", "InitialConditions", "input_rows",
-        "inputs_file", "integrate", "list_signals", "load_inputs", "load_settings",
+        "inputs_clear", "inputs_file", "inputs_hold", "integrate", "list_signals", "load_inputs", "load_settings",
         "load_settings_file", "log_file", "log_file_name", "log_level", "n", "n_dstates",
         "n_states", "near", "next_tick", "nxt", "nxt_arr", "output_pass",
         "output_pass_minor", "publish_outputs", "publish_settings", "px", "pxd", "read",
@@ -626,6 +626,7 @@ struct LogConfig {
 struct InputsConfig {
     bool present = false;
     std::string file;
+    std::vector<std::string> holds;   // root inputs, flattened, that hold between rows
 };
 
 struct RecordConfig {

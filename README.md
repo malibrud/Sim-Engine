@@ -263,10 +263,13 @@ Set-Content drive.csv "time (s),axle_torque [N*m],ground_speed [km/h]", "0,0,0",
 ```
 
 A table the run recorded drives a run the same way, so a recorded run can be
-replayed. `--inputs` is shorthand for an `inputs { file = "drive.csv"; }`
-section, which a settings file can carry too. Read
-`out\drivetrain\Drivetrain.hpp` and `out\drivetrain\main.cpp` to see what a
-generated model looks like from outside.
+replayed. Record it with `every = 1` for that: between the rows of a decimated
+table, an input that stepped is replayed as a ramp. `--inputs` is shorthand for
+an `inputs { file = "drive.csv"; }` section, which a settings file can carry
+too. A `hold axle_torque;` line there keeps that input at the last row's value
+instead of interpolating it. Read `out\drivetrain\Drivetrain.hpp` and
+`out\drivetrain\main.cpp` to see what a generated model looks like from
+outside.
 
 The same model builds as a DLL for other languages. Still in `out\drivetrain\`:
 

@@ -1,0 +1,24 @@
+﻿error[SE0304]: `w` is a record, held field by field
+  --> tests/emit/HoldBad.sim:11:14
+   |
+11 |         hold w;                 // a record is held field by field
+   |              ^ a record
+   = help: hold each field that steps: `w.speed`, `w.heading`
+   = note: `hold` names a root input as a column of the file does (§13.8)
+
+error[SE0304]: no root input `w.sped`
+  --> tests/emit/HoldBad.sim:12:14
+   |
+12 |         hold w.sped;            // a misspelt field
+   |              ^^^^^^ not a root input
+   = help: did you mean `w.speed`?
+   = note: `hold` names a root input as a column of the file does (§13.8)
+
+error[SE0304]: no root input `u_out`
+  --> tests/emit/HoldBad.sim:13:14
+   |
+13 |         hold u_out;             // an output
+   |              ^^^^^ not a root input
+   = note: `hold` names a root input as a column of the file does (§13.8)
+
+3 errors emitted

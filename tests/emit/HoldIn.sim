@@ -1,0 +1,26 @@
+// §13.8 — `hold` from the .sim: u and one field of the record w keep the last
+// row's value between rows. tests/run.ps1 drives it with a table whose columns
+// all change, and reads the recording: u and w.speed step, w.heading ramps.
+// `n` is an int, which holds anyway; naming it is allowed and changes nothing.
+sim HoldIn {
+    root: indrive.InDrive {};
+
+    step:     10 (ms);
+    duration: 50 (ms);
+
+    inputs: {
+        file = "hold.csv";
+        hold u;
+        hold w.speed;
+        hold n;
+        hold u;             // twice is once
+    }
+
+    record: {
+        file = "holdout.csv";
+        u;
+        n;
+        w.speed;
+        w.heading;
+    }
+}

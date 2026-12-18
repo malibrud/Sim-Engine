@@ -17,3 +17,9 @@ settings-source
     level: warn
     level front.left: debug
     level mix: trace
+  inputs
+    clear
+    file: "drive.csv"
+    hold axle_torque
+    hold ws.speed
+    hold hold

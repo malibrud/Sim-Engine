@@ -23,6 +23,10 @@
 //       beside itself; text and the key-value call use the working directory.
 //       The dump carries the joined name and reads back.
 //    7. `{time}` is refused in an inputs file's name.
+//    8. `hold` keeps a double at the last row's value, from that row's tick; the
+//       inputs it does not name still ramp. A later file keeps the holds,
+//       `clear;` ends them and keeps the file, and the dump carries both. A
+//       name that is not a root input is refused, and changes nothing.
 //
 //  Built and run by tests/run.ps1, from the emitted InDrive directory. Exit
 //  status 0 means every check passed.
@@ -284,7 +288,7 @@ int main() {
               std::string("load_settings_file(inp_sub/run.settings): ") + sim.error());
         check(std::string(sim.inputs_file()) == "inp_sub/in_b.csv", "a settings file's inputs file is beside it");
         const std::string dump = sim.dump_settings();
-        check(has(dump, "inputs {\n    file = \"inp_sub/in_b.csv\";\n}\n"), "the dump carries the joined name");
+        check(has(dump, "inputs {\n    clear;\n    file = \"inp_sub/in_b.csv\";\n}\n"), "the dump carries the joined name");
         Sim again;
         check(again.load_settings(dump.c_str(), "dump"), "the dump loads back");
         check(std::string(again.inputs_file()) == "inp_sub/in_b.csv", "and names the same file");
@@ -314,7 +318,7 @@ int main() {
     {
         Sim sim;
         const std::string dump = sim.dump_settings();
-        check(has(dump, "// the inputs (section 13.8)\ninputs {\n    file = \"\";\n}\n"),
+        check(has(dump, "// the inputs (section 13.8)\ninputs {\n    clear;\n    file = \"\";\n}\n"),
               "a dump with no inputs file says file = \"\"");
     }
 
@@ -332,6 +336,76 @@ int main() {
         check(!key.load_settings("inputs { name = \"x.csv\"; }", "k") &&
                   has(key.error(), "not an `inputs` key"),
               "an unknown inputs key is refused");
+    }
+
+    // ── 8: `hold` ────────────────────────────────────────────────────────────
+    // A run recorded every 10th tick, as the report that asked for this had it:
+    // u steps on a recorded row, so holding it is exact where a ramp is not.
+    write_file("in_hold.csv",
+               "time (s),u [m/s],w.speed [km/h],w.heading [rad]\n"
+               "0,0,36,0\n0.1,0,36,1\n0.2,1,72,2\n0.3,1,72,3\n");
+    {
+        Sim sim;
+        sim.log_capture(true);
+        check(sim.load_settings("inputs { file = \"in_hold.csv\"; hold u; hold w.speed; hold n; }", "h"),
+              std::string("hold: loads: ") + sim.error());
+        check(sim.init(), std::string("hold: init() runs: ") + sim.error());
+        std::vector<std::string> log;
+        const std::vector<Seen> seen = run(sim, log);
+        check(seen.size() == 31, "hold: 31 ticks");
+        for (std::size_t k = 0; k < seen.size(); ++k) {
+            const std::string at = "hold tick " + std::to_string(k) + ": ";
+            check(seen[k].u == (k < 20 ? 0.0 : 1.0), at + "u holds, and steps on its row");
+            check(near(seen[k].speed, k < 20 ? 10.0 : 20.0), at + "w.speed holds, converted");
+            check(near(seen[k].heading, k * 0.1), at + "w.heading still ramps");
+        }
+        check(any_line(log, "in_hold.csv drives u (held), w.speed (held), w.heading; the host drives n,"),
+              "hold: the line that names the inputs says which are held");
+        sim.finish();
+    }
+    {
+        Sim sim;
+        sim.log_capture(true);
+        check(sim.inputs_hold("u") && sim.inputs_hold("w.speed") && sim.inputs_hold("u"), "inputs_hold()");
+        check(sim.inputs_file("in_hold.csv"), "a file named after the holds");
+        const std::string want =
+            "inputs {\n    clear;\n    file = \"in_hold.csv\";\n    hold u;\n    hold w.speed;\n}\n";
+        const std::string dump = sim.dump_settings();
+        check(has(dump, want), "the dump carries each hold once, got: " + dump);
+
+        Sim again;
+        again.log_capture(true);
+        check(again.inputs_hold("w.heading"), "a hold the dump does not have");
+        check(again.load_settings(dump.c_str(), "dump"), std::string("it loads back: ") + again.error());
+        check(has(again.dump_settings(), want), "and replaces the holds there were");
+
+        for (const char* bad : {"w", "u_out", "nope", "u.x", "u[0]", "", "*"}) {
+            check(!sim.inputs_hold(bad), std::string("inputs_hold refuses `") + bad + "`");
+            check(has(sim.error(), "section 13.8"), std::string("and says why: ") + sim.error());
+        }
+        sim.inputs_hold("w");
+        check(has(sim.error(), "held field by field: `w.speed`, `w.heading`"), "a record names its fields");
+        check(has(sim.dump_settings(), want), "and a refused call changes nothing");
+
+        sim.inputs_clear();
+        check(has(sim.dump_settings(), "inputs {\n    clear;\n    file = \"in_hold.csv\";\n}\n"),
+              "inputs_clear() ends the holds and keeps the file");
+        check(sim.init(), std::string("cleared: init() runs: ") + sim.error());
+        check(!sim.inputs_hold("u") && has(sim.error(), "comes before init()"), "no hold once it has started");
+        std::vector<std::string> log;
+        const std::vector<Seen> seen = run(sim, log);
+        check(seen.size() == 31 && near(seen[15].u, 0.5), "cleared: u is interpolated again");
+        sim.finish();
+    }
+    {
+        Sim sim;
+        check(!sim.load_settings("inputs {\n    file = \"x.csv\";\n    hold nope;\n}", "h") &&
+                  has(sim.error(), "h:3: nope: not a root input"),
+              std::string("a section's bad hold names its line, got: ") + sim.error());
+        check(std::string(sim.inputs_file()).empty(), "and the section's file is not applied either");
+        Sim eq;
+        check(!eq.load_settings("inputs { hold = u; }", "h") && has(eq.error(), "not an `inputs` key"),
+              "`hold = u;` is refused");
     }
 
     if (failures == 0) std::printf("inputs_host: all checks passed\n");

@@ -1724,6 +1724,8 @@ void Emitter::sim_members() {
     o_ << "    const char* record_file_name() const;\n";
     o_ << "    const char* log_file_name() const;\n";
     o_ << "    bool        inputs_file(const char* file);\n";
+    o_ << "    bool        inputs_hold(const char* input);\n";
+    o_ << "    void        inputs_clear();\n";
     o_ << "\n    // §13.8 — the root inputs, flattened, and the table that drives them.\n";
     o_ << "    static const se_rt::SettingRow* input_rows(std::size_t& count);\n";
     o_ << "    void        load_inputs();\n";
@@ -2483,8 +2485,10 @@ void Emitter::sim_record() {
     }
     o_ << "    std::size_t n = 0;\n";
     o_ << "    const se_rt::SettingRow* rows = setting_rows(n);\n";
+    o_ << "    std::size_t n_in = 0;\n";
+    o_ << "    const se_rt::SettingRow* inputs = input_rows(n_in);\n";
     o_ << "    return {rows, n, channels, sizeof channels / sizeof channels[0], aliases, n_aliases,\n";
-    o_ << "            step_seconds};\n";
+    o_ << "            step_seconds, inputs, n_in};\n";
     o_ << "}\n";
 
     // ── one channel's value ──────────────────────────────────────────────────
@@ -2588,6 +2592,7 @@ void Emitter::sim_record() {
         o_ << "    c.levels.emplace_back(" << quote(kv.first) << ", " << level_enum(kv.second)
            << ");\n";
     o_ << "    c.inputs_file = " << quote(m_.inputs.file) << ";   // §13.8\n";
+    for (const std::string& h : m_.inputs.holds) o_ << "    c.hold(" << quote(h) << ");\n";
     o_ << "    return c;\n";
     o_ << "}\n";
 
@@ -3266,7 +3271,7 @@ void Emitter::sim_inputs_file() {
     o_ << "    std::size_t n = 0;\n";
     o_ << "    const se_rt::SettingRow* rows = input_rows(n);\n";
     o_ << "    std::string why;\n";
-    o_ << "    if (!se_input_tab_.load(file, rows, n, step_seconds, why)) {\n";
+    o_ << "    if (!se_input_tab_.load(file, rows, n, se_config_.holds, step_seconds, why)) {\n";
     o_ << "        se_cfg_error_ = why;\n";
     o_ << "        return;\n";
     o_ << "    }\n";
@@ -3282,6 +3287,8 @@ void Emitter::sim_inputs_file() {
     o_ << "            by_file = by_file || se_input_tab_.column_row(c) == r;\n";
     o_ << "        std::string& list = by_file ? driven : host;\n";
     o_ << "        list += (list.empty() ? \"\" : \", \") + std::string(rows[r].path);\n";
+    o_ << "        for (const std::string& h : se_config_.holds)\n";
+    o_ << "            if (by_file && h == rows[r].path) list += \" (held)\";\n";
     o_ << "    }\n";
     o_ << "    se_run_.log.write(se_rt::Level::Info, \"sim\", 0.0,\n";
     o_ << "                      file + \" drives \" + (driven.empty() ? \"no input\" : driven) +\n";
@@ -3332,6 +3339,21 @@ void Emitter::sim_inputs_file() {
     o_ << "    }\n";
     o_ << "    se_config_.inputs_file = file ? file : \"\";\n";
     o_ << "    return true;\n";
+    o_ << "}\n";
+    o_ << "\n// §13.8 — `hold input;` and `clear;` as calls.\n";
+    o_ << "bool Sim::Impl::inputs_hold(const char* input) {\n";
+    o_ << "    if (!configuring(\"inputs_hold\")) return false;\n";
+    o_ << "    const std::string name = input ? input : \"\";\n";
+    o_ << "    const std::string bad = se_rt::hold_error(tables(), name);\n";
+    o_ << "    if (!bad.empty()) {\n";
+    o_ << "        se_call_error_ = name + \": \" + bad;\n";
+    o_ << "        return false;\n";
+    o_ << "    }\n";
+    o_ << "    se_config_.hold(name);\n";
+    o_ << "    return true;\n";
+    o_ << "}\n";
+    o_ << "\nvoid Sim::Impl::inputs_clear() {\n";
+    o_ << "    if (configuring(\"inputs_clear\")) se_config_.holds.clear();\n";
     o_ << "}\n";
 }
 
@@ -3875,6 +3897,8 @@ void Emitter::sim_facade() {
     o_ << "const char*   Sim::log_file() const            { return impl_->log_file_name(); }\n";
     o_ << "bool          Sim::inputs_file(const char* f)  { return impl_->inputs_file(f); }\n";
     o_ << "const char*   Sim::inputs_file() const         { return impl_->se_config_.inputs_file.c_str(); }\n";
+    o_ << "bool          Sim::inputs_hold(const char* i)  { return impl_->inputs_hold(i); }\n";
+    o_ << "void          Sim::inputs_clear()              { impl_->inputs_clear(); }\n";
     o_ << "bool          Sim::log_level(const char* l)    { return impl_->log_level(nullptr, l); }\n";
     o_ << "bool          Sim::log_level(const char* p, const char* l) "
           "{ return impl_->log_level(p, l); }\n";
@@ -4253,7 +4277,12 @@ void Emitter::public_class() {
     o_ << "    //  columns are written over inputs() at every tick, and its end ends\n";
     o_ << "    //  the run if sim.duration has not.\n";
     o_ << "    bool          inputs_file(const char* file);\n";
-    o_ << "    const char*   inputs_file() const;\n\n";
+    o_ << "    const char*   inputs_file() const;\n";
+    o_ << "    //  Between its rows a double is interpolated, unless its input is held\n";
+    o_ << "    //  at the last row: inputs_hold() is `hold input;`, and inputs_clear()\n";
+    o_ << "    //  is `clear;`, which ends every hold and leaves the file.\n";
+    o_ << "    bool          inputs_hold(const char* input);\n";
+    o_ << "    void          inputs_clear();\n\n";
 
     o_ << "    // ---- 2. start " << std::string(58, '-') << "\n";
     o_ << "    //  Applies settings(), sets every initial condition and runs every\n";
@@ -4540,7 +4569,8 @@ std::string Emitter::cpp_guide(const std::string& body) const {
                       "dump_settings", "setting_rows"}},
         {"run config", {"default_config", "configuring", "record", "record_clear",
                         "settle_columns", "record_file", "record_file_name", "record_every",
-                        "log_file", "log_file_name", "log_level", "inputs_file", "input_rows"}},
+                        "log_file", "log_file_name", "log_level", "inputs_file", "inputs_hold",
+                        "inputs_clear", "input_rows"}},
         {"channels", {"tables", "channel", "channel_str", "channel_is_text", "channel_extent",
                       "list_signals", "channels_list", "channel_handle", "read", "read_text",
                       "handle_value"}},
@@ -6228,6 +6258,8 @@ const char* se_sim_h() {
 #  define se_log_path_level       SE_NAME(se_log_path_level)
 #  define se_inputs_file          SE_NAME(se_inputs_file)
 #  define se_get_inputs_file      SE_NAME(se_get_inputs_file)
+#  define se_inputs_hold          SE_NAME(se_inputs_hold)
+#  define se_inputs_clear         SE_NAME(se_inputs_clear)
 #  define se_init                 SE_NAME(se_init)
 #  define se_error                SE_NAME(se_error)
 #  define se_set_input            SE_NAME(se_set_input)
@@ -6331,6 +6363,8 @@ SE_API int         se_log_path_level(se_sim* s, const char* path, const char* le
 /* The CSV table that drives the root inputs (section 13.8); "" for none. */
 SE_API int         se_inputs_file(se_sim* s, const char* file);
 SE_API const char* se_get_inputs_file(se_sim* s);
+SE_API int         se_inputs_hold(se_sim* s, const char* input); /* `hold input;`: no interpolation */
+SE_API void        se_inputs_clear(se_sim* s);                   /* `clear;`: ends every hold */
 
 /* ---- 2. start ---------------------------------------------------------- */
 SE_API int         se_init(se_sim* s);
@@ -6822,6 +6856,8 @@ std::string Emitter::c_layer() {
               "path ? path : \"\", level ? level : \"\"");
     refusable("inputs_file", "inputs_file", ", const char* file", "file ? file : \"\"");
     o << "const char* se_get_inputs_file(se_sim* s) { return self(s).sim.inputs_file(); }\n";
+    refusable("inputs_hold", "inputs_hold", ", const char* input", "input ? input : \"\"");
+    o << "void se_inputs_clear(se_sim* s) { self(s).sim.inputs_clear(); }\n";
     o << "\n";
 
     o << "// ---- 2. start " << std::string(61, '-') << "\n";

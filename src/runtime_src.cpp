@@ -1453,6 +1453,7 @@ struct RunConfig {
     Level level = Level::Info;
     std::vector<std::pair<std::string, Level>> levels;
     std::string inputs_file;              // empty: the host drives every input (section 13.8)
+    std::vector<std::string> holds;       // the inputs that hold between the file's rows
 
     // Adding a channel that is already selected keeps its place; removing one
     // that is not does nothing, so a "turn these off" source layers on any
@@ -1492,6 +1493,11 @@ struct RunConfig {
             }
         if (add) columns.push_back(Column{row, index, written});
     }
+    void hold(const std::string& input) {
+        for (const std::string& h : holds)
+            if (h == input) return;
+        holds.push_back(input);
+    }
     void path_level(const std::string& path, Level l) {
         for (auto& p : levels)
             if (p.first == path) {
@@ -1506,11 +1512,11 @@ struct RunConfig {
 // the whole source has been checked, so a refused source changes nothing.
 struct RunEdit {
     enum class Kind : unsigned char {
-        Clear, Add, Remove, File, Every, LogFile, LogLevel, PathLevel, InputsFile
+        Clear, Add, Remove, File, Every, LogFile, LogLevel, PathLevel, InputsFile, Hold, HoldClear
     };
     Kind kind = Kind::Clear;
     Column column{0, 0, std::string()};
-    std::string text;        // a file name, or the path a level is for
+    std::string text;        // a file name, the path a level is for, or an input
     std::uint64_t every = 0;
     Level level = Level::Info;
 };
@@ -1526,6 +1532,8 @@ inline void apply(RunConfig& c, const RunEdit& e) {
         case RunEdit::Kind::LogLevel:  c.level = e.level; break;
         case RunEdit::Kind::PathLevel: c.path_level(e.text, e.level); break;
         case RunEdit::Kind::InputsFile: c.inputs_file = e.text; break;
+        case RunEdit::Kind::Hold:      c.hold(e.text); break;
+        case RunEdit::Kind::HoldClear: c.holds.clear(); break;
     }
 }
 
@@ -1538,8 +1546,9 @@ inline bool level_of(const std::string& s, Level& out) {
     return false;
 }
 
-// What a source is checked against: the paths its bindings may reach, and the
-// channels its `record` sections may name.
+// What a source is checked against: the paths its bindings may reach, the
+// channels its `record` sections may name, and the root inputs its `inputs`
+// sections may hold.
 struct Tables {
     const SettingRow* rows;
     std::size_t n_rows;
@@ -1548,7 +1557,25 @@ struct Tables {
     const ChannelAlias* aliases;
     std::size_t n_aliases;
     double step;             // s: sim.duration is a whole number of these
+    const SettingRow* inputs;
+    std::size_t n_inputs;
 };
+
+// Why `hold path;` cannot hold it (section 13.8), or "". The name is the one
+// a column of the inputs file carries.
+inline std::string hold_error(const Tables& t, const std::string& path) {
+    std::string fields;
+    for (std::size_t r = 0; r < t.n_inputs; ++r) {
+        const std::string name = t.inputs[r].path;
+        if (name == path) return "";
+        if (name.compare(0, path.size() + 1, path + ".") == 0)
+            fields += (fields.empty() ? "`" : ", `") + name + "`";
+    }
+    if (!path.empty() && !fields.empty())
+        return "a record, which is held field by field: " + fields + " (section 13.8)";
+    return "not a root input of this model, as a column of the inputs file names one "
+           "(section 13.8)";
+}
 
 // A channel path as `sec` resolves one (section 13.5): canonical, or a bare
 // spelling that is not ambiguous. `shown` is the path as written, its index
@@ -1760,7 +1787,7 @@ public:
             if (at_section(which)) {
                 const bool ok = which == "record" ? record_section(t, run)
                                 : which == "log"  ? log_section(run)
-                                                  : inputs_section(run);
+                                                  : inputs_section(t, run);
                 if (!ok) return false;
                 continue;
             }
@@ -2112,8 +2139,8 @@ private:
     }
 
     // Section 13.8: `file = "...";`, found beside the source when it came
-    // from a file.
-    bool inputs_section(std::vector<RunEdit>& run) {
+    // from a file, `hold input;` and `clear;`.
+    bool inputs_section(const Tables& t, std::vector<RunEdit>& run) {
         for (;;) {
             if (!blank()) return false;
             at_line_ = line_;
@@ -2123,15 +2150,34 @@ private:
                 return true;
             }
             std::string w;
-            if (!ident(w)) return fail("", "expected `file`");
-            if (!blank()) return false;
-            if (w != "file")
-                return fail(w, "not an `inputs` key; an `inputs` section takes `file = ...;` "
-                               "(section 13.8)");
-            if (i_ >= s_.size() || s_[i_] != '=') return fail(w, "expected `=`");
-            ++i_;
+            if (!ident(w)) return fail("", "expected `file =`, `hold` or `clear`");
             if (!blank()) return false;
             RunEdit e;
+            const bool assigns = i_ < s_.size() && s_[i_] == '=';
+            if (w == "clear" && !assigns) {
+                if (!semi(w, "`clear`")) return false;
+                e.kind = RunEdit::Kind::HoldClear;
+                run.push_back(e);
+                continue;
+            }
+            if (w == "hold" && !assigns) {
+                std::string shown;
+                bool indexed = false;
+                std::size_t index = 0;
+                if (!read_path(e.text, indexed, index, shown)) return false;
+                const std::string no = hold_error(t, shown);
+                if (!no.empty()) return fail(shown, no);
+                if (!semi(shown, "the input's name")) return false;
+                e.kind = RunEdit::Kind::Hold;
+                run.push_back(e);
+                continue;
+            }
+            if (w != "file")
+                return fail(w, "not an `inputs` key; an `inputs` section takes `file = ...;`, "
+                               "`hold input;` and `clear;` (section 13.8)");
+            if (!assigns) return fail(w, "expected `=`");
+            ++i_;
+            if (!blank()) return false;
             e.kind = RunEdit::Kind::InputsFile;
             if (!string_lit(e.text))
                 return fail(w, "expected a file name, in quotes; \"\" for none");
@@ -2446,8 +2492,8 @@ inline std::string dump_source(const char* title, const SettingRow* rows, std::s
 }
 
 // The run's own configuration, as the sections that reproduce it: the record
-// section clears first, so loading it on top of anything gives exactly this
-// selection, in this column order.
+// and inputs sections clear first, so loading it on top of anything gives
+// exactly this selection, in this column order, and exactly these holds.
 inline std::string dump_run(const RunConfig& c) {
     std::string out = "\n// the recording (section 13.5)\nrecord {\n    clear;\n";
     out += "    file  = " + source_string(c.record_file) + ";\n";
@@ -2465,8 +2511,9 @@ inline std::string dump_run(const RunConfig& c) {
                    level_name(p.second) + ";\n";
         out += "    }\n";
     }
-    out += "}\n\n// the inputs (section 13.8)\ninputs {\n";
+    out += "}\n\n// the inputs (section 13.8)\ninputs {\n    clear;\n";
     out += "    file = " + source_string(c.inputs_file) + ";\n";
+    for (const std::string& h : c.holds) out += "    hold " + h + ";\n";
     return out + "}\n";
 }
 
@@ -2508,16 +2555,17 @@ inline std::string list_source(const char* title, const ChannelRow* rows, std::s
 // A CSV table that drives root inputs. It is read whole when the run starts,
 // its columns matched to the inputs by name and converted to their canonical
 // units, and then sampled once a tick: a double is interpolated between rows,
-// and an int, a bool or a finite input holds the last row at or before the
-// tick. The inputs are SettingRows, which already carry what a column is
-// checked against.
+// unless `hold` names it, and an int, a bool or a finite input holds the last
+// row at or before the tick. The inputs are SettingRows, which already carry
+// what a column is checked against.
 
 class InputTable {
 public:
-    // Reads `path` for the inputs in `rows`. False, with `why` naming the file
-    // and where in it, when the table cannot drive them.
-    bool load(const std::string& path, const SettingRow* rows, std::size_t n, double step,
-              std::string& why) {
+    // Reads `path` for the inputs in `rows`, those in `holds` held between
+    // rows whatever their type. False, with `why` naming the file and where in
+    // it, when the table cannot drive them.
+    bool load(const std::string& path, const SettingRow* rows, std::size_t n,
+              const std::vector<std::string>& holds, double step, std::string& why) {
         *this = InputTable();
         file_ = path;
         step_ = step;
@@ -2576,6 +2624,8 @@ public:
                 values_.push_back(v);
             }
         }
+        for (Col& c : cols_)
+            for (const std::string& h : holds) c.hold = c.hold || h == rows[c.row].path;
         if (!have_head) return fail(why, 0, "", "it is empty; the first line is the header, `time (s), ...`");
         if (times_.empty()) return fail(why, 0, "", "it has a header and no rows");
         if (times_.front() > tol_) {
@@ -2624,7 +2674,7 @@ public:
 private:
     struct Col {
         std::size_t row;     // the input it drives
-        bool hold;           // int, bool, finite, string: no interpolation
+        bool hold;           // int, bool, finite, string, or `hold`: no interpolation
         Unit from, to;       // the header's unit and the input's
         bool convert;
         bool text = false;   // a string input (section 5.1b)

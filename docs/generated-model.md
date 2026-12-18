@@ -319,6 +319,12 @@ time (s), axle_torque [N*m], ground_speed [km/h]
 - **A double is interpolated**, and an int, a bool or a finite input holds the
   last row. Two rows at one time make a step: the later row applies from that
   time.
+- **`hold axle_torque;` makes a double hold too**, for an input that steps. It
+  stays in force when a later source names another file, and `clear;` ends every
+  hold.
+- **A replay needs every tick.** A run recorded with `every = 1` replays to the
+  recorder's 9 digits. In a decimated recording a stepped double comes back as a
+  ramp between two rows, or, held, as a step at the next recorded row.
 - **The table's columns win.** Each `tick()` writes them over whatever the
   host wrote to those inputs. An input the table doesn't name stays the
   host's, and one info line at `init()` says which is which.
@@ -329,8 +335,9 @@ time (s), axle_torque [N*m], ground_speed [km/h]
   `--settings` loads them) is found beside that file. From anywhere else it
   is relative to the working directory. The dump writes the name as joined.
 
-`inputs_file()` sets and reads the name one call at a time. `--inputs FILE` on
-the generated executable is shorthand for the section.
+`inputs_file()` sets and reads the name one call at a time, and `inputs_hold()`
+and `inputs_clear()` are the other two lines. `--inputs FILE` on the generated
+executable is shorthand for a section that names a file.
 
 ## 5. Starting the run
 

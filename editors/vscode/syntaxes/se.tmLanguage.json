@@ -803,12 +803,19 @@
       "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
       "patterns": [
         { "include": "#comments" },
+        { "match": "\\bclear\\b(?=\\s*;)", "name": "keyword.other.clear.se" },
         {
           "match": "\\b(file)\\s*(=)",
           "captures": {
             "1": { "name": "support.type.property-name.se" },
             "2": { "name": "keyword.operator.assignment.se" }
           }
+        },
+        {
+          "begin": "\\bhold\\b(?!\\s*[=:])",
+          "end": "(?=[;}])",
+          "beginCaptures": { "0": { "name": "keyword.other.hold.se" } },
+          "patterns": [ { "include": "#comments" }, { "include": "#path" } ]
         },
         { "include": "#string" },
         { "match": ";", "name": "punctuation.terminator.se" }

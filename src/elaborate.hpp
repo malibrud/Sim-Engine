@@ -321,6 +321,10 @@ private:
         const ast::LogBlock* block;
         const Source* src;
     };
+    struct InputsLayer {
+        const ast::InputsBlock* block;
+        const Source* src;
+    };
     void resolve_record(const std::vector<RecordLayer>& layers, Model& m);
     // §13.5 — one `path;` or `-path;` since the last `clear;`. A path is
     // resolved as it is read; a pattern (`wash.aout.*`, `bw.state.w1[*]`)
@@ -336,6 +340,8 @@ private:
     // The picks as rows of the table: Model::record's columns and signals.
     void select_record(Model& m);
     void resolve_log(const std::vector<LogLayer>& layers, Model& m);
+    // §13.8 — the inputs file, and the root inputs that hold between its rows.
+    void resolve_inputs_file(const std::vector<InputsLayer>& layers, Model& m);
     // §14.1 — every recordable channel, and the selection as rows of them.
     void build_channels(const Source& src, Model& m);
     // §13.3 — `sim.duration` and its kin, from a settings source.

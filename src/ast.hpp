@@ -542,10 +542,17 @@ struct LogBlock {
     Loc loc;
 };
 
-// §13.8 — the inputs body: one key, `file`, and a later line replaces an
-// earlier one.
+// §13.8 — the inputs body: the file, a later line replacing an earlier one, and
+// the inputs whose values hold between its rows.
 struct InputsItem {
-    std::string file;
+    enum class Kind {
+        File,      // file = "drive.csv";
+        Hold,      // hold axle_torque;
+        Clear,     // clear;   every hold, and not the file
+    };
+    Kind kind = Kind::File;
+    std::string file;          // File
+    Path path;                 // Hold
     Loc loc;
 };
 
