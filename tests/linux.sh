@@ -12,6 +12,8 @@
 #    models           every emitted model, `build.sh exe`, warning-free
 #    cppfail          the cases that MUST NOT compile still fail, at the .se
 #                     line, naming the confined member and its type
+#    syntax           models too big to build in a suite run, checked by a
+#                     warning-free syntax-only compile with build.sh's flags
 #    Decay            `build.sh test` under AddressSanitizer and UBSan, and the
 #                     release run against exp(-2t)
 #    udp_host.cpp     se.net over loopback, through the POSIX sockets branch
@@ -26,11 +28,12 @@
 #  touched. The compiles run in parallel; the runs do not, since two copies of
 #  udp_host or tcp_host would fight over the same ports.
 #
-#      tests/linux.sh [--cppfail DIR:MEMBER:LEGAL:TYPE]... DIR...
+#      tests/linux.sh [--cppfail DIR:MEMBER:LEGAL:TYPE]... [--syntax DIR]... DIR...
 #
 #  DIRs are relative to the checkout. A --cppfail DIR must fail to compile,
 #  naming MEMBER on TYPE, and must not mention LEGAL (the member on the next
-#  line, which has to keep working). The output is run.ps1's: one `ok` or
+#  line, which has to keep working). A --syntax DIR is only parsed and checked,
+#  never built. The output is run.ps1's: one `ok` or
 #  `FAIL` line per check per compiler, and the compiler's text after a FAIL.
 #  Exit status 0 means every check passed.
 #
@@ -69,6 +72,15 @@ if [ "${1:-}" = --job ]; then
             copy_model "$dir" "$t"
             (cd "$t" && CXX=$cxx sh ./build.sh exe) >"$res/$name.log" 2>&1
             echo $? >"$res/$name.rc" ;;
+        syntax)
+            name=$(basename "$dir")
+            t=$work/$cxx/$name
+            copy_model "$dir" "$t"
+            # build.sh's flags, but no code generated: the model's own file
+            # and main.cpp, not the C interface's.
+            (cd "$t" && $cxx -std=c++20 -Wall -Wextra -fsyntax-only main.cpp \
+                $(ls *.cpp | grep -v -e '^main\.cpp$' -e '_c\.cpp$')) >"$res/$name.log" 2>&1
+            echo $? >"$res/$name.rc" ;;
     esac
     exit 0
 fi
@@ -76,9 +88,11 @@ fi
 # ---- arguments --------------------------------------------------------------
 models=()
 cppfail=()
+syntax=()
 while [ $# -gt 0 ]; do
     case $1 in
         --cppfail) shift; cppfail+=("$1") ;;
+        --syntax)  shift; syntax+=("$1") ;;
         *) models+=("$1") ;;
     esac
     shift
@@ -110,6 +124,7 @@ mkdir -p "$work"
         echo "sec $cxx -"
         for d in "${models[@]}"; do echo "model $cxx $d"; done
         for c in "${cppfail[@]}"; do echo "model $cxx ${c%%:*}"; done
+        for d in "${syntax[@]}"; do echo "syntax $cxx $d"; done
     done
 } | xargs -P "$(nproc)" -L 1 bash "$0" --job
 
@@ -145,6 +160,16 @@ for cxx in $compilers; do
         bad "$cxx" "${#broken[@]} of ${#models[@]} models did not compile clean: ${broken[*]}"
         for n in "${broken[@]}"; do echo "--- $n"; cat "$res/$n.log"; done
     fi
+
+    for d in "${syntax[@]}"; do
+        n=$(basename "$d")
+        if clean "$res/$n"; then
+            ok "$cxx" "$n passes a syntax-only compile clean"
+        else
+            bad "$cxx" "$n did not pass a syntax-only compile clean"
+            cat "$res/$n.log"
+        fi
+    done
 
     # The must-fail cases. g++ quotes with U+2018/U+2019 and clang++ with
     # apostrophes, and g++ adds "did you mean 'x'?", which can name the very

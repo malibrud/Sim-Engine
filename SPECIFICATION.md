@@ -2300,8 +2300,11 @@ code. The list is C++20's keywords and alternative tokens — `class`, `int`,
 **An instance name is exempt.** It is a path segment, and nothing in a body
 names it; it reaches C++ only through an identifier the generator makes from the
 path, which steps around a keyword itself (`delete` becomes `delete_`), as I5
-says generated identifiers are its business. `node delete : Valve {};` is
-legal, and `delete.y` records under that name.
+says generated identifiers are its business. It steps around the names the
+generated class uses for itself the same way, so `x`, `time` and `record` are
+instance names like any other, and one beginning `se_`, the prefix the
+generator keeps for itself, gets `leaf_` in front. `node delete : Valve {};`
+is legal, and `delete.y` records under that name.
 
 ### 6.12 Consistency rules
 

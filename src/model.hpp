@@ -58,7 +58,10 @@ inline bool is_cpp_keyword(const std::string& n) {
 // headers `se.net` includes.
 //
 // A new member of Sim::Impl, or a new local in a function that names leaves,
-// belongs in this list.
+// belongs in this list, unless it begins `se_`, which the generator keeps for
+// itself wholesale (elaborate.cpp). tests/run.ps1 names instances after every
+// identifier in the generated Sim::Impl and compiles them, so a name missing
+// here fails the suite.
 inline bool is_generated_name(const std::string& n) {
     static const std::set<std::string> taken = {
         "a", "accept_settings", "apply_initial_conditions", "assign", "bind",

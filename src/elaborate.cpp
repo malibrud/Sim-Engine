@@ -3611,7 +3611,13 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
     // rule the user has to know about.
     //
     // A leaf `c` also owns `c_next` and `c_der`, the views its `next()` and
-    // `derivative()` write through, so all three have to be free.
+    // `derivative()` write through, so all three have to be free: of the other
+    // leaves, and of the generator's own names, since a leaf `seed` would
+    // otherwise bring a view `seed_next` into a class with a function by that
+    // name.
+    auto reserved = [](const std::string& id) {
+        return is_cpp_keyword(id) || is_generated_name(id) || id.compare(0, 3, "se_") == 0;
+    };
     std::set<std::string> used;
     for (Leaf& leaf : m.leaves) {
         // The root itself may be a leaf, in which case its model path is empty
@@ -3621,9 +3627,16 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
         // anything, so a C++ keyword is legal there (§6.11), and so is a name
         // the generated class uses for itself. The identifier simply steps
         // around it: `delete` at the root becomes `delete_`, and `x` `x_`.
-        if (is_cpp_keyword(base) || is_generated_name(base)) base += "_";
+        // Every name the generator makes up for itself begins `se_`, a prefix
+        // no suffix can get out of, so such a leaf is `leaf_se_run_` instead.
+        // So is `se` itself: `se_next` and every `se_<n>` begin `se_` too, and
+        // the search below would never find one free.
+        if ((base + "_").compare(0, 3, "se_") == 0) base = "leaf_" + base;
+        else if (reserved(base)) base += "_";
         auto taken = [&](const std::string& id) {
-            return used.count(id) || used.count(id + "_next") || used.count(id + "_der");
+            for (const std::string& v : {id, id + "_next", id + "_der"})
+                if (used.count(v) || reserved(v)) return true;
+            return false;
         };
         leaf.ident = base;
         for (int n = 1; taken(leaf.ident); ++n) leaf.ident = base + "_" + std::to_string(n);
