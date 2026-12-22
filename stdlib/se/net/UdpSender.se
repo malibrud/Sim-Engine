@@ -23,8 +23,19 @@
 // reason, and the first success after it one info line. A model that needs to
 // know its peer is there listens for replies, which is UdpClient.
 //
+// AN EMPTY PAYLOAD SENDS NOTHING. On a step the rate picks, a 0-byte `payload`
+// puts no datagram on the wire, so an encoder upstream can stay silent by
+// publishing an empty buffer, with no extra flag to wire. The rate's schedule
+// does not move: the next step it picks sends whatever `payload` holds then.
+// UDP itself allows an empty datagram; this node never sends one.
+//
 // The socket is bound to whatever port the system picks, so two senders in
 // one model never collide.
+//
+// `enabled = 0` switches the node off. `init()` still checks every setting, so
+// a sender switched off is one that would run when switched back on, but it
+// opens no socket and looks up no name, one info line says so, and `next()`
+// sends nothing.
 package se.net;
 
 node UdpSender {
@@ -32,6 +43,7 @@ node UdpSender {
         host: string(64) = "127.0.0.1";   // an IPv4 address or a name
         port: int(-);                     // 1..65535
         rate: double(Hz) = sample_rate;   // datagrams a second, on average
+        enabled: bool = 1;                // 0: open no socket, send nothing
     }
 
     inputs { payload: buffer; }           // the datagram, all of it
@@ -61,18 +73,23 @@ node UdpSender {
             sim.abort("UdpSender has no host to send to");
             return;
         }
+        var.failing = false;
+        if (!param.enabled) {
+            log.info("UDP sender to {}:{} is disabled", param.host, param.port);
+            return;
+        }
         if (!sock.open(0) || !sock.resolve(param.host.c_str(), param.port, to)) {
             log.error("cannot send to {}:{}: {}", param.host, param.port, sock.error_text());
             sim.abort(se_rt::format("cannot send to {}:{}: {}", param.host, param.port,
                                     sock.error_text()));
             return;
         }
-        var.failing = false;
         log.info("sending to {} ({}):{} at {} Hz", param.host,
                  se_net_detail::UdpSocket::address(to), param.port, param.rate);
     }
 
     next(payload) {
+        if (!param.enabled) return;
         // Step k sends when the count of datagrams owed by then, floor(k * r),
         // has gone up since step k - 1; step 0 always sends. The 1e-9 keeps a
         // product that should be a whole number, 10 * 0.3 say, from landing just
@@ -83,6 +100,7 @@ node UdpSender {
             const double then = std::floor(static_cast<double>(k - 1) * var.per_step + 1e-9);
             if (now == then) return;
         }
+        if (in.payload.size() == 0) return;   // silent: no empty datagrams
         if (!sock.send_to(to, in.payload.data(), in.payload.size())) {
             if (!var.failing)
                 log.warn("send to {}:{} failed: {}", param.host, param.port, sock.error_text());

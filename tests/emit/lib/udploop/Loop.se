@@ -2,7 +2,8 @@
 // a rate the 1 kHz model does not divide evenly, and a client talks to a
 // server that echoes whatever arrives back to whoever sent it. Decoders turn
 // each received datagram back into the counter, so tests/emit/udp_host.cpp
-// can read through handles what crossed the wire.
+// can read through handles what crossed the wire. A third pair is a sender fed
+// an empty payload and a receiver that should hear nothing from it.
 package udploop;
 
 // The counter, as four little-endian bytes. Registered: next() counts, and
@@ -37,6 +38,13 @@ node Decode {
     }
 }
 
+// A payload that is always empty: the encoder with nothing to say.
+node Empty {
+    outputs { payload: buffer(4); }
+
+    output() { out.payload.resize(0); }
+}
+
 // True on the step a datagram arrived.
 node Fresh {
     inputs  { status: se.net.RxStatus; }
@@ -52,6 +60,9 @@ node Loop {
         node rx      : se.net.UdpReceiver { port = 47002; };
         node cli     : se.net.UdpClient   { host = "localhost"; port = 47003; local_port = 47004; };
         node srv     : se.net.UdpServer   { port = 47003; };
+        node nil     : Empty;
+        node tx0     : se.net.UdpSender   { port = 47005; };
+        node rx0     : se.net.UdpReceiver { port = 47005; };
         node fresh   : Fresh;
         node dec_rx  : Decode;
         node dec_cli : Decode;
@@ -64,5 +75,6 @@ node Loop {
         srv.data --> srv.payload, dec_srv.b;
         srv.status --> fresh.status;
         fresh.fresh --> srv.send;
+        nil.payload --> tx0.payload;
     }
 }

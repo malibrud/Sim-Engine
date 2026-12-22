@@ -1,7 +1,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  se.net over loopback, against the generated UdpLoop: a UdpSender streaming
-//  to a UdpReceiver, and a UdpClient talking to a UdpServer that echoes what
-//  it receives back to whoever sent it.
+//  to a UdpReceiver, a UdpClient talking to a UdpServer that echoes what it
+//  receives back to whoever sent it, and a UdpSender fed an empty payload,
+//  with a UdpReceiver on its port.
 //
 //  What a host can rely on:
 //
@@ -14,8 +15,14 @@
 //       and `peer_port` its port, and before anyone has written both are
 //       empty and the server sends nothing.
 //    4. A sender with no host, a sender faster than the model, a port out of
-//       range, and a server on a port already taken all stop the run at
-//       init().
+//       range, a max_drain of 0, and a server on a port already taken all
+//       stop the run at init().
+//    5. `enabled = 0` switches a node off: it opens no socket, so a run with
+//       every node off starts while another holds every port, and it sends
+//       and receives nothing, with an age of 0. It still checks its
+//       settings: a port out of range stops a run even with the node off.
+//    6. A sender's empty payload puts nothing on the wire: the receiver on
+//       its port hears nothing all run.
 //
 //  Built and run by tests/run.ps1, from the emitted UdpLoop directory. Exit
 //  status 0 means every check passed.
@@ -68,7 +75,10 @@ int main() {
         const int srv = sim.channel_handle("dec_srv.out.v");
         const int peer = sim.channel_handle("srv.out.peer");
         const int port = sim.channel_handle("srv.out.peer_port");
-        check(k >= 0 && rx >= 0 && cli >= 0 && srv >= 0 && peer >= 0 && port >= 0,
+        const int rx0_count = sim.channel_handle("rx0.out.count");
+        const int rx0_status = sim.channel_handle("rx0.out.status");
+        check(k >= 0 && rx >= 0 && cli >= 0 && srv >= 0 && peer >= 0 && port >= 0 &&
+                  rx0_count >= 0 && rx0_status >= 0,
               "every channel takes a handle: " + std::string(sim.error()));
         check(sim.init(), "init: " + std::string(sim.error()));
 
@@ -83,17 +93,24 @@ int main() {
         // the receiver shows are the steps the sender sent on.
         std::vector<int> got;
         bool in_order = true;
+        int empties = 0;   // what reached rx0 from the empty sender: 6
+        bool rx0_quiet = true;
         while (!sim.done()) {
             // Loopback is fast but not instant: give each datagram a moment to
             // land before the next tick drains the socket.
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             sim.tick();
+            empties += static_cast<int>(sim.read(rx0_count));
+            if (sim.read(rx0_status) != static_cast<double>(se::net::RxStatus::NO_DATA))
+                rx0_quiet = false;
             const int v = static_cast<int>(sim.read(rx));
             if (v < 0) continue;
             if (!got.empty() && v < got.back()) in_order = false;
             if (got.empty() || v != got.back()) got.push_back(v);
         }
         const int sent = static_cast<int>(sim.read(k));
+        check(empties == 0 && rx0_quiet, "an empty payload sends nothing: " +
+                                             std::to_string(empties) + " datagrams reached rx0");
         check(in_order, "the receiver's counter never goes backwards");
         std::string off_rate;
         for (const int v : got)
@@ -156,6 +173,14 @@ int main() {
         sim.finish();
     }
     {
+        Sim sim;
+        sim.log_capture(true);
+        check(sim.set("rx.max_drain", 0.0), "a max_drain of 0 is an int");
+        check(!sim.init(), "but the receiver refuses it");
+        check(has(sim.error(), "max_drain > 0 at rx"), "as a contract: " + std::string(sim.error()));
+        sim.finish();
+    }
+    {
         Sim first;
         first.log_capture(true);
         check(first.init(), "a first run binds the ports");
@@ -166,6 +191,71 @@ int main() {
                                                              std::string(second.error()));
         second.finish();
         first.finish();
+    }
+
+    // ── 5: enabled = 0 ───────────────────────────────────────────────────────
+    const char* const all[] = {"tx", "rx", "cli", "srv", "tx0", "rx0"};
+    {
+        Sim first;
+        first.log_capture(true);
+        check(first.init(), "a first run binds the ports");
+        Sim off;
+        off.log_capture(true);
+        for (const char* n : all)
+            check(off.set((std::string(n) + ".enabled").c_str(), 0.0),
+                  std::string(n) + ".enabled takes 0");
+        // Handles before init(): one taken later reads NaN until it is sampled.
+        const int rx = off.channel_handle("dec_rx.out.v");
+        const int cli = off.channel_handle("dec_cli.out.v");
+        const int srv = off.channel_handle("dec_srv.out.v");
+        const int peer = off.channel_handle("srv.out.peer_port");
+        struct Rx { int age, status, count; };
+        std::vector<Rx> rxs;
+        for (const char* n : {"rx", "cli", "srv", "rx0"}) {
+            const std::string node(n);
+            rxs.push_back({off.channel_handle((node + ".out.age").c_str()),
+                           off.channel_handle((node + ".out.status").c_str()),
+                           off.channel_handle((node + ".out.count").c_str())});
+        }
+        check(off.init(), "a run with every node off binds nothing, so it starts while another "
+                          "holds the ports: " + std::string(off.error()));
+        const double no_data = static_cast<double>(se::net::RxStatus::NO_DATA);
+        bool aged = false, stirred = false;
+        for (int i = 0; i < 50; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            off.tick();
+            first.tick();   // the first run's traffic stays on its own sockets
+            for (const Rx& r : rxs) {
+                if (off.read(r.age) != 0.0) aged = true;
+                if (off.read(r.status) != no_data || off.read(r.count) != 0.0) stirred = true;
+            }
+        }
+        check(!aged, "a node switched off reports an age of 0 on every tick");
+        check(!stirred, "and NO_DATA with a count of 0, never ERROR");
+        check(off.read(rx) == -1.0 && off.read(cli) == -1.0 && off.read(srv) == -1.0,
+              "nothing was received");
+        check(off.read(peer) == 0.0, "the server has no peer");
+        check(off.finish() == 0, "a clean run");
+        std::string log;
+        Sim::LogLine line;
+        while (off.log_next(line)) log += line.text + "\n";
+        for (const char* says : {"UDP sender to 127.0.0.1:47002 is disabled",
+                                 "UDP receiver on port 47002 is disabled",
+                                 "UDP client to localhost:47003 is disabled",
+                                 "UDP server on port 47003 is disabled"})
+            check(has(log, says), std::string("the log says \"") + says + "\":\n" + log);
+        check(!has(log, "failed"), "and nothing tried a socket it never opened:\n" + log);
+        first.finish();
+    }
+    {
+        Sim sim;
+        sim.log_capture(true);
+        check(sim.set("srv.enabled", 0.0) && sim.set("srv.port", 70000.0),
+              "a server switched off, on a port out of range");
+        check(!sim.init(), "still has its settings checked");
+        check(has(sim.error(), "1 <= port <= 65535 at srv"), "as a contract: " +
+                                                             std::string(sim.error()));
+        sim.finish();
     }
 
     if (failures == 0) std::printf("udp_host: all checks passed\n");

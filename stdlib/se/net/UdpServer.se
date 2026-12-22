@@ -25,12 +25,18 @@
 // program as a server; on Windows that shows the firewall's prompt the first
 // time each executable runs, and loopback traffic is delivered whatever is
 // chosen there.
+//
+// `enabled = 0` switches the node off. `init()` still checks every setting,
+// but it binds no socket, so the port stays free, and one info line says so.
+// Nothing is sent, and the outputs hold what they are before anyone has
+// written, with an `age` of 0.
 package se.net;
 
 node UdpServer {
     settings {
         port:      int(-);                    // 1..65535
-        max_drain: int(-) = 64;               // datagrams taken per step, at most
+        max_drain: int(-) = 64;               // datagrams taken per step, at most; > 0
+        enabled:   bool = 1;                  // 0: open no socket, send and receive nothing
     }
 
     inputs {
@@ -65,23 +71,34 @@ node UdpServer {
     }
 
     init() {
+        var.st = RxStatus::NO_DATA;
+        var.n = 0;
+        var.t_last = sim.time();
+        var.who_port = 0;
+        var.failing = false;
         if (!sim.require(param.port >= 1 && param.port <= 65535, "1 <= port <= 65535",
-                         static_cast<double>(param.port)))
+                         static_cast<double>(param.port)) ||
+            !sim.require(param.max_drain > 0, "max_drain > 0",
+                         static_cast<double>(param.max_drain)))
             return;
+        if (!param.enabled) {
+            log.info("UDP server on port {} is disabled", param.port);
+            return;
+        }
         if (!sock.open(param.port)) {
             log.error("cannot serve on UDP port {}: {}", param.port, sock.error_text());
             sim.abort(se_rt::format("UDP port {} is not available: {}", param.port,
                                     sock.error_text()));
             return;
         }
-        var.st = RxStatus::NO_DATA;
-        var.t_last = sim.time();
-        var.who_port = 0;
-        var.failing = false;
         log.info("serving on UDP port {}", param.port);
     }
 
     next(payload, send) {
+        if (!param.enabled) {
+            next.seq = state.seq;
+            return;
+        }
         const RxStatus was = var.st;
         RxStatus st = RxStatus::NO_DATA;
         int taken = 0;
@@ -126,7 +143,7 @@ node UdpServer {
         if (var.n > 0) out.data = var.rx;
         out.status    = var.st;
         out.count     = var.n;
-        out.age       = sim.time() - var.t_last;
+        out.age       = param.enabled ? sim.time() - var.t_last : 0.0;
         out.peer      = var.who;
         out.peer_port = var.who_port;
     }

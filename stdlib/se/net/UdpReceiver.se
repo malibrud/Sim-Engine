@@ -33,6 +33,12 @@
 // time each executable runs; loopback traffic is delivered whatever is chosen
 // there.
 //
+// `enabled = 0` switches the node off. `init()` still checks every setting,
+// but it binds no socket, so the port stays free for whatever else wants it,
+// and one info line says so. The outputs hold what they are before any
+// datagram: empty `data`, `NO_DATA`, a `count` of 0, and an `age` of 0, not a
+// growing one, since nothing is being waited for.
+//
 // The data output is copied from the staging var only on the tick after a
 // datagram arrived. An output not written keeps its value, which is the latch.
 package se.net;
@@ -40,7 +46,8 @@ package se.net;
 node UdpReceiver {
     settings {
         port:      int(-);           // 1..65535
-        max_drain: int(-) = 64;      // datagrams taken per step, at most
+        max_drain: int(-) = 64;      // datagrams taken per step, at most; > 0
+        enabled:   bool = 1;         // 0: open no socket, receive nothing
     }
 
     outputs {
@@ -65,21 +72,32 @@ node UdpReceiver {
     }
 
     init() {
+        var.st = RxStatus::NO_DATA;
+        var.n = 0;
+        var.t_last = sim.time();
         if (!sim.require(param.port >= 1 && param.port <= 65535, "1 <= port <= 65535",
-                         static_cast<double>(param.port)))
+                         static_cast<double>(param.port)) ||
+            !sim.require(param.max_drain > 0, "max_drain > 0",
+                         static_cast<double>(param.max_drain)))
             return;
+        if (!param.enabled) {
+            log.info("UDP receiver on port {} is disabled", param.port);
+            return;
+        }
         if (!sock.open(param.port)) {
             log.error("cannot receive on UDP port {}: {}", param.port, sock.error_text());
             sim.abort(se_rt::format("UDP port {} is not available: {}", param.port,
                                     sock.error_text()));
             return;
         }
-        var.st = RxStatus::NO_DATA;
-        var.t_last = sim.time();
         log.info("receiving on UDP port {}", param.port);
     }
 
     next() {
+        if (!param.enabled) {
+            next.seq = state.seq;
+            return;
+        }
         const RxStatus was = var.st;
         RxStatus st = RxStatus::NO_DATA;
         int taken = 0;
@@ -111,6 +129,6 @@ node UdpReceiver {
         if (var.n > 0) out.data = var.rx;
         out.status = var.st;
         out.count  = var.n;
-        out.age    = sim.time() - var.t_last;
+        out.age    = param.enabled ? sim.time() - var.t_last : 0.0;
     }
 }

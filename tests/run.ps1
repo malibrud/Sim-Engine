@@ -3264,8 +3264,9 @@ if (-not $cl) {
     # se.net over loopback. tests/emit/udp_host.cpp runs UdpLoop: a UdpSender
     # streaming to a UdpReceiver, and a UdpClient talking to a UdpServer that
     # echoes back to whoever wrote. It checks what crossed, who the server's
-    # peer is, and the three faults that stop a run at init(). Ports 47002 to
-    # 47004 on 127.0.0.1.
+    # peer is, the faults that stop a run at init(), that enabled = 0 switches
+    # a node off, and that an empty payload sends nothing. Ports 47002 to 47005
+    # on 127.0.0.1.
     if ($emitDirs.ContainsKey('UdpLoop')) {
         $udpDir = $emitDirs['UdpLoop']
         Copy-Item (Join-Path $root 'tests\emit\udp_host.cpp') $udpDir -Force
