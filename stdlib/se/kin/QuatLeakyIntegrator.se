@@ -86,7 +86,7 @@ node QuatLeakyIntegrator {
     }
 
     states {
-        continuous qw: double(-) = 1.0;   // identity
+        continuous qw: double(-) = 1.0;   // with the other three at 0, no rotation (the identity)
         continuous qx: double(-) = 0.0;
         continuous qy: double(-) = 0.0;
         continuous qz: double(-) = 0.0;

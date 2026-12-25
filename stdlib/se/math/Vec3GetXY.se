@@ -1,3 +1,4 @@
+// The X and Y components of a vector, as a `Vec2`; Z is dropped.
 package se.math;
 
 use se.math;

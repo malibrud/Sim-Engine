@@ -1,3 +1,4 @@
+// Two scalars -> `Vec2`. The inverse of `se.math.Split2`.
 package se.math;
 
 use se.math;

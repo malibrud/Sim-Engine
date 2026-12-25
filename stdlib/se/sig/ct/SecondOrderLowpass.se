@@ -53,7 +53,7 @@ node SecondOrderLowpass {
         der.wd = in.x - var.a1 * state.wd - var.a0 * state.w;
     }
 
-    output(x) {
+    output() {
         out.y  = var.b0 * state.w;
         out.yd = var.b0 * state.wd;
     }

@@ -1,3 +1,5 @@
+// `Vec2` -> two scalars, so that each can meet a scalar block: the
+// two-component form of `se.math.Split3`.
 package se.math;
 
 use se.math;
