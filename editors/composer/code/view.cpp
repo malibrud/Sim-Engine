@@ -1,0 +1,100 @@
+#pragma once
+// What the drawing shows and from where: the camera, the hover, the selection, and the one
+// scale and offset that turn the grid units of graph.h into pixels.
+#include "graph.h"
+#include "layout.cpp"
+#include "ui.cpp"
+
+enum WireStyle { WIRE_ROUNDED, WIRE_CURVED, WIRE_SQUARE, WIRE_STYLES };
+enum GridStyle { GRID_DOTS, GRID_LINES, GRID_NONE, GRID_STYLES };
+static const char *WIRE_NAMES[] = { "Wires: rounded", "Wires: curved", "Wires: square" };
+static const char *GRID_NAMES[] = { "Grid: dots", "Grid: lines", "Grid: off" };
+
+static const float MIN_ZOOM = 0.004f;
+static const float NAMES_ONLY = 9.5f;       // pixels per unit below which a block is only its name
+
+struct Camera { V2 at; float zoom; };       // `at`: the grid point in the middle of the view
+// A stretch of a wire. `from`: how far along the wire it begins, which is where its dashes count from.
+struct PathPart { Array<V2> pts; Array<bool> square; float from; };     // square: a corner on a branch, not to be rounded
+struct WirePath
+{
+    PathPart whole;                         // for hit tests and highlights
+    PathPart own;                           // without what an earlier wire of its net draws
+    PathPart trunk, tail;                   // a dashed line: what it shares with a solid one, and the rest
+    Rect box;
+};
+struct Dot { V2 at; int net; int group; bool setting; };        // group: whose edge it sits on, or -1 for a branch
+struct Canvas
+{
+    const Doc *built_for;                   // `paths` and `dots` belong to this doc and style
+    int       built_style;
+    Arena     arena;
+    WirePath *paths;
+    Array<Dot> dots;                        // a net's dots are next to each other
+
+    Camera cam, to;
+    bool   anchored;                        // a wheel zoom keeps `anchor_world` under `anchor`
+    V2     anchor, anchor_world;
+    Rect   view;
+    bool   panning;
+
+    int    wire_style, grid_style;
+    int    hot_item, hot_port, hot_wire, hot_group;     // -1: none; a port is index*2, +1 for an output
+    int    hot_slot, hot_state;                         // the row of a setting or a state
+    int    sel_item, sel_wire, sel_group;               // one of them at most
+    float  fade;                            // 0..1 as the unselected part dims
+};
+static Canvas g_canvas;
+
+static float unit_px( float zoom ) { return T().grid_px * g_ui.scale * zoom; }
+static V2 to_screen( V2 p ) { return rect_mid( g_canvas.view ) + ( p - g_canvas.cam.at ) * unit_px( g_canvas.cam.zoom ); }
+static V2 to_world( V2 p )  { return ( p - rect_mid( g_canvas.view ) ) * ( 1 / unit_px( g_canvas.cam.zoom ) ) + g_canvas.cam.at; }
+static Rect screen_rect( Rect r )           // on whole pixels, so that edges are sharp
+{
+    V2 a = to_screen( { r.x0, r.y0 } ), b = to_screen( { r.x1, r.y1 } );
+    return { floorf( a.x ), floorf( a.y ), floorf( b.x ), floorf( b.y ) };
+}
+static Rect item_rect( const Item& i )   { return { i.x, i.y, i.x + i.w, i.y + i.h }; }
+static Rect group_rect( const Group& g ) { return { g.x, g.y, g.x + g.w, g.y + g.h }; }
+
+static void canvas_select( int item, int wire = -1, int group = -1 )
+{
+    g_canvas.sel_item  = item;
+    g_canvas.sel_wire  = wire;
+    g_canvas.sel_group = group;
+}
+static void canvas_clear_selection() { canvas_select( -1 ); }
+static void canvas_cool()
+{
+    Canvas *c = &g_canvas;
+    c->hot_item = c->hot_port = c->hot_wire = c->hot_group = c->hot_slot = c->hot_state = -1;
+}
+static void canvas_reset()
+{
+    canvas_cool();
+    canvas_clear_selection();
+    g_canvas.built_for = nullptr;
+}
+// `side` keeps that many pixels free at the left and right, for names written outside.
+static void canvas_frame_rect( Rect r, float max_zoom, bool jump, float side = 0 )
+{
+    Canvas *c = &g_canvas;
+    if ( rect_w( c->view ) < 10 || rect_h( c->view ) < 10 ) return;
+    float base = unit_px( 1 );
+    float z = min_of( max_of( rect_w( c->view ) - 2 * side, 50.f ) / ( ( rect_w( r ) + 3 ) * base ), rect_h( c->view ) / ( ( rect_h( r ) + 3 ) * base ) );
+    c->to = { rect_mid( r ), clamp_of( z, MIN_ZOOM, max_zoom ) };
+    c->anchored = false;
+    if ( jump ) c->cam = c->to;
+}
+static void canvas_show_item( const Doc *d, int item )
+{
+    Canvas *c = &g_canvas;
+    canvas_select( item );
+    c->to = { rect_mid( item_rect( d->items[item] ) ), clamp_of( c->cam.zoom, 0.8f, 1.6f ) };
+    c->anchored = false;
+}
+static void canvas_show_group( const Doc *d, int group )
+{
+    canvas_select( -1, -1, group );
+    canvas_frame_rect( group_rect( d->groups[group] ), 1.5f, false );
+}

@@ -566,6 +566,7 @@ powershell -File tools\nodetest.ps1         # just the node `tests { }` sections
 | `tools/nodetest.ps1` | Emit, build and run node tests |
 | `stdlib/` | The standard library (`se.*`) |
 | `examples/` | The drivetrain and washout examples |
+| `editors/composer/` | Composer: a native Windows viewer for `.se` composites, a prototype ([README](editors/composer/README.md)) |
 | `editors/vscode/` | VS Code syntax highlighting for `.se`, `.sim` and `.settings`, and its install script |
 | `tests/ok/`, `tests/err/` | Files that must parse cleanly, and files that must be diagnosed, each against `.expected` |
 | `tests/emit/` | `.sim` files run through the whole pipeline, with manifest and topology goldens, hand-written hosts, and the numerical checks |

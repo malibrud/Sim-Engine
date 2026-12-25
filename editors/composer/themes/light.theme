@@ -1,0 +1,75 @@
+// The light theme: soft greys, nothing near white. See dark.theme for what each line means.
+
+dark          = 0
+
+window_bg     = #b9bdc2
+panel_bg      = #d2d5d8
+panel_header  = #c8cccf
+panel_line    = #b3b8bd
+text          = #23272c
+text_muted    = #535a63
+accent        = #1c67a8
+hover         = #00000010
+press         = #0000001c
+field_bg      = #dfe1e3
+tooltip_bg    = #e2e4e6
+warn          = #85490a
+error         = #ad2b30
+
+canvas_bg     = #d9dbdd
+grid          = #0000001a
+grid_dot      = #0000003c
+group_bg      = #2f4a6a0c
+group_line    = #aab1b9
+group_text    = #4d5661
+block_bg      = #e6e8e9
+block_header  = #dadddf
+block_line    = #969ea8
+block_text    = #1d2126
+type_text     = #535b65
+text_value    = #6b5200      // what is said about a member, everywhere: its value,
+text_unit     = #736321      // the unit that goes with it,
+text_type     = #0f6a66      // its type,
+text_state    = #6b47b0      // and for a state, which kind
+port_text     = #363d45
+port          = #69727d
+setting       = #a37a08
+wire_setting  = #a08d4c
+pill_bg       = #e2dcc0
+pill_line     = #b5a970
+pill_text     = #594c14
+frame_bg      = #ffffff14
+frame_line    = #868f9a
+edge_text     = #2a3037
+wire          = #737d89
+wire_in       = #1a66ae
+wire_out      = #1a7a47
+select        = #c0650a
+shadow        = #1c2a3a20
+
+pkg_project   = #7a48b8
+pkg_math      = #2c6fb3
+pkg_sig       = #217f50
+pkg_kin       = #b5631c
+pkg_net       = #b5385a
+pkg_text      = #ffffff      // on top of any of those
+
+ui_size       = 14
+small_size    = 12.5
+mono_size     = 13
+row_height    = 24
+pad           = 8
+ui_radius     = 4
+text_gamma    = 0.75
+grid_px       = 20
+grid_dot_size = 2
+block_radius  = 5
+block_border  = 1
+block_shadow  = 7
+header_stripe = 3
+wire_width    = 1.6
+wire_radius   = 8
+port_size     = 6
+fade_others   = 0.28
+tip_delay_ms  = 350
+anim_ms       = 55

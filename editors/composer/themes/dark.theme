@@ -1,0 +1,81 @@
+// The dark theme. Save this file with the composer open and it changes at once.
+// Colors are #rrggbb or #rrggbbaa; sizes are pixels at 100% display scaling.
+// Anything left out keeps the built-in value.
+
+dark          = 1
+
+// Window and panels
+window_bg     = #111317
+panel_bg      = #1b1e23
+panel_header  = #21252b
+panel_line    = #2e333b
+text          = #d9dde3
+text_muted    = #8a929e
+accent        = #5aa9e6
+hover         = #ffffff12
+press         = #ffffff1c
+field_bg      = #14161a
+tooltip_bg    = #2a2f37
+warn          = #e0a458
+error         = #e5686a
+
+// Drawing
+canvas_bg     = #16181c
+grid          = #ffffff14    // grid lines
+grid_dot      = #ffffff38
+group_bg      = #ffffff07
+group_line    = #39404b
+group_text    = #9aa3b0
+block_bg      = #262a31
+block_header  = #2f343d
+block_line    = #474e5b
+block_text    = #eef1f5
+type_text     = #929baa
+text_value    = #ecdc8c      // what is said about a member, everywhere: its value,
+text_unit     = #b3a66b      // the unit that goes with it,
+text_type     = #6cc5bd      // its type,
+text_state    = #b9a5ec      // and for a state, which kind
+port_text     = #b4bcc8
+port          = #8b95a5
+setting       = #d9b04c      // the square beside a setting
+wire_setting  = #8a7a4a      // its line, solid to an input, dashed to a setting
+pill_bg       = #2b2a22      // constants
+pill_line     = #5d5840
+pill_text     = #d8cf9f
+frame_bg      = #ffffff05    // the composite, and the names around its edge
+frame_line    = #5c6573
+edge_text     = #d3dae3
+wire          = #77818f
+wire_in       = #6fb3f2      // feeds the block under the mouse
+wire_out      = #74d39a      // fed by it
+select        = #f2b35c
+shadow        = #00000055
+
+// Block color by package
+pkg_project   = #c49bf0
+pkg_math      = #6fb3f2
+pkg_sig       = #74d39a
+pkg_kin       = #f0a868
+pkg_net       = #ef7f9c
+pkg_text      = #14171c      // on top of any of those
+
+// Sizes
+ui_size       = 14
+small_size    = 12.5
+mono_size     = 13
+row_height    = 24
+pad           = 8
+ui_radius     = 4
+text_gamma    = 0.85         // lower is bolder
+grid_px       = 20           // one grid unit at 100% zoom
+grid_dot_size = 2
+block_radius  = 5
+block_border  = 1
+block_shadow  = 8
+header_stripe = 3
+wire_width    = 1.6
+wire_radius   = 8
+port_size     = 6
+fade_others   = 0.28         // how much of the rest stays visible around a selection
+tip_delay_ms  = 350          // how long the mouse rests before a tooltip
+anim_ms       = 55           // 0 turns movement off

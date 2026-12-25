@@ -1,0 +1,343 @@
+#pragma once
+#include "os.h"
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <commdlg.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+
+struct OS_State
+{
+    HWND     window;
+    FrameFn *frame;
+    HCURSOR  cursor;
+    OS_Event events[256];
+    int      event_count;
+    bool     in_frame;
+    bool     fake_input;            // the tests move their own mouse
+    V2       fake_mouse;
+};
+static OS_State g_os;
+
+static void to_wide( const char *s, wchar_t *out, int cap )
+{
+    if ( !MultiByteToWideChar( CP_UTF8, 0, s, -1, out, cap ) ) out[0] = 0;
+}
+static void to_utf8( const wchar_t *s, char *out, int cap )
+{
+    if ( !WideCharToMultiByte( CP_UTF8, 0, s, -1, out, cap, nullptr, nullptr ) ) out[0] = 0;
+}
+
+int os_mods()
+{
+    if ( g_os.fake_input ) return 0;
+    int m = 0;
+    if ( GetKeyState( VK_CONTROL ) < 0 ) m |= MOD_CTRL;
+    if ( GetKeyState( VK_SHIFT ) < 0 )   m |= MOD_SHIFT;
+    if ( GetKeyState( VK_MENU ) < 0 )    m |= MOD_ALT;
+    return m;
+}
+
+static OS_Event *add_event( OS_EventKind kind )
+{
+    // A full queue drops the oldest-but-newest slot rather than growing: 256 events in one
+    // frame only happens when the app was stalled.
+    int i = min_of( g_os.event_count, 255 );
+    g_os.event_count = i + 1;
+    OS_Event *e = &g_os.events[i];
+    memset( e, 0, sizeof *e );
+    e->kind = kind;
+    e->mods = os_mods();
+    return e;
+}
+
+static int key_from_vk( WPARAM vk )
+{
+    if ( ( vk >= 'A' && vk <= 'Z' ) || ( vk >= '0' && vk <= '9' ) ) return (int)vk;
+    switch ( vk )
+    {
+        case VK_ESCAPE: return KEY_ESC;       case VK_RETURN: return KEY_ENTER;
+        case VK_TAB:    return KEY_TAB;       case VK_BACK:   return KEY_BACKSPACE;
+        case VK_DELETE: return KEY_DELETE;    case VK_LEFT:   return KEY_LEFT;
+        case VK_RIGHT:  return KEY_RIGHT;     case VK_UP:     return KEY_UP;
+        case VK_DOWN:   return KEY_DOWN;      case VK_HOME:   return KEY_HOME;
+        case VK_END:    return KEY_END;       case VK_PRIOR:  return KEY_PAGEUP;
+        case VK_NEXT:   return KEY_PAGEDOWN;  case VK_F5:     return KEY_F5;
+    }
+    return KEY_NONE;
+}
+
+static void button_event( OS_EventKind kind, int button )
+{
+    add_event( kind )->key = button;
+    if ( kind == EV_MOUSE_UP ) { if ( !( GetKeyState( VK_LBUTTON ) < 0 || GetKeyState( VK_MBUTTON ) < 0 || GetKeyState( VK_RBUTTON ) < 0 ) ) ReleaseCapture(); }
+    else SetCapture( g_os.window );
+}
+
+static LRESULT CALLBACK window_proc( HWND w, UINT msg, WPARAM wp, LPARAM lp )
+{
+    switch ( msg )
+    {
+        case WM_CLOSE:   add_event( EV_CLOSE ); return 0;
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT:
+            ValidateRect( w, nullptr );
+            // Windows runs its own loop while a window edge is dragged, so frames have to
+            // come from here for the content to follow the edge.
+            if ( g_os.frame && !g_os.in_frame ) { g_os.in_frame = true; g_os.frame(); g_os.in_frame = false; }
+            return 0;
+        case WM_SIZE: InvalidateRect( w, nullptr, FALSE ); return 0;
+        case WM_DPICHANGED:
+        {
+            RECT *r = (RECT *)lp;
+            SetWindowPos( w, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE );
+            return 0;
+        }
+        case WM_SETCURSOR:
+            if ( LOWORD( lp ) == HTCLIENT ) { SetCursor( g_os.cursor ); return TRUE; }
+            break;
+        case WM_SYSKEYDOWN:
+            if ( wp == VK_LEFT ) { add_event( EV_BACK ); return 0; }
+            break;
+        case WM_SYSCHAR: return 0;
+        case WM_KEYDOWN: { int k = key_from_vk( wp ); if ( k ) add_event( EV_KEY )->key = k; return 0; }
+        case WM_CHAR:    if ( wp >= 32 && wp != 127 ) add_event( EV_TEXT )->text = (u32)wp; return 0;
+        case WM_LBUTTONDOWN:   button_event( EV_MOUSE_DOWN, MOUSE_LEFT );   return 0;
+        case WM_LBUTTONUP:     button_event( EV_MOUSE_UP, MOUSE_LEFT );     return 0;
+        case WM_LBUTTONDBLCLK: button_event( EV_MOUSE_DOWN, MOUSE_LEFT ); add_event( EV_DOUBLE_CLICK ); return 0;
+        case WM_MBUTTONDOWN:   button_event( EV_MOUSE_DOWN, MOUSE_MIDDLE ); return 0;
+        case WM_MBUTTONUP:     button_event( EV_MOUSE_UP, MOUSE_MIDDLE );   return 0;
+        case WM_RBUTTONDOWN:   button_event( EV_MOUSE_DOWN, MOUSE_RIGHT );  return 0;
+        case WM_RBUTTONUP:     button_event( EV_MOUSE_UP, MOUSE_RIGHT );    return 0;
+        case WM_XBUTTONDOWN:   if ( HIWORD( wp ) == XBUTTON1 ) add_event( EV_BACK ); return TRUE;
+        case WM_MOUSEWHEEL:    add_event( EV_WHEEL )->wheel_y = GET_WHEEL_DELTA_WPARAM( wp ) / 120.f; return 0;
+        case WM_MOUSEHWHEEL:   add_event( EV_WHEEL )->wheel_x = GET_WHEEL_DELTA_WPARAM( wp ) / 120.f; return 0;
+        case WM_DROPFILES:
+        {
+            wchar_t path[1024];
+            if ( DragQueryFileW( (HDROP)wp, 0, path, 1024 ) ) to_utf8( path, add_event( EV_DROP_FILE )->path, 1024 );
+            DragFinish( (HDROP)wp );
+            return 0;
+        }
+    }
+    return DefWindowProcW( w, msg, wp, lp );
+}
+
+bool os_window_open( const char *title, int w, int h, bool visible, FrameFn *frame )
+{
+    SetProcessDpiAwarenessContext( DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 );
+    HINSTANCE inst = GetModuleHandleW( nullptr );
+    WNDCLASSW wc = {};
+    wc.style         = CS_DBLCLKS;
+    wc.lpfnWndProc   = window_proc;
+    wc.hInstance     = inst;
+    wc.hCursor       = LoadCursorW( nullptr, IDC_ARROW );
+    wc.hIcon         = LoadIconW( nullptr, IDI_APPLICATION );
+    wc.lpszClassName = L"se_composer";
+    if ( !RegisterClassW( &wc ) ) return false;
+
+    wchar_t wide[256];
+    to_wide( title, wide, 256 );
+    float scale = GetDpiForSystem() / 96.f;
+    RECT r = { 0, 0, (LONG)( w * scale ), (LONG)( h * scale ) };
+    if ( visible )
+    {
+        RECT work;
+        SystemParametersInfoW( SPI_GETWORKAREA, 0, &work, 0 );
+        r.right  = min_of( r.right, (LONG)( ( work.right - work.left ) * 0.95f ) );
+        r.bottom = min_of( r.bottom, (LONG)( ( work.bottom - work.top ) * 0.92f ) );
+    }
+    AdjustWindowRectExForDpi( &r, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForSystem() );
+    g_os.cursor = wc.hCursor;
+    g_os.window = CreateWindowExW( 0, wc.lpszClassName, wide, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+                                   r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr );
+    if ( !g_os.window ) return false;
+    DragAcceptFiles( g_os.window, TRUE );
+    g_os.frame = frame;
+    return true;
+}
+void *os_window_handle() { return g_os.window; }
+void  os_window_show()   { ShowWindow( g_os.window, SW_SHOW ); }
+void  os_window_title( const char *t ) { wchar_t w[512]; to_wide( t, w, 512 ); SetWindowTextW( g_os.window, w ); }
+void  os_window_size( int *w, int *h ) { RECT r; GetClientRect( g_os.window, &r ); *w = r.right; *h = r.bottom; }
+void  os_window_dark( bool dark ) { BOOL on = dark; DwmSetWindowAttribute( g_os.window, 20 /* immersive dark mode */, &on, sizeof on ); }
+float os_window_scale()  { return GetDpiForWindow( g_os.window ) / 96.f; }
+
+void os_set_cursor( Cursor c )
+{
+    LPCWSTR id = c == CURSOR_HAND ? IDC_HAND : c == CURSOR_TEXT ? IDC_IBEAM : c == CURSOR_SIZE_X ? IDC_SIZEWE
+               : c == CURSOR_SIZE_Y ? IDC_SIZENS : c == CURSOR_MOVE ? IDC_SIZEALL : IDC_ARROW;
+    HCURSOR h = LoadCursorW( nullptr, id );
+    if ( h == g_os.cursor ) return;
+    g_os.cursor = h;
+    if ( os_mouse_in_window() ) SetCursor( h );
+}
+V2 os_mouse()
+{
+    if ( g_os.fake_input ) return g_os.fake_mouse;
+    POINT p;
+    GetCursorPos( &p );
+    ScreenToClient( g_os.window, &p );
+    return { (float)p.x, (float)p.y };
+}
+bool os_mouse_in_window()
+{
+    if ( g_os.fake_input ) return true;
+    POINT p;
+    GetCursorPos( &p );
+    if ( WindowFromPoint( p ) != g_os.window ) return false;
+    ScreenToClient( g_os.window, &p );
+    RECT r;
+    GetClientRect( g_os.window, &r );
+    return PtInRect( &r, p );
+}
+bool os_button_down( int b ) { return GetKeyState( b == MOUSE_LEFT ? VK_LBUTTON : b == MOUSE_MIDDLE ? VK_MBUTTON : VK_RBUTTON ) < 0; }
+
+void os_poll( int wait_ms )
+{
+    if ( wait_ms > 0 ) MsgWaitForMultipleObjectsEx( 0, nullptr, wait_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE );
+    MSG m;
+    while ( PeekMessageW( &m, nullptr, 0, 0, PM_REMOVE ) )
+    {
+        TranslateMessage( &m );
+        DispatchMessageW( &m );
+    }
+}
+int       os_event_count()  { return g_os.event_count; }
+OS_Event *os_event( int i ) { return &g_os.events[i]; }
+void      os_events_clear() { g_os.event_count = 0; }
+void      os_wake()         { PostMessageW( g_os.window, WM_NULL, 0, 0 ); }
+
+double os_time()
+{
+    static LARGE_INTEGER freq;
+    if ( !freq.QuadPart ) QueryPerformanceFrequency( &freq );
+    LARGE_INTEGER t;
+    QueryPerformanceCounter( &t );
+    return (double)t.QuadPart / (double)freq.QuadPart;
+}
+void os_sleep( double seconds )
+{
+    static HANDLE timer = CreateWaitableTimerExW( nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS );
+    if ( !timer || seconds <= 0 ) return;       // before Windows 10 1803: no fine timer, no sleep
+    LARGE_INTEGER due;
+    due.QuadPart = -(LONGLONG)( seconds * 1e7 );
+    if ( SetWaitableTimer( timer, &due, 0, nullptr, nullptr, FALSE ) ) WaitForSingleObject( timer, 100 );
+}
+double os_refresh_period()
+{
+    DWM_TIMING_INFO t = {};
+    t.cbSize = sizeof t;
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency( &freq );
+    if ( FAILED( DwmGetCompositionTimingInfo( nullptr, &t ) ) || !t.qpcRefreshPeriod ) return 1 / 60.0;
+    return clamp_of( (double)t.qpcRefreshPeriod / freq.QuadPart, 0.002, 0.05 );
+}
+u64 os_file_stamp( const char *path )
+{
+    wchar_t w[1024];
+    to_wide( path, w, 1024 );
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if ( !GetFileAttributesExW( w, GetFileExInfoStandard, &d ) ) return 0;
+    // The clock behind file times ticks every few milliseconds, so two quick saves can share a
+    // time. The size tells most of those apart.
+    u64 time = ( (u64)d.ftLastWriteTime.dwHighDateTime << 32 ) | d.ftLastWriteTime.dwLowDateTime;
+    return ( time ^ ( (u64)d.nFileSizeLow * 0x9e3779b97f4a7c15ull ) ) | 1;
+}
+bool os_read_file( Arena *a, const char *path, Str *out )
+{
+    wchar_t w[1024];
+    to_wide( path, w, 1024 );
+    HANDLE f = CreateFileW( w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr );
+    if ( f == INVALID_HANDLE_VALUE ) return false;
+    DWORD n = GetFileSize( f, nullptr ), got = 0;
+    char *p = (char *)arena_push( a, (size_t)n + 1 );
+    BOOL ok = ReadFile( f, p, n, &got, nullptr );
+    CloseHandle( f );
+    *out = { p, (int)got };
+    return ok != 0;
+}
+bool os_write_file( const char *path, const void *data, size_t n )
+{
+    wchar_t w[1024];
+    to_wide( path, w, 1024 );
+    HANDLE f = CreateFileW( w, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr );
+    if ( f == INVALID_HANDLE_VALUE ) return false;
+    DWORD put = 0;
+    BOOL ok = WriteFile( f, data, (DWORD)n, &put, nullptr );
+    CloseHandle( f );
+    return ok && put == n;
+}
+void os_exe_dir( char *out, int cap )
+{
+    wchar_t w[1024];
+    GetModuleFileNameW( nullptr, w, 1024 );
+    to_utf8( w, out, cap );
+    for ( char *c = out; *c; ++c ) if ( *c == '\\' ) *c = '/';
+    char *slash = strrchr( out, '/' );
+    if ( slash ) *slash = 0;
+}
+bool os_open_dialog( char *out, int cap )
+{
+    wchar_t path[1024] = L"";
+    OPENFILENAMEW o = {};
+    o.lStructSize = sizeof o;
+    o.hwndOwner   = g_os.window;
+    o.lpstrFilter = L"Model files (*.se)\0*.se\0All files\0*.*\0";
+    o.lpstrFile   = path;
+    o.nMaxFile    = 1024;
+    o.Flags       = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    if ( !GetOpenFileNameW( &o ) ) return false;
+    to_utf8( path, out, cap );
+    return true;
+}
+void os_clipboard_get( Arena *a, Str *out )
+{
+    *out = {};
+    if ( !OpenClipboard( g_os.window ) ) return;
+    if ( HANDLE h = GetClipboardData( CF_UNICODETEXT ) )
+    {
+        const wchar_t *w = (const wchar_t *)GlobalLock( h );
+        int n = w ? WideCharToMultiByte( CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr ) : 0;
+        if ( n > 0 )
+        {
+            char *p = (char *)arena_push( a, n );
+            to_utf8( w, p, n );
+            *out = { p, n - 1 };
+        }
+        GlobalUnlock( h );
+    }
+    CloseClipboard();
+}
+void os_open_in_editor( const char *path )
+{
+    wchar_t w[1024];
+    to_wide( path, w, 1024 );
+    ShellExecuteW( g_os.window, L"open", w, nullptr, nullptr, SW_SHOWNORMAL );
+}
+
+struct ThreadStart { ThreadFn *fn; void *arg; };
+static DWORD WINAPI thread_main( void *p )
+{
+    ThreadStart t = *(ThreadStart *)p;
+    free( p );
+    t.fn( t.arg );
+    return 0;
+}
+void os_thread( ThreadFn *fn, void *arg )
+{
+    ThreadStart *t = (ThreadStart *)malloc( sizeof( ThreadStart ) );
+    t->fn = fn;
+    t->arg = arg;
+    if ( HANDLE h = CreateThread( nullptr, 8 << 20, thread_main, t, 0, nullptr ) ) CloseHandle( h );
+}
+void os_fatal( const char *message )
+{
+    wchar_t w[1024];
+    to_wide( message, w, 1024 );
+    MessageBoxW( g_os.window, w, L"Composer", MB_ICONERROR );
+    ExitProcess( 1 );
+}

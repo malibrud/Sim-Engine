@@ -1,0 +1,165 @@
+#pragma once
+// How an item of the drawing looks: a block, a name on the composite's edge, or a literal.
+#include "marks.cpp"
+
+// What a block or a wire at the edge of attention gets. FEEDS and FED: at the far end of a line
+// that is not drawn, between two settings on the edge, so the name takes the line's color.
+enum Attention : u8 { ATT_NONE, ATT_NEAR, ATT_FED, ATT_FEEDS };
+
+struct ItemLook
+{
+    float u;                    // pixels in a grid unit
+    float line;                 // a border's width
+    float port;                 // a port's size
+    float fade;                 // 1, or less when something else is selected
+    bool  sel, hot;
+    Color mark;                 // the color to pick it out in, or 0
+    Color dim( Color c ) const { return color_fade( c, fade ); }
+};
+static float port_px() { return clamp_of( T().port_size * g_ui.scale * g_canvas.cam.zoom, 2.f, 14.f * g_ui.scale ); }
+
+static void draw_value( const Item& it, Rect r, const ItemLook& k )
+{
+    Rect p = { r.x0, r.y0 + floorf( k.u * 0.08f ), r.x1, r.y1 - floorf( k.u * 0.08f ) };
+    float round = rect_h( p ) * 0.5f;
+    d_rect( p, T().canvas_bg, round );
+    d_box( p, k.dim( T().pill_bg ), k.dim( k.sel ? T().select : k.hot ? T().text_muted : T().pill_line ), round, k.sel ? k.line * 2 : k.line );
+    if ( k.u > 7 ) d_text_in( FONT_UI, k.u * layout::PORT_SIZE, p, k.dim( T().pill_text ), it.name, ALIGN_CENTER );
+}
+
+// On the composite's edge: a mark, and the name outside it. These are what a reader looks for
+// first, so zoomed out the name stays at a size that can be read.
+static void draw_edge_item( const Item& it, Rect r, const ItemLook& k )
+{
+    bool out = it.kind == ITEM_OUTPUT, setting = it.kind == ITEM_SETTING;
+    float u = k.u, edge = out ? r.x0 : r.x1, mid = ( r.y0 + r.y1 ) * 0.5f, gap = max_of( u * 0.5f, 6 * g_ui.scale );
+    float size = max_of( u * layout::PORT_SIZE, 11.5f * g_ui.scale ), w = text_width( FONT_UI, size, it.name ) + 2;
+    Rect t = { out ? edge + gap : edge - gap - w, mid - size, out ? edge + gap + w : edge - gap, mid + size };
+    Rect row = { t.x0 - u * 0.2f, r.y0, t.x1 + u * 0.2f, r.y1 };
+    if ( k.sel ) d_box( row, k.dim( T().hover ), T().select, u * 0.2f, k.line );
+    else if ( k.hot ) d_rect( row, T().hover, u * 0.2f );
+    Color text = k.mark ? k.mark : it.unused ? T().warn : k.hot || k.sel ? T().block_text : T().edge_text;
+    if ( u > 5 * g_ui.scale ) d_text_in( FONT_UI, size, t, k.dim( text ), it.name, out ? ALIGN_LEFT : ALIGN_RIGHT );
+    if ( u <= 7 ) return;
+    // Opaque even when dimmed: the edge runs behind it.
+    bool open = it.unused || ( out && !it.in[0].wires );
+    Color color = color_mix( T().canvas_bg, open ? T().warn : setting ? T().setting : T().port, k.fade );
+    if ( setting ) draw_square( { edge, mid }, color, open, k.port );
+    else draw_port( { edge, mid }, color, open, k.port );
+}
+
+// The name, the type and its units, over the line in the package's color.
+static void draw_block_header( const Item& it, Rect r, Rect in, float round, const ItemLook& k )
+{
+    float u = k.u, head = floorf( r.y0 + u * 1.85f ), pad = u * 0.7f;
+    Color tint = k.dim( pkg_color( it.pkg ) );
+    d_rect( { in.x0, in.y0, in.x1, head }, k.dim( T().block_header ), max_of( 0.f, round - ( in.x0 - r.x0 ) ) );
+    d_rect( { in.x0, head - round, in.x1, head }, k.dim( T().block_header ) );
+    float stripe = max_of( 1.f, floorf( T().header_stripe * g_ui.scale * min_of( g_canvas.cam.zoom, 1.5f ) ) );
+    if ( T().header_stripe > 0 ) d_rect( { in.x0, head, in.x1, head + max_of( 1.f, floorf( stripe * 0.5f ) ) }, tint );
+    d_text_in( FONT_BOLD, u * layout::NAME_SIZE, { r.x0 + pad, r.y0 + u * 0.12f, r.x1, r.y0 + u * 1.05f }, k.dim( T().block_text ), it.name );
+    Rect type = { r.x0 + pad, r.y0 + u * 0.95f, r.x1, r.y0 + u * 1.75f };
+    d_text_in( FONT_UI, u * layout::TYPE_SIZE, type, tint, it.type );
+    if ( !it.units.n ) return;
+    type.x0 += text_width( FONT_UI, u * layout::TYPE_SIZE, it.type ) + u * 0.25f;
+    d_text_in( FONT_UI, u * layout::TYPE_SIZE, type, k.dim( T().type_text ), it.units );
+}
+
+// Settings, inputs beside outputs, states, with a line between one kind and the next. Each member
+// is on the row the layout gave it.
+static void draw_block_rows( const Doc *d, const Item& it, Rect r, Rect in, const ItemLook& k )
+{
+    const Canvas *c = &g_canvas;
+    const float u = k.u, pad = u * 0.7f;
+    const int states_at = it.slots.count + it.port_rows;
+    auto middle = [&]( float at ) { return r.y0 + u * ( 2.5f + at ); };
+    auto divide = [&]( int at )
+    {
+        float y = floorf( middle( at - 0.5f ) );
+        d_rect( { in.x0, y, in.x1, y + max_of( 1.f, floorf( g_ui.scale ) ) }, k.dim( T().block_line ) );
+    };
+    auto name = [&]( int at, Str s, bool lit, float indent = 0, Align align = ALIGN_LEFT )
+    {
+        float y0 = middle( (float)at ) - u * 0.5f, y1 = middle( (float)at ) + u * 0.5f;
+        if ( lit ) d_rect( { in.x0, y0, in.x1, y1 }, T().hover );
+        d_text_in( FONT_UI, u * layout::PORT_SIZE, { r.x0 + pad + indent, y0, r.x1 - pad, y1 }, k.dim( lit ? T().block_text : T().port_text ), s, align );
+    };
+
+    if ( it.slots.count && it.port_rows + it.state_rows ) divide( it.slots.count );
+    if ( it.port_rows && it.state_rows ) divide( states_at );
+    for ( int i = 0; i < it.slots.count; ++i )
+    {
+        bool lit = k.hot && c->hot_slot == i;
+        for ( int n = 0; it.whole && k.hot && c->hot_slot >= 0 && n < d->uses.count; ++n ) lit |= d->uses[n].from == c->hot_slot && d->uses[n].to == i;
+        name( i, it.slots[i].name, lit );
+        draw_square( { r.x0, middle( (float)i ) }, k.dim( T().setting ), false, k.port );
+    }
+    for ( int side = 0; side < 2; ++side )
+    {
+        const Array<Port>& list = side ? it.out : it.in;
+        for ( int p = 0; p < list.count; ++p )
+        {
+            // On a node opened by itself nothing is wired, and nothing is missing.
+            bool open = !list[p].wires && !it.whole;
+            name( list[p].row, list[p].name, k.hot && c->hot_port == p * 2 + side, 0, side ? ALIGN_RIGHT : ALIGN_LEFT );
+            draw_port( { side ? r.x1 : r.x0, middle( (float)list[p].row ) }, k.dim( open && !side ? T().warn : T().port ), open, k.port );
+        }
+    }
+    if ( it.states_inside )
+        d_text_in( FONT_UI, u * layout::TYPE_SIZE, { r.x0 + pad, middle( states_at - 0.5f ), r.x1 - pad, middle( states_at + 0.5f ) }, k.dim( T().text_state ), it.inside_note );
+    for ( int i = 0; i < it.states.count; ++i )
+    {
+        name( states_at + i, it.states[i].name, k.hot && c->hot_state == i, u * layout::STATE_MARK );
+        draw_state_mark( { r.x0 + pad + u * 0.27f, middle( (float)states_at + i ) }, it.states[i].kind, k.dim( T().text_state ), u );
+    }
+}
+
+static void draw_block( const Doc *d, const Item& it, Rect r, const ItemLook& k )
+{
+    float u = k.u, zoom = g_canvas.cam.zoom;
+    float round = T().block_radius * g_ui.scale * min_of( zoom, 1.6f ), soft = T().block_shadow * g_ui.scale * min_of( zoom, 1.2f );
+    if ( u > 6 ) d_shadow( { r.x0, r.y0 + soft * 0.35f, r.x1, r.y1 + soft * 0.35f }, k.dim( T().shadow ), round, soft );
+    // Opaque first, so a dimmed block still hides the wires behind it.
+    if ( it.composite )         // a second edge behind it: there is something inside
+    {
+        float o = max_of( 2.f, u * 0.14f );
+        Rect b = { r.x0 + o, r.y0 + o, r.x1 + o, r.y1 + o };
+        d_rect( b, T().canvas_bg, round );
+        d_box( b, k.dim( T().block_header ), k.dim( T().block_line ), round, k.line );
+    }
+    float border = k.sel || k.mark ? k.line * 2 : k.line;
+    Color edge = k.sel ? T().select : k.mark ? k.mark : it.missing ? T().warn : k.hot ? T().text_muted : T().block_line;
+    d_rect( r, T().canvas_bg, round );
+    d_box( r, k.dim( T().block_bg ), k.dim( edge ), round, border );
+    Rect in = rect_grow( r, -border );
+    if ( u >= NAMES_ONLY * g_ui.scale )
+    {
+        draw_block_header( it, r, in, round, k );
+        draw_block_rows( d, it, r, in, k );
+        return;
+    }
+    // Too small to read as a block: the name alone, as large as fits.
+    Rect name = { in.x0 + max_of( 2.f, u * 0.25f ), r.y0, in.x1, r.y1 };
+    d_rect( { in.x0, in.y0, name.x0, in.y1 }, k.dim( pkg_color( it.pkg ) ) );
+    float size = min_of( 12 * g_ui.scale, min_of( rect_h( r ) * 0.7f, rect_w( name ) * 0.92f / max_of( text_width( FONT_UI, 1, it.name ), 0.1f ) ) );
+    if ( size > 5 ) d_text_in( FONT_UI, size, name, k.dim( T().block_text ), it.name, ALIGN_CENTER );
+}
+
+static void draw_item( const Doc *d, int index, float fade, Attention attention )
+{
+    const Canvas *c = &g_canvas;
+    const Item& it = d->items[index];
+    ItemLook k = {};
+    k.u = unit_px( c->cam.zoom );
+    Rect r = screen_rect( item_rect( it ) );
+    if ( !rect_touch( rect_grow( r, k.u ), c->view ) ) return;
+    k.line = max_of( 1.f, floorf( T().block_border * g_ui.scale + 0.5f ) );
+    k.port = port_px();
+    k.fade = fade;
+    k.sel  = c->sel_item == index;
+    k.hot  = c->hot_item == index;
+    k.mark = attention == ATT_FED ? T().wire_out : attention == ATT_FEEDS ? T().wire_in : 0;
+    if ( it.kind == ITEM_BLOCK )      draw_block( d, it, r, k );
+    else if ( it.kind == ITEM_VALUE ) draw_value( it, r, k );
+    else                              draw_edge_item( it, r, k );
+}
