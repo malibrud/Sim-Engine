@@ -50,9 +50,12 @@ void  os_wake();                            // from any thread: ends the sleep a
 double os_time();                           // seconds
 void      os_sleep( double seconds );       // to a fraction of a millisecond
 double    os_refresh_period();              // seconds from one display frame to the next
+bool   os_same_path( const char *a, const char *b );
 u64    os_file_stamp( const char *path );    // changes when the file does; 0 when there is none
 bool   os_read_file( Arena *a, const char *path, Str *out );
 bool   os_write_file( const char *path, const void *data, size_t n );
+bool   os_replace_file( const char *path, const void *data, size_t n );    // all of it or, on failure, none
+void   os_full_path( const char *path, char *out, int cap );               // absolute, with /
 void   os_exe_dir( char *out, int cap );
 bool   os_open_dialog( char *out, int cap );
 void   os_clipboard_get( Arena *a, Str *out );

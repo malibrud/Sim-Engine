@@ -31,6 +31,23 @@ static void check_layout( const Doc *d )
             else CHECK( !rect_touch( item_rect( a ), r ), "%s: %s sits on %s", d->name.p, a.name.p, G.label.p );
         }
     }
+    // On the left edge the inputs are under the settings, with a heading's room between them.
+    // Each kind is one list without holes.
+    for ( ItemKind kind : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT } )
+    {
+        int n = 0;
+        float lo = 1e9f, hi = -1e9f;
+        for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].kind == kind ) { ++n; lo = min_of( lo, d->items[i].y ); hi = max_of( hi, d->items[i].y ); }
+        CHECK( !n || hi - lo == 2 * ( n - 1 ), "%s: %d names of kind %d from %g to %g", d->name.p, n, kind, lo, hi );
+    }
+    float settings_end = -1e9f, inputs_from = 1e9f;
+    for ( int i = 0; i < d->items.count; ++i )
+    {
+        const Item& it = d->items[i];
+        if ( it.kind == ITEM_SETTING ) settings_end = max_of( settings_end, it.y + it.h );
+        if ( it.kind == ITEM_INPUT )   inputs_from = min_of( inputs_from, it.y );
+    }
+    CHECK( inputs_from - settings_end >= layout::KINDS_GAP, "%s: the settings end at %g, the inputs start at %g", d->name.p, settings_end, inputs_from );
     int style = g_canvas.wire_style;
     g_canvas.wire_style = WIRE_SQUARE;
     g_canvas.built_for = nullptr;
@@ -52,9 +69,22 @@ static void check_layout( const Doc *d )
             CHECK( fabsf( q.x - r.x ) < 0.01f || fabsf( q.y - r.y ) < 0.01f, "%s: a slanted wire from %s to %s", d->name.p, s.name.p, t.name.p );
             Rect run = { min_of( q.x, r.x ) - 0.01f, min_of( q.y, r.y ) - 0.01f, max_of( q.x, r.x ) + 0.01f, max_of( q.y, r.y ) + 0.01f };
             for ( int i = 0; i < d->items.count; ++i )
-                CHECK( !rect_touch( run, rect_grow( item_rect( d->items[i] ), -0.05f ) ), "%s: the wire from %s to %s runs under %s", d->name.p, s.name.p, t.name.p, d->items[i].name.p );
+                if ( !d->placed || d->items[i].kind != ITEM_VALUE ) CHECK( !rect_touch( run, rect_grow( item_rect( d->items[i] ), -0.05f ) ), "%s: the wire from %s to %s runs under %s", d->name.p, s.name.p, t.name.p, d->items[i].name.p );
         }
     }
+    // No wire runs through a group's title.
+    for ( int g = 0; g < d->groups.count; ++g )
+        for ( int w = 0; w < d->wires.count; ++w )
+        {
+            if ( !d->groups[g].label.n ) continue;
+            const Array<V2>& p = g_canvas.paths[w].whole.pts;
+            Rect title = follow::title_box( d->groups[g] );
+            for ( int k = 1; k < p.count; ++k )
+            {
+                Rect run = { min_of( p[k - 1].x, p[k].x ), min_of( p[k - 1].y, p[k].y ), max_of( p[k - 1].x, p[k].x ), max_of( p[k - 1].y, p[k].y ) };
+                CHECK( !rect_touch( rect_grow( run, 0.01f ), rect_grow( title, -0.05f ) ), "%s: the wire on line %d runs through the title of %s", d->name.p, d->wires[w].line, d->groups[g].label.p );
+            }
+        }
     // A signal goes through a group's edge in one place, and only if it has an end inside.
     for ( int g = 0; g < d->groups.count; ++g )
     {
@@ -69,15 +99,16 @@ static void check_layout( const Doc *d )
                 V2 at = {};
                 int times = edge_crossings( g_canvas.paths[w].whole.pts, { G.x, G.y, G.x + G.w, G.y + G.h }, &at );
                 int want = in_group( d, d->wires[w].src, g ) != in_group( d, d->wires[w].dst, g );
-                CHECK( times == want, "%s: the wire on line %d goes through the edge of %s %d times, not %d", d->name.p, d->wires[w].line, G.label.p, times, want );
-                if ( !times ) continue;
-                CHECK( !any || fabsf( at.x - first.x ) + fabsf( at.y - first.y ) < 0.01f, "%s: %s has two ways through for the wire on line %d", d->name.p, G.label.p, d->wires[w].line );
+                // Placed by hand, a wire may leave its own group and come back.
+                CHECK( d->placed && ( in_group( d, d->wires[w].src, g ) || in_group( d, d->wires[w].dst, g ) ) ? ( times & 1 ) == want : times == want, "%s: the wire on line %d goes through the edge of %s %d times, not %d", d->name.p, d->wires[w].line, G.label.p, times, want );
+                if ( !want ) continue;
+                CHECK( d->placed || !any || fabsf( at.x - first.x ) + fabsf( at.y - first.y ) < 0.01f, "%s: %s has two ways through for the wire on line %d", d->name.p, G.label.p, d->wires[w].line );
                 any = true;
                 first = at;
             }
             int dots = 0;
             for ( int i = 0; i < g_canvas.dots.count; ++i ) dots += g_canvas.dots[i].net == n && g_canvas.dots[i].group == g;
-            CHECK( dots == (int)any, "%s: %d dots on the edge of %s for one signal", d->name.p, dots, G.label.p );
+            CHECK( d->placed ? dots >= (int)any : dots == (int)any, "%s: %d dots on the edge of %s for one signal", d->name.p, dots, G.label.p );
         }
     }
     // Different signals may cross but never share a stretch: that reads as one wire.
@@ -111,11 +142,27 @@ static void check_layout( const Doc *d )
 
 static const char *g_repo;
 static char g_lib[1024];
+// Someone may have saved a layout in a file of the repo. The tests start from the text without.
+static Str text_unplaced( Arena *a, const char *path, Str node )
+{
+    Str text = {}, out = {};
+    CHECK( os_read_file( a, path, &text ), "%s", path );
+    return edit_unplace( a, text, node, &out ) ? out : text;
+}
 static Doc *open_repo( const char *rel )
 {
     char path[1200];
     snprintf( path, sizeof path, "%s/%s", g_repo, rel );
-    return doc_load( path, g_lib );
+    Doc *d = doc_load( path, g_lib );
+    if ( !d->placed ) return d;
+    Arena a = {};
+    Array<WorkText> copy = {};
+    push( &a, &copy, WorkText{ str( path ), text_unplaced( &a, path, d->name ) } );
+    doc_free( d );
+    d = doc_load( path, g_lib, copy );
+    CHECK( !d->placed, "%s still has a layout", path );
+    arena_free( &a );
+    return d;
 }
 
 static void test_classical()
@@ -302,6 +349,155 @@ static void test_every_file()
     doc_free( all );
 }
 
+// ─── Blocks placed by hand ───────────────────────────────────────────────────
+
+static void put_down( Doc *d )
+{
+    for ( int i = 0; i < d->items.count; ++i ) d->items[i].placed = d->items[i].kind == ITEM_BLOCK;
+    doc_follow( d );
+}
+// Every composite there is, with its blocks where the automatic layout has them, and then with
+// some of them pulled about: the drawing has to stay correct.
+static void test_placed()
+{
+    Doc *all = open_repo( "examples/washout/Classical.se" );
+    int seen = 0, astray = 0, wires = 0, stacked = 0;
+    double worst = 0;
+    u32 r = 99;
+    auto rnd = [&]( int k ) { r = r * 1664525 + 1013904223; return (int)( ( r >> 8 ) % k ); };
+    for ( int i = 0; i < all->catalog.count; ++i )
+    {
+        if ( !all->catalog[i].composite ) continue;
+        Doc *d = doc_load( all->catalog[i].path.p, g_lib );
+        put_down( d );
+        check_layout( d );
+        for ( int round = 0; round < 4; ++round )
+        {
+            for ( int k = 0; k < d->items.count; ++k )
+            {
+                Item *it = &d->items[k];
+                if ( it->kind != ITEM_BLOCK || it->group >= 0 || rnd( 3 ) ) continue;
+                V2 was = { it->x, it->y };
+                it->x += rnd( 21 ) - 10;
+                it->y += rnd( 21 ) - 10;
+                bool clash = false;
+                for ( int o = 0; o < d->items.count; ++o ) clash |= o != k && d->items[o].kind == ITEM_BLOCK && rect_touch( rect_grow( item_rect( *it ), 3 ), item_rect( d->items[o] ) );
+                for ( int g = 0; g < d->groups.count; ++g ) clash |= rect_touch( rect_grow( item_rect( *it ), 3 ), group_rect( d->groups[g] ) );
+                if ( clash ) { it->x = was.x; it->y = was.y; }
+            }
+            doc_follow( d );
+            worst = max_of( worst, d->layout_ms );
+            check_layout( d );
+            astray += d->astray;
+            wires += d->wires.count;
+        }
+        // The groups in other places, one under the other: every wire goes around those that are
+        // none of its business.
+        for ( int round = 0; d->groups.count > 1 && round < 6; ++round )
+        {
+            float y = 0;
+            for ( int k = 0; k <= d->groups.count; ++k )
+            {
+                int g = k < d->groups.count ? ( k * 5 + round ) % d->groups.count : -1;     // -1: the blocks in none
+                if ( g >= 0 && d->groups[g].parent >= 0 ) continue;
+                Rect box = { 1e9f, 1e9f, -1e9f, -1e9f };
+                auto mine = [&]( int j ) { return d->items[j].kind == ITEM_BLOCK && ( g < 0 ? d->items[j].group < 0 : in_group( d, j, g ) ); };
+                for ( int j = 0; j < d->items.count; ++j ) if ( mine( j ) ) box = follow::rect_join( box, item_rect( d->items[j] ) );
+                if ( box.x1 < box.x0 ) continue;
+                V2 by = { (float)rnd( 60 ) - floorf( box.x0 ), y - floorf( box.y0 ) };
+                for ( int j = 0; j < d->items.count; ++j ) if ( mine( j ) ) { d->items[j].x += by.x; d->items[j].y += by.y; }
+                y += ceilf( box.y1 - box.y0 ) + 14;
+            }
+            doc_follow( d );
+            worst = max_of( worst, d->layout_ms );
+            check_layout( d );
+            astray += d->astray;
+            wires += d->wires.count;
+            ++stacked;
+        }
+        doc_free( d );
+        ++seen;
+    }
+    CHECK( stacked > 0, "no groups to stack" );
+    CHECK( seen > 15 && !astray, "%d composites, %d of %d wires found no way", seen, astray, wires );
+    printf( "placed %d composites by hand, slowest %.1f ms\n", seen, worst );
+    doc_free( all );
+    // Blocks on top of each other, and one a mile away: drawn anyhow, in little time.
+    Doc *d = open_repo( "examples/washout/Classical.se" );
+    put_down( d );
+    for ( int k = 0; k < d->items.count; ++k ) if ( d->items[k].kind == ITEM_BLOCK ) d->items[k].x = d->items[k].y = 0;
+    doc_follow( d );
+    for ( int w = 0; w < d->wires.count; ++w ) CHECK( d->wires[w].steps.count, "wire %d", w );
+    d->items[item( d, "rotQ" )].x = 900000;
+    doc_follow( d );
+    for ( int w = 0; w < d->wires.count; ++w ) CHECK( d->wires[w].steps.count, "wire %d", w );
+    doc_free( d );
+}
+
+static Array<Move> moves_of( Arena *a, std::initializer_list<Move> list )
+{
+    Array<Move> out = {};
+    for ( const Move& m : list ) push( a, &out, m );
+    return out;
+}
+static void test_edits()
+{
+    Arena a = {};
+    Str out = {};
+    auto place = [&]( const char *text, std::initializer_list<Move> list ) { out = {}; return edit_place( &a, str( text ), str( "A" ), moves_of( &a, list ), &out ); };
+    auto same = [&]( const char *want ) { CHECK( str_eq( out, str( want ) ), "got:\n%s", out.n ? out.p : "(nothing)" ); };
+    const Move one = { str( "one" ), 4, 2 }, second = { str( "second" ), -14, 120 };
+    const char *bare = "package tmp;\n\n// About A.\nnode A {\n    structure {\n        node one: X;    // a note\n        node second: X;\n    }\n}\n// after\n";
+    CHECK( place( bare, { one, second } ), "a new section" );
+    const char *placed = "package tmp;\n\n// About A.\nnode A {\n    structure {\n        node one: X;    // a note\n        node second: X;\n    }\n\n    layout {\n        one    at    4,    2;\n        second at  -14,  120;\n    }\n}\n// after\n";
+    same( placed );
+    CHECK( edit_unplace( &a, str( placed ), str( "A" ), &out ), "and out again" );
+    same( bare );
+    // Only the numbers that differ, in the columns they were in.
+    CHECK( place( placed, { { str( "one" ), 14, 2 }, second } ), "a move" );
+    same( "package tmp;\n\n// About A.\nnode A {\n    structure {\n        node one: X;    // a note\n        node second: X;\n    }\n\n    layout {\n        one    at   14,    2;\n        second at  -14,  120;\n    }\n}\n// after\n" );
+    CHECK( place( placed, { one, second } ), "no move" );
+    same( placed );
+    // Someone's own way of writing it, a stale line and a comment, all kept.
+    const char *own = "package tmp; node A {\r\n\tstructure {\r\n\t\tnode one: X;\r\n\t\tnode second: X;\r\n\t}\r\n\tlayout {   // mine\r\n\t\tgone at 1,1;\r\n\t\tone at 9,9;  // here\r\n\t}\r\n}\r\n";
+    CHECK( place( own, { { str( "one" ), 100, 9 }, second } ), "someone else's" );
+    same( "package tmp; node A {\r\n\tstructure {\r\n\t\tnode one: X;\r\n\t\tnode second: X;\r\n\t}\r\n\tlayout {   // mine\r\n\t\tgone at 1,1;\r\n\t\tone at 100,9;  // here\r\n\t\tsecond at  -14,  120;\r\n\t}\r\n}\r\n" );
+    CHECK( place( "package tmp; node A { structure { node one: X; } }", { one } ), "all on one line" );
+    CHECK( place( "package tmp; node A { structure { node one: X; } layout { } }", { one } ), "an empty section on one line" );
+    CHECK( place( "package tmp; node A { structure { node one: X; } layout { one at 1, 1; one at 7, 7; } }", { one } ), "one placed twice" );
+    CHECK( edit_unplace( &a, str( "package tmp; node A { structure { node one: X; } layout { one at 1, 1; } }" ), str( "A" ), &out ), "out of one line" );
+    same( "package tmp; node A { structure { node one: X; }  }" );
+    // Another node in the file is not the one being edited.
+    CHECK( place( "package tmp; node B { structure { node one: X; } }\nnode A {\n    structure { node one: X; }\n}\n", { one } ), "the second node" );
+    same( "package tmp; node B { structure { node one: X; } }\nnode A {\n    structure { node one: X; }\n\n    layout {\n        one at    4,    2;\n    }\n}\n" );
+    CHECK( !place( "package tmp; node A { structure { node one: ", { one } ) && !place( "package tmp; node B { structure { } }", { one } ), "text that does not parse, or has no A" );
+    arena_free( &a );
+
+    // Every composite there is: in, moved, out, and the text is what it was.
+    Doc *all = open_repo( "examples/washout/Classical.se" );
+    for ( int i = 0; i < all->catalog.count; ++i )
+    {
+        if ( !all->catalog[i].composite ) continue;
+        Arena b = {};
+        Str in = {}, back = {};
+        Doc *d = doc_load( all->catalog[i].path.p, g_lib );
+        Str text = text_unplaced( &b, all->catalog[i].path.p, d->name );
+        Array<Move> to = {};
+        for ( int k = 0; k < d->items.count; ++k ) if ( d->items[k].kind == ITEM_BLOCK ) push( &b, &to, Move{ d->items[k].name, (int)d->items[k].x, (int)d->items[k].y } );
+        CHECK( edit_place( &b, text, d->name, to, &in ) && edit_unplace( &b, in, d->name, &back ), "%s", d->path.p );
+        CHECK( str_eq( back, text ), "%s is not as it was", d->path.p );
+        Array<WorkText> copy = {};
+        push( &b, &copy, WorkText{ all->catalog[i].path, in } );
+        Doc *e = doc_load( all->catalog[i].path.p, g_lib, copy );
+        CHECK( e->placed && e->errors == 0 && e->warnings == d->warnings, "%s: %s", d->path.p, e->log.p );
+        for ( int k = 0; k < d->items.count; ++k ) if ( d->items[k].kind == ITEM_BLOCK ) CHECK( d->items[k].x == e->items[k].x && d->items[k].y == e->items[k].y, "%s moved", d->items[k].name.p );
+        doc_free( e );
+        doc_free( d );
+        arena_free( &b );
+    }
+    doc_free( all );
+}
+
 static void write_text( const char *path, const char *text ) { CHECK( os_write_file( path, text, strlen( text ) ), "cannot write %s", path ); }
 static char g_tmp[1024];
 // Every save gets the same time, the worst case for noticing one.
@@ -311,6 +507,57 @@ static void same_time( const char *path )
     FILETIME t = { 0, 31000000 };
     CHECK( SetFileTime( f, nullptr, nullptr, &t ), "set the time of %s", path );
     CloseHandle( f );
+}
+
+static Str text_on_disk( const char *path )
+{
+    static Arena keep;
+    Str s = {};
+    os_read_file( &keep, path, &s );
+    return s;
+}
+static void test_files()
+{
+    char path[1200];
+    snprintf( path, sizeof path, "%s/Work.se", g_tmp );
+    write_text( path, "\xef\xbb\xbf""one" );
+    WorkFile *f = file_open( path );
+    CHECK( f && str_eq( f->text, str( "one" ) ) && !file_dirty( f ) && file_open( path ) == f, "open" );
+    if ( !f ) return;
+    file_change( f, EDIT_MOVE, str( "two" ) );
+    file_change( f, EDIT_MOVE, str( "three" ) );
+    CHECK( file_dirty( f ) && str_eq( text_on_disk( path ), str( "\xef\xbb\xbf""one" ) ), "nothing is written before a save" );
+    CHECK( file_step( f, true ) && file_step( f, true ) && !file_step( f, true ) && !file_dirty( f ), "undone, it is clean" );
+    CHECK( file_step( f, false ) && str_eq( f->text, str( "two" ) ), "redone once" );
+    CHECK( file_save( f ) == SAVE_OK && !file_dirty( f ) && str_eq( text_on_disk( path ), str( "\xef\xbb\xbf""two" ) ), "saved, with its mark" );
+    CHECK( file_step( f, true ) && file_dirty( f ), "back past a save is a change" );
+    file_change( f, EDIT_MOVE, str( "four" ) );
+    CHECK( !f->redo.count, "a new edit ends what could be redone" );
+    CHECK( file_save( f ) == SAVE_OK, "saved" );
+
+    write_text( path, "outside" );
+    CHECK( file_check( f, true ) && str_eq( f->text, str( "outside" ) ) && !file_dirty( f ) && !f->conflict, "nothing of ours: just read again" );
+    CHECK( file_step( f, true ) && str_eq( f->text, str( "four" ) ) && file_step( f, false ), "which can be undone" );
+
+    // Changed on both sides.
+    for ( bool mine : { true, false } )
+    {
+        file_change( f, EDIT_MOVE, str( mine ? "mine" : "mine 2" ) );
+        write_text( path, mine ? "theirs" : "theirs 2" );
+        CHECK( file_save( f ) == SAVE_CONFLICT && str_eq( text_on_disk( path ), str( mine ? "theirs" : "theirs 2" ) ), "a save does not write over it" );
+        write_text( path, "theirs again" );
+        CHECK( file_check( f, true ) && f->conflict && str_eq( f->text, str( mine ? "mine" : "mine 2" ) ), "ours is still there" );
+        file_settle( f, mine );
+        CHECK( str_eq( f->text, str( mine ? "mine" : "theirs again" ) ) && file_dirty( f ) == mine, "chosen: %s", f->text.p );
+        CHECK( file_step( f, true ) && str_eq( f->text, str( mine ? "theirs again" : "mine 2" ) ) && file_step( f, false ), "undo goes to the other: %s", f->text.p );
+        CHECK( file_save( f ) == SAVE_OK && str_eq( text_on_disk( path ), f->text ), "and a save works again" );
+    }
+    SetFileAttributesA( path, FILE_ATTRIBUTE_READONLY );
+    file_change( f, EDIT_MOVE, str( "five" ) );
+    CHECK( file_save( f ) == SAVE_FAILED && file_dirty( f ), "a read-only file" );
+    SetFileAttributesA( path, FILE_ATTRIBUTE_NORMAL );
+    CHECK( file_save( f ) == SAVE_OK, "no longer" );
+    CHECK( !file_open( "no/such/file.se" ), "no such file" );
 }
 
 static void test_unfinished()
@@ -342,6 +589,8 @@ static void test_unfinished()
     CHECK( ghost >= 0 && d->items[ghost].missing && d->items[ghost].in.count == 1, "ghost keeps the port its wire names" );
     for ( int w = 0; w < d->wires.count; ++w ) bad += d->wires[w].bad_units;
     CHECK( bad == 1, "%d wires marked as not fitting", bad );
+    check_layout( d );
+    put_down( d );
     check_layout( d );
     doc_free( d );
 
@@ -382,6 +631,13 @@ static void test_big()
     CHECK( d->errors == 0 && d->items.count == 1002, "%d items: %.300s", d->items.count, d->log.p );
     check_layout( d );
     printf( "1,000 blocks, %d wires: read in %.0f ms, laid out in %.0f ms\n", d->wires.count, d->load_ms, d->layout_ms );
+    double automatic = d->layout_ms;
+    put_down( d );
+    double whole = d->layout_ms, t0 = os_time();
+    d->items[item( d, "n500" )].x += 1;
+    doc_follow( d, true );
+    printf( "with a layout: all of it %.0f ms, one block moved %.1f ms, %d wires astray\n", whole, ( os_time() - t0 ) * 1000, d->astray );
+    d->layout_ms = automatic;
     doc_free( d );
 }
 
@@ -423,6 +679,7 @@ static V2 box_at( u64 key )
     return {};
 }
 
+static void test_editing();
 static void test_program()
 {
     App *a = &g_app;
@@ -486,7 +743,7 @@ static void test_program()
     CHECK( fabsf( before.x - after.x ) + fabsf( before.y - after.y ) < 0.05f, "moved by %g, %g", after.x - before.x, after.y - before.y );
 
     // A drag carries the drawing exactly as far as the mouse went, and selects nothing.
-    V2 grab = item_at( "tiltCalc" );
+    V2 grab = { g_canvas.view.x0 + 20, g_canvas.view.y0 + 20 }, start = item_at( "tiltCalc" );
     move( grab );
     button( EV_MOUSE_DOWN, MOUSE_LEFT );
     for ( int i = 1; i <= 10; ++i ) { g_os.fake_mouse = { grab.x + i * 12.f, grab.y - i * 5.f }; app_frame(); }
@@ -494,7 +751,7 @@ static void test_program()
     V2 now = item_at( "tiltCalc" );
     button( EV_MOUSE_UP, MOUSE_LEFT );
     settle();
-    CHECK( fabsf( now.x - grab.x - 120 ) < 1.5f && fabsf( now.y - grab.y + 50 ) < 1.5f, "dragged %g, %g", now.x - grab.x, now.y - grab.y );
+    CHECK( fabsf( now.x - start.x - 120 ) < 1.5f && fabsf( now.y - start.y + 50 ) < 1.5f, "dragged %g, %g", now.x - start.x, now.y - start.y );
     CHECK( g_canvas.sel_item == -1, "a drag is not a click" );
     CHECK( fabsf( item_at( "tiltCalc" ).x - now.x ) < 1.5f, "it stays where it was let go" );
 
@@ -627,6 +884,287 @@ static void test_program()
     CHECK( !a->doc->unreadable && g_canvas.sel_item == item( a->doc, "one" ), "the selection survives a reload" );
 }
 
+// ─── Editing, by hand ────────────────────────────────────────────────────────
+
+static void press_with( int mods, int k ) { g_os.fake_mods = mods; press_key( k ); g_os.fake_mods = 0; }
+static void drag_from( V2 p, float dx, float dy )      // in grid squares, and still held at the end
+{
+    move( p );
+    button( EV_MOUSE_DOWN, MOUSE_LEFT );
+    float u = unit_px( g_canvas.cam.zoom );
+    for ( int i = 1; i <= 8; ++i ) { g_os.fake_mouse = { p.x + dx * u * i / 8, p.y + dy * u * i / 8 }; app_frame(); }
+}
+static void let_go() { button( EV_MOUSE_UP, MOUSE_LEFT ); app_frame(); wait_doc(); }
+static V2 block_xy( const char *name ) { const Item& it = g_app.doc->items[item( g_app.doc, name )]; return { it.x, it.y }; }
+
+static void test_editing()
+{
+    App *a = &g_app;
+    for ( int p = 0; p < PANEL_COUNT; ++p ) { a->panels[p].side = (Side)p; a->panels[p].open = p != PANEL_LOG; }
+    char dir[1100], path[1200], from[1200];
+    snprintf( dir, sizeof dir, "%s/washout", g_tmp );
+    CreateDirectoryA( dir, nullptr );
+    // A copy of the whole package, so that nothing here can reach the real one.
+    WIN32_FIND_DATAA found;
+    snprintf( from, sizeof from, "%s/examples/washout/*.se", g_repo );
+    HANDLE h = FindFirstFileA( from, &found );
+    do
+    {
+        snprintf( from, sizeof from, "%s/examples/washout/%s", g_repo, found.cFileName );
+        snprintf( path, sizeof path, "%s/%s", dir, found.cFileName );
+        SetFileAttributesA( path, FILE_ATTRIBUTE_NORMAL );
+        CHECK( CopyFileA( from, path, FALSE ), "%s", path );
+    }
+    while ( FindNextFileA( h, &found ) );
+    FindClose( h );
+    snprintf( path, sizeof path, "%s/Classical.se", dir );
+    static Arena keep;
+    const Str original = text_unplaced( &keep, path, str( "Classical" ) );
+    CHECK( os_write_file( path, original.p, original.n ), "%s", path );
+    doc_open( path, false );
+    wait_doc();
+    press_key( 'F' );
+    CHECK( a->file && !a->doc->placed && can_edit(), "open, laid out by the program" );
+
+    // One block goes where the hand puts it. The rest, and the view, stay.
+    V2 was = block_xy( "gVeh" ), other = block_xy( "toDatum" );
+    Camera cam = g_canvas.cam;
+    drag_from( item_at( "gVeh" ), 3, -7 );
+    CHECK( canvas_moving() && block_xy( "gVeh" ).x == was.x + 3 && block_xy( "gVeh" ).y == was.y - 7, "it follows: %g, %g", block_xy( "gVeh" ).x - was.x, block_xy( "gVeh" ).y - was.y );
+    let_go();
+    CHECK( !g_ui.tip_open, "its card does not come up over where it was put" );
+    V2 now = block_xy( "gVeh" );
+    CHECK( a->doc->placed && a->doc->has_layout && now.x == was.x + 3 && now.y == was.y - 7, "and stays: %g, %g", now.x, now.y );
+    CHECK( block_xy( "toDatum" ).x == other.x && block_xy( "toDatum" ).y == other.y, "nothing else moved" );
+    CHECK( g_canvas.cam.at.x == cam.at.x && g_canvas.cam.zoom == cam.zoom && g_canvas.sel_item < 0, "nor did the view, or what is selected" );
+    CHECK( file_dirty( a->file ) && str_eq( text_on_disk( path ), original ), "the file is as it was until a save" );
+    for ( int i = 0; i < a->doc->items.count; ++i ) CHECK( a->doc->items[i].kind != ITEM_BLOCK || strstr( a->file->text.p, a->doc->items[i].name.p ), "a line for %s", a->doc->items[i].name.p );
+
+    // Let go with Esc: as if it had not been picked up.
+    Str text = a->file->text;
+    drag_from( item_at( "gVeh" ), 5, 5 );
+    press_key( KEY_ESC );
+    let_go();
+    CHECK( str_eq( a->file->text, text ) && block_xy( "gVeh" ).x == now.x, "Esc puts it back" );
+    drag_from( item_at( "gVeh" ), 0.2f, 0.2f );
+    let_go();
+    CHECK( str_eq( a->file->text, text ) && a->file->undo.count == 1, "less than half a square is no move" );
+
+    // A group by its title, with everything in it.
+    int tilt = 0;
+    while ( strcmp( a->doc->groups[tilt].label.p, "Tilt Coordination Channel" ) ) ++tilt;
+    V2 calc = block_xy( "tiltCalc" ), quat = block_xy( "tiltQuat" );
+    press_key( KEY_ESC );
+    // Its wires light up under the mouse, when it is selected, and all the way through a drag.
+    auto group_lit = [&]( const char *when )
+    {
+        Focus f = focus_of( a->doc );
+        int in = 0, out = 0, inside = 0;
+        for ( int w = 0; w < a->doc->wires.count; ++w )
+        {
+            const Wire& x = a->doc->wires[w];
+            bool from = in_group( a->doc, x.src, tilt ), to = in_group( a->doc, x.dst, tilt );
+            Lit lit = wire_lit( x, w, f );
+            CHECK( lit == ( from && to ? LIT_INSIDE : to ? LIT_IN : from ? LIT_OUT : LIT_NO ), "%s, line %d: %d", when, x.line, lit );
+            in += lit == LIT_IN; out += lit == LIT_OUT; inside += lit == LIT_INSIDE;
+        }
+        CHECK( in && out && inside, "%s: %d in, %d out, %d inside", when, in, out, inside );
+    };
+    V2 title = to_screen( { a->doc->groups[tilt].x + 3, a->doc->groups[tilt].y + 0.8f } );
+    move( title );
+    settle();
+    group_lit( "under the mouse" );
+    click( title );
+    move( { g_canvas.view.x0 + 20, g_canvas.view.y0 + 20 } );
+    settle();
+    CHECK( g_canvas.sel_group == tilt, "selected" );
+    group_lit( "selected" );
+    drag_from( title, 0, 9 );
+    group_lit( "carried" );
+    let_go();
+    press_key( KEY_ESC );
+    CHECK( block_xy( "tiltCalc" ).y == calc.y + 9 && block_xy( "tiltQuat" ).y == quat.y + 9 && block_xy( "gVeh" ).y == now.y, "a group moves whole" );
+    CHECK( a->file->undo.count == 2 && a->file->undo[1].moves.count > 3, "as one step" );
+
+    // Several at once: Ctrl adds to the selection, and dragging one takes the others along.
+    click( item_at( "tiltCalc" ) );
+    g_os.fake_mods = MOD_CTRL;
+    click( item_at( "toDatum" ) );
+    g_os.fake_mods = 0;
+    CHECK( g_canvas.many.count == 2 && g_canvas.sel_item < 0, "%d selected", g_canvas.many.count );
+    drag_from( item_at( "toDatum" ), 2, 2 );
+    let_go();
+    CHECK( block_xy( "toDatum" ).x == other.x + 2 && block_xy( "tiltCalc" ).y == calc.y + 11, "both moved" );
+    CHECK( g_canvas.many.count == 2 && canvas_picked( item( a->doc, "tiltCalc" ) ), "and are still selected" );
+    press_key( KEY_ESC );
+    CHECK( !g_canvas.many.count, "Esc lets them go" );
+    // A box around some, with Shift.
+    const Item& q = a->doc->items[item( a->doc, "rotQ" )];
+    canvas_show_item( a->doc, item( a->doc, "rotQ" ) );
+    canvas_clear_selection();
+    settle();
+    g_os.fake_mods = MOD_SHIFT;
+    drag_from( to_screen( { q.x - 0.7f, q.y - 0.7f } ), q.w + 1.4f, q.h + 1.4f );
+    // The wires light up while the box is being drawn, as they will once it is let go.
+    auto lit_at = [&]( int block )
+    {
+        Focus f = focus_of( a->doc );
+        int n = 0;
+        for ( int w = 0; w < a->doc->wires.count; ++w )
+        {
+            const Wire& x = a->doc->wires[w];
+            Lit lit = wire_lit( x, w, f );
+            if ( x.src == block || x.dst == block ) { CHECK( lit == ( x.dst == block ? LIT_IN : LIT_OUT ), "line %d: %d", x.line, lit ); ++n; }
+            else CHECK( lit == LIT_NO, "line %d: %d", x.line, lit );
+        }
+        CHECK( n > 1, "%d wires", n );
+    };
+    lit_at( item( a->doc, "rotQ" ) );
+    let_go();
+    move( { g_canvas.view.x1 - 20, g_canvas.view.y0 + 20 } );
+    lit_at( item( a->doc, "rotQ" ) );
+    g_os.fake_mods = 0;
+    CHECK( g_canvas.sel_item == item( a->doc, "rotQ" ), "a box around one" );
+    press_key( KEY_ESC );
+
+    press_key( 'F' );
+
+    settle();
+    CHECK( g_canvas.hints_seen > 0.9f, "the keys, in the corner while it is empty: %g", g_canvas.hints_seen );
+    press_key( 'H' );
+    settle();
+    CHECK( g_canvas.hints_seen < 0.1f, "hidden" );
+    press_key( 'H' );
+    const Item& head = a->doc->items[item( a->doc, "toHead" )];
+    g_canvas.to.at = { head.x + ( g_canvas.view.x1 - g_canvas.view.x0 ) / 2 / unit_px( 1 ) - 6, head.y - ( g_canvas.view.y1 - g_canvas.view.y0 ) / 2 / unit_px( 1 ) + 8 };
+    g_canvas.to.zoom = 1;
+    settle();
+    CHECK( g_canvas.hints_seen < 0.1f, "out of the way of a block: %g", g_canvas.hints_seen );
+    press_key( 'F' );
+    settle();
+    CHECK( g_canvas.hints_seen > 0.9f, "and back" );
+
+    // All the way back, and forward again.
+    Str last = a->file->text;
+    for ( int i = 0; i < 3; ++i ) { press_with( MOD_CTRL, 'Z' ); wait_doc(); }
+    CHECK( str_eq( a->file->text, original ) && !file_dirty( a->file ) && !a->doc->placed, "undone, the text is what it was" );
+    for ( int i = 0; i < 3; ++i ) { press_with( MOD_CTRL, 'Y' ); wait_doc(); }
+    CHECK( str_eq( a->file->text, last ) && block_xy( "toDatum" ).x == other.x + 2, "and redone" );
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+    press_with( MOD_CTRL | MOD_SHIFT, 'Z' );
+    wait_doc();
+    CHECK( str_eq( a->file->text, last ), "with Ctrl+Shift+Z too" );
+    press_with( MOD_CTRL, 'S' );
+    CHECK( !file_dirty( a->file ) && str_eq( text_on_disk( path ), last ), "saved" );
+    a->watch_at = 0;
+    watch_files();
+    CHECK( !a->loading, "our own save is not somebody else's" );
+
+    // Unsaved changes wait while the reader is elsewhere, and are there again after.
+    drag_from( item_at( "rotQ" ), 0, 4 );
+    let_go();
+    Str mine = a->file->text;
+    snprintf( from, sizeof from, "%s/PulseX.se", dir );
+    doc_open( from, true );
+    wait_doc();
+    CHECK( !strcmp( a->doc->name.p, "PulseX" ) && !file_dirty( a->file ) && unsaved() == 1, "another file" );
+    press_key( KEY_BACKSPACE );
+    wait_doc();
+    CHECK( str_eq( a->file->text, mine ) && file_dirty( a->file ), "back to the changes" );
+
+    // Saved by someone else meanwhile.
+    write_text( path, original.p );
+    a->watch_at = 0;
+    a->file->stamp = 0;
+    watch_files();
+    settle();
+    CHECK( a->file->conflict && str_eq( a->file->text, mine ), "it asks" );
+    press_with( MOD_CTRL, 'S' );
+    CHECK( str_eq( text_on_disk( path ), original ), "and does not save over it" );
+    auto on_bar = [&]( const char *label ) { return ui_key( label, ui_key( "question" ) ); };
+    click( box_at( on_bar( "Use the file's" ) ) );
+    wait_doc();
+    CHECK( !a->file->conflict && !file_dirty( a->file ) && !a->doc->placed, "theirs" );
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+    CHECK( str_eq( a->file->text, mine ) && a->doc->placed, "and undo comes back to mine" );
+
+    // The layout goes, and the text is the original's again.
+    click( box_at( ui_key( "Reset layout", ui_key( "toolbar" ) ) ) );
+    wait_doc();
+    CHECK( str_eq( a->file->text, original ) && !a->doc->has_layout, "reset" );
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+
+    // One block on another: allowed, marked, and the one dragged is on top, so it can be taken off
+    // again. It is before the other in the file, which would put it underneath.
+    press_key( KEY_ESC );
+    press_key( 'F' );
+    auto marked = [&]() { int n = 0; for ( int i = 0; i < a->doc->items.count; ++i ) n += a->doc->items[i].overlaps; for ( int g = 0; g < a->doc->groups.count; ++g ) n += a->doc->groups[g].overlaps; return n; };
+    auto it = [&]( const char *name ) -> const Item& { return a->doc->items[item( a->doc, name )]; };
+    CHECK( !marked() && item( a->doc, "rotLocalFilt" ) < item( a->doc, "rotQ" ), "%d overlaps to begin with", marked() );
+    V2 filt = block_xy( "rotLocalFilt" ), under = block_xy( "rotQ" );
+    drag_from( item_at( "rotLocalFilt" ), under.x + 1 - filt.x, under.y + 1 - filt.y );
+    CHECK( it( "rotLocalFilt" ).raised && it( "rotQ" ).overlaps, "marked while it is carried" );
+    let_go();
+    CHECK( it( "rotLocalFilt" ).raised && !it( "rotQ" ).raised && it( "rotLocalFilt" ).overlaps && it( "rotQ" ).overlaps && marked() == 2, "%d marked", marked() );
+    move( item_at( "rotLocalFilt" ) );
+    CHECK( g_canvas.hot_item == item( a->doc, "rotLocalFilt" ), "the one on top is under the mouse" );
+    drag_from( item_at( "rotLocalFilt" ), filt.x - under.x - 1, filt.y - under.y - 1 );
+    let_go();
+    CHECK( block_xy( "rotLocalFilt" ).x == filt.x && !marked(), "and comes off again" );
+    // The same with groups: a title on a title, and the one dragged is what the next drag takes.
+    int rot = 0;
+    while ( strcmp( a->doc->groups[rot].label.p, "Rotation Channel" ) ) ++rot;
+    for ( int mover : { tilt, rot } )
+    {
+        int other_group = mover == tilt ? rot : tilt;
+        press_key( KEY_ESC );
+        Group g = a->doc->groups[mover], onto = a->doc->groups[other_group];
+        g_canvas.to = { { ( g.x + onto.x ) * 0.5f, ( g.y + onto.y ) * 0.5f }, 0.3f };     // near enough to take hold of a title
+        g_canvas.anchored = false;
+        settle();
+        V2 hold = to_screen( { g.x + 3, g.y + 0.8f } );
+        drag_from( hold, onto.x - g.x, onto.y - g.y );
+        let_go();
+        CHECK( a->doc->groups[mover].overlaps && a->doc->groups[other_group].overlaps && a->doc->groups[mover].raised, "groups on each other" );
+        V2 there = to_screen( { onto.x + 3, onto.y + 0.8f } );
+        move( there );
+        CHECK( g_canvas.hot_item < 0 && g_canvas.hot_group == mover, "the title on top is under the mouse: item %s, group %d, not %d; zoom %g", g_canvas.hot_item < 0 ? "none" : a->doc->items[g_canvas.hot_item].name.p, g_canvas.hot_group, mover, g_canvas.cam.zoom );
+        drag_from( there, g.x - onto.x, g.y - onto.y );
+        let_go();
+        CHECK( !marked() && a->doc->groups[mover].x == g.x && a->doc->groups[mover].y == g.y, "and apart again, %d marked", marked() );
+    }
+    CHECK( str_eq( a->file->text, mine ), "everything is back" );
+
+    // Closing asks first.
+    add_event( EV_CLOSE );
+    app_frame();
+    settle();
+    CHECK( a->closing && !a->quit, "not without asking" );
+    click( box_at( on_bar( "Cancel" ) ) );
+    CHECK( !a->closing && !a->quit, "cancelled" );
+    add_event( EV_CLOSE );
+    app_frame();
+    settle();
+    click( box_at( on_bar( "Save and close" ) ) );
+    CHECK( a->quit && str_eq( text_on_disk( path ), mine ), "saved on the way out" );
+    a->quit = false;
+
+    // The library is only for reading: a drag moves the view.
+    snprintf( from, sizeof from, "%s/stdlib/se/sig/ct/SecondOrderLowpass2.se", g_repo );
+    doc_open( from, false );
+    wait_doc();
+    int block = 0;
+    while ( a->doc->items[block].kind != ITEM_BLOCK ) ++block;
+    cam = g_canvas.cam;
+    drag_from( to_screen( middle( item_rect( a->doc->items[block] ) ) ), 4, 0 );
+    CHECK( !canvas_moving() && !can_edit(), "a library block stays put" );
+    let_go();
+    CHECK( !file_dirty( a->file ) && fabsf( g_canvas.cam.at.x - cam.at.x ) > 2, "and the drawing goes along" );
+}
+
 int main( int argc, char **argv )
 {
     setvbuf( stdout, nullptr, _IONBF, 0 );
@@ -640,6 +1178,15 @@ int main( int argc, char **argv )
         for ( int i = 0; i < d->catalog.count; ++i ) printf( "%-26s %s\n", d->catalog[i].name.p, d->catalog[i].brief.n ? d->catalog[i].brief.p : "-" );
         return 0;
     }
+    if ( argc > 4 && !strcmp( argv[2], "place" ) )      // a copy with a `layout`, the blocks where they are now
+    {
+        Doc *d = doc_load( argv[3], g_lib );
+        Arena a = {};
+        Str text, out;
+        Array<Move> to = {};
+        for ( int k = 0; k < d->items.count; ++k ) if ( d->items[k].kind == ITEM_BLOCK ) push( &a, &to, Move{ d->items[k].name, (int)d->items[k].x, (int)d->items[k].y } );
+        return os_read_file( &a, argv[3], &text ) && edit_place( &a, text, d->name, to, &out ) && os_write_file( argv[4], out.p, out.n ) ? 0 : 1;
+    }
     os_exe_dir( g_tmp, sizeof g_tmp );
     strcat( g_tmp, "/tmp" );
     CreateDirectoryA( g_tmp, nullptr );
@@ -650,9 +1197,13 @@ int main( int argc, char **argv )
     test_member_notes();
     test_classical();
     test_unfinished();
+    test_edits();
+    test_files();
+    test_placed();
     test_every_file();
     test_big();
     test_program();
+    test_editing();
     printf( "composer: %d checks, %d failed\n", g_checks, g_failed );
     return g_failed ? 1 : 0;
 }

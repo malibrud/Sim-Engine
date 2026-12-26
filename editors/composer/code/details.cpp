@@ -192,6 +192,14 @@ static void heading( Str name, Str under, float width )
 
 struct DetailsAsk { Str open; };        // a file the reader asked to see
 // A block, or the open node itself when `item` is -1.
+// Why there is an orange line around a block or a group.
+static void overlap_rows( const Doc *d, int item, int group, float width )
+{
+    auto say = [&]( const char *how, Str name ) { ui_prose( str_fmt( ui_arena(), how, name.p ), width, T().warn ); };
+    for ( int i = 0; item >= 0 && i < d->items.count; ++i )   if ( follow::blocks_clash( d, item, i ) ) say( "Overlaps %s.", d->items[i].name );
+    for ( int g = 0; item >= 0 && g < d->groups.count; ++g )  if ( follow::block_strays( d, item, g ) ) say( "Sits on the group %s, but is not part of it.", d->groups[g].label );
+    for ( int g = 0; group >= 0 && g < d->groups.count; ++g ) if ( follow::groups_clash( d, group, g ) ) say( "Overlaps the group %s.", d->groups[g].label );
+}
 static DetailsAsk block_details( const Doc *d, const Item& it, int item, float width )
 {
     DetailsAsk ask = {};
@@ -214,6 +222,7 @@ static DetailsAsk block_details( const Doc *d, const Item& it, int item, float w
     // the members are where they can be found.
     Str notes, lead = prose_lead( it.doc, &notes );
     ui_gap( S( 6 ) );
+    if ( it.overlaps ) { overlap_rows( d, item, -1, width ); ui_gap( S( 6 ) ); }
     if ( it.role.n ) { ui_prose( it.role, width, T().text ); ui_gap( S( 6 ) ); }
     if ( lead.n && it.role.n ) ui_prose( lead, width, note_color() );
     else if ( lead.n ) ui_prose( lead, width, T().text );
@@ -268,6 +277,7 @@ static void group_details( const Doc *d, int group, float width )
     const Group& g = d->groups[group];
     heading( g.label, str_fmt( ui_arena(), "group in %s", g.parent < 0 ? d->name.p : d->groups[g.parent].label.p ), width );
     ui_gap( S( 6 ) );
+    if ( g.overlaps ) { overlap_rows( d, -1, group, width ); ui_gap( S( 6 ) ); }
     if ( g.doc.n ) ui_prose( g.doc, width, T().text );
     else ui_label( str( "No description in the source yet." ), T().text_muted );
     group_rows( d, group, width );
@@ -281,6 +291,17 @@ static void group_details( const Doc *d, int group, float width )
         link_row( d, ( 2ull << 32 ) + i, str_fmt( ui_arena(), "%s: %s", it.name.p, it.type.p ), T().text, i, -1, width );
         Str say = it.role_about.n ? it.role_about : it.brief;
         if ( say.n ) indented_prose( say, width, note_color() );
+    }
+}
+static void many_details( const Doc *d, float width )
+{
+    const Array<int>& many = g_canvas.many;
+    heading( str_fmt( ui_arena(), "%d blocks", many.count ), str( "Drag one and they all go" ), width );
+    section_title( "SELECTED" );
+    for ( int i = 0; i < many.count; ++i )
+    {
+        const Item& it = d->items[many[i]];
+        link_row( d, ( 2ull << 32 ) + many[i], str_fmt( ui_arena(), "%s: %s", it.name.p, it.type.p ), T().text, many[i], -1, width );
     }
 }
 static void wire_details( const Doc *d, int wire, float width )
@@ -303,6 +324,7 @@ static DetailsAsk details_panel( const Doc *d, float width )
     ui_push( b );
     width -= 2 * b->pad + S( 4 );
     if ( !d )            ui_label( str( "Nothing open." ), T().text_muted );
+    else if ( g_canvas.many.count ) many_details( d, width );
     else if ( item >= 0 && d->items[item].kind != ITEM_BLOCK ) edge_details( d, item, width );
     else if ( item >= 0 && d->composite ) ask = block_details( d, d->items[item], item, width );
     else if ( wire >= 0 )        wire_details( d, wire, width );

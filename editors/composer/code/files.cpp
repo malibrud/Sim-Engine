@@ -1,0 +1,132 @@
+#pragma once
+// The files being worked on. Each open one has a working copy, with its own unsaved changes
+// and its own history, which stay while the reader goes elsewhere and comes back. Nothing
+// reaches the disk but through file_save.
+#include "edit.cpp"
+#include "os.h"
+
+enum EditKind { EDIT_MOVE, EDIT_RESET_LAYOUT, EDIT_OUTSIDE, EDIT_KEEP_MINE, EDIT_USE_FILE };
+struct Edit                     // one step of a history: what was done, and the text without it
+{
+    EditKind kind;
+    Array<Move> moves;          // EDIT_MOVE: what was asked for, so that it could be done to another text
+    Str text;
+};
+struct WorkFile
+{
+    Str   path;
+    Arena arena;                // every text of the history, for as long as the program runs
+    bool  bom;                  // the file begins with a byte order mark, which `text` leaves out
+    Str   text;                 // the working copy
+    Str   saved;                // what the file held when it was last read or written
+    Str   theirs;               // and what it holds now, while the two have to be settled
+    bool  conflict;
+    u64   stamp;
+    Array<Edit> undo, redo;
+    WorkFile *next;
+};
+static WorkFile *g_files;
+
+static bool file_dirty( const WorkFile *f ) { return !str_eq( f->text, f->saved ); }
+
+static bool file_read( WorkFile *f, Str *out )
+{
+    u64 stamp = os_file_stamp( f->path.p );     // before reading: a save in between is noticed later
+    Str s;
+    if ( !stamp || !os_read_file( &f->arena, f->path.p, &s ) ) return false;
+    bool bom = s.n >= 3 && !memcmp( s.p, "\xef\xbb\xbf", 3 );
+    if ( bom ) s = { s.p + 3, s.n - 3 };
+    f->bom = bom;
+    f->stamp = stamp;
+    *out = s;
+    return true;
+}
+static WorkFile *file_named( const char *path )
+{
+    for ( WorkFile *f = g_files; f; f = f->next ) if ( os_same_path( f->path.p, path ) ) return f;
+    return nullptr;
+}
+// The working copy of a file, read from the disk the first time. Null when it cannot be read.
+static WorkFile *file_open( const char *path )
+{
+    if ( WorkFile *f = file_named( path ) ) return f;
+    WorkFile *f = (WorkFile *)calloc( 1, sizeof( WorkFile ) );
+    f->path = str_copy( &f->arena, path, (int)strlen( path ) );
+    if ( !file_read( f, &f->text ) ) { arena_free( &f->arena ); free( f ); return nullptr; }
+    f->saved = f->text;
+    f->next = g_files;
+    return g_files = f;
+}
+
+static void file_change( WorkFile *f, EditKind kind, Str text, Array<Move> moves = {} )
+{
+    push( &f->arena, &f->undo, Edit{ kind, moves, f->text } );
+    f->redo.count = 0;
+    f->text = text;
+}
+// One step back or forward. Each step holds the text on its far side, so the two are the same.
+static bool file_step( WorkFile *f, bool back )
+{
+    Array<Edit> *from = back ? &f->undo : &f->redo, *to = back ? &f->redo : &f->undo;
+    if ( !from->count ) return false;
+    Edit e = ( *from )[--from->count];
+    swap_of( e.text, f->text );
+    push( &f->arena, to, e );
+    return true;
+}
+
+// Looks at the disk. True when `text` changed or there is something to settle.
+static bool file_check( WorkFile *f, bool force = false )
+{
+    u64 stamp = os_file_stamp( f->path.p );
+    if ( !stamp || ( stamp == f->stamp && !force ) ) return false;
+    Str disk;
+    if ( !file_read( f, &disk ) ) return false;
+    if ( f->conflict ) { f->theirs = disk; return true; }
+    if ( str_eq( disk, f->saved ) ) return false;           // touched, not changed
+    if ( str_eq( disk, f->text ) ) { f->saved = disk; return true; }
+    if ( file_dirty( f ) )
+    {
+        f->conflict = true;
+        f->theirs = disk;
+        return true;
+    }
+    // Nothing of ours is at stake. Still a step in the history, as in any editor.
+    file_change( f, EDIT_OUTSIDE, disk );
+    f->saved = disk;
+    return true;
+}
+// Whichever is chosen, one step back is the other.
+static void file_settle( WorkFile *f, bool mine )
+{
+    if ( !f->conflict ) return;
+    f->conflict = false;
+    f->saved = f->theirs;
+    if ( mine )
+    {
+        Str text = f->text;
+        f->text = f->theirs;
+        file_change( f, EDIT_KEEP_MINE, text );
+    }
+    else file_change( f, EDIT_USE_FILE, f->theirs );
+}
+
+enum SaveResult { SAVE_OK, SAVE_CONFLICT, SAVE_FAILED };
+static SaveResult file_save( WorkFile *f )
+{
+    // Someone may have saved it a moment ago.
+    file_check( f, true );
+    if ( f->conflict ) return SAVE_CONFLICT;
+    if ( !file_dirty( f ) ) return SAVE_OK;
+    Arena a = {};
+    char *bytes = (char *)arena_push( &a, (size_t)f->text.n + 3 );
+    int n = 0;
+    if ( f->bom ) { memcpy( bytes, "\xef\xbb\xbf", 3 ); n = 3; }
+    memcpy( bytes + n, f->text.p, f->text.n );
+    bool ok = os_replace_file( f->path.p, bytes, (size_t)n + f->text.n );
+    arena_free( &a );
+    if ( !ok ) return SAVE_FAILED;
+    f->saved = f->text;
+    f->stamp = os_file_stamp( f->path.p );
+    return SAVE_OK;
+}

@@ -2,7 +2,7 @@
 // What the drawing shows and from where: the camera, the hover, the selection, and the one
 // scale and offset that turn the grid units of graph.h into pixels.
 #include "graph.h"
-#include "layout.cpp"
+#include "place.cpp"
 #include "ui.cpp"
 
 enum WireStyle { WIRE_ROUNDED, WIRE_CURVED, WIRE_SQUARE, WIRE_STYLES };
@@ -27,7 +27,7 @@ struct Dot { V2 at; int net; int group; bool setting; };        // group: whose 
 struct Canvas
 {
     const Doc *built_for;                   // `paths` and `dots` belong to this doc and style
-    int       built_style;
+    int       built_style, built_drawn;
     Arena     arena;
     WirePath *paths;
     Array<Dot> dots;                        // a net's dots are next to each other
@@ -39,10 +39,23 @@ struct Canvas
     bool   panning;
 
     int    wire_style, grid_style;
+    bool   hints = true;                    // the keys and mouse, listed in the corner
+    float  hints_seen;                      // 0..1: they go when a block or a group is there
     int    hot_item, hot_port, hot_wire, hot_group;     // -1: none; a port is index*2, +1 for an output
     int    hot_slot, hot_state;                         // the row of a setting or a state
     int    sel_item, sel_wire, sel_group;               // one of them at most
+    Array<int> many;                        // the blocks, when more than one is selected; then `sel_item` is -1
+    Arena  many_arena;
     float  fade;                            // 0..1 as the unselected part dims
+
+    // A press of the left button, until it comes up.
+    int    press_item, press_group;         // the block it was on, or the title of the group, or -1
+    V2     press_world;
+    enum { PRESS_NONE, PRESS_PAN, PRESS_MOVE, PRESS_BOX, PRESS_SPENT } press;
+    Arena  move_arena;
+    Array<int> moving;                      // the blocks being dragged,
+    Array<V2>  moving_from;                 // where they were,
+    V2     moved_by;                        // and how far they are from there: whole squares
 };
 static Canvas g_canvas;
 
@@ -62,6 +75,25 @@ static void canvas_select( int item, int wire = -1, int group = -1 )
     g_canvas.sel_item  = item;
     g_canvas.sel_wire  = wire;
     g_canvas.sel_group = group;
+    g_canvas.many.count = 0;
+}
+static bool canvas_picked( int item )
+{
+    if ( item == g_canvas.sel_item ) return true;
+    for ( int i = 0; i < g_canvas.many.count; ++i ) if ( g_canvas.many[i] == item ) return true;
+    return false;
+}
+// Selects this block as well, or no longer.
+static void canvas_toggle( int item )
+{
+    Canvas *c = &g_canvas;
+    if ( !c->many.count && c->sel_item >= 0 ) push( &c->many_arena, &c->many, c->sel_item );
+    c->sel_item = c->sel_wire = c->sel_group = -1;
+    int at = 0;
+    while ( at < c->many.count && c->many[at] != item ) ++at;
+    if ( at == c->many.count ) push( &c->many_arena, &c->many, item );
+    else c->many[at] = c->many[--c->many.count];
+    if ( c->many.count == 1 ) canvas_select( c->many[0] );
 }
 static void canvas_clear_selection() { canvas_select( -1 ); }
 static void canvas_cool()

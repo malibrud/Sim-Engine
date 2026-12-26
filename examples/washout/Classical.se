@@ -418,4 +418,40 @@ node Classical {
         toDatum.vout --> self.vout;
         toDatum.aout --> self.aout;
     }
+
+    layout {
+        toHead         at   -7,   -7;
+        vehR           at   40,   39;
+        gVeh           at   47,   38;
+        gLean          at   57,   37;
+        aTilt          at   65,   34;
+        gLeanK         at   65,   39;
+        xyAccel        at   -9,   14;
+        tiltScale      at    0,   13;
+        tiltLocalFilt  at    9,   19;
+        tiltCalc       at   21,   17;
+        tiltQuat       at   30,   17;
+        rotScale       at   -6,   37;
+        rotLocalFilt   at    3,   39;
+        rotQ           at   14,   41;
+        qCmd           at   83,   12;
+        eCmd           at   92,   11;
+        wWash          at   83,   21;
+        tiltR          at   83,   17;
+        wWashT         at   92,   20;
+        wTilt          at   83,   26;
+        wCmd           at  101,   23;
+        transScale     at    9,  -10;
+        sf             at   18,   -8;
+        cmdR           at    9,   -2;
+        gBody          at   18,   -3;
+        a1             at   28,   -5;
+        toGlobal       at   48,   -6;
+        transLocalFilt at   37,   -5;
+        transGlobalAcc at   57,   -6;
+        transGlobalVel at   68,   -6;
+        transGlobalPos at   77,   -4;
+        wdCmd          at  121,   19;
+        toDatum        at  131,   11;
+    }
 }

@@ -1,6 +1,6 @@
 #pragma once
 // One composite as the editor sees it: plain structs, all in one arena, no compiler types.
-// load.cpp fills it in from sec's front end, layout.cpp places it, canvas.cpp draws it.
+// load.cpp fills it in from sec's front end, layout.cpp or place.cpp places it, canvas.cpp draws it.
 // Positions and sizes are in grid units: one unit is the height of one port row.
 #include "base.h"
 
@@ -47,6 +47,9 @@ struct Item
     bool composite, missing, scalar;
     bool whole;         // the open node itself: nothing is wired to it, and a setting may well be unset
     bool unused;        // a setting that nothing reads
+    bool placed;        // x and y are the author's
+    bool raised;        // dragged last, so drawn over the others
+    bool overlaps;      // on another block, or in the box of a group it is not in
     Array<Port>    in, out;
     Array<Port>    slots;       // the settings with a row on the block: those a setting of the composite reaches, or all of a leaf's
     Array<Setting> settings;
@@ -77,7 +80,7 @@ struct Wire
 // A setting named in the default of another setting of the open node. Both are on its edge, so
 // no line is drawn. These are items of a composite, or slots of a leaf.
 struct Use { int from, to; };
-struct Group { Str label, doc, brief; int parent; float x, y, w, h; };
+struct Group { Str label, doc, brief; int parent; float x, y, w, h; bool raised, overlaps; };
 
 struct CatalogEntry { Str name, package, path, brief; PkgKind pkg; bool composite, library; };
 
@@ -87,6 +90,12 @@ struct Doc
     Str   path, name, package;
     bool  composite;
     bool  unreadable;       // the text does not parse; `log` says where
+    bool  library;          // part of the standard library, which the composer does not change
+    bool  has_layout;       // the text has a `layout` section
+    bool  placed;           // the author has placed the blocks, and the rest follows them
+    int   astray;           // wires with no way around the blocks, drawn straight
+    int   drawn;            // counts up when anything has moved
+    Arena routes;           // what doc_follow makes, new each time
     Item  self;             // the open node as others see it. A leaf is also the one item in `items`
     Array<Item>    items;
     Array<Wire>    wires;
@@ -105,6 +114,11 @@ struct Doc
 // Where a wire lands: an input of a block or of the composite's far edge, or a setting's row.
 inline Port& wire_end( const Doc *d, const Wire& w ) { const Item& to = d->items[w.dst]; return w.sets ? to.slots.v[w.dst_port] : to.in.v[w.dst_port]; }
 
-Doc *doc_load( const char *path, const char *stdlib );
+// `copies`: the files whose text is not to be read from the disk, with what to read instead.
+struct WorkText { Str path, text; };
+Doc *doc_load( const char *path, const char *stdlib, Array<WorkText> copies = {} );
 void doc_free( Doc *d );
 void doc_layout( Doc *d );
+// After moving blocks: everything else. `quick`: a wire that still fits stays, one that does not
+// is drawn past whatever is in the way.
+void doc_follow( Doc *d, bool quick = false );

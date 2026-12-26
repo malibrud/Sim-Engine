@@ -19,6 +19,7 @@ struct OS_State
     bool     in_frame;
     bool     fake_input;            // the tests move their own mouse
     V2       fake_mouse;
+    int      fake_mods;
 };
 static OS_State g_os;
 
@@ -33,7 +34,7 @@ static void to_utf8( const wchar_t *s, char *out, int cap )
 
 int os_mods()
 {
-    if ( g_os.fake_input ) return 0;
+    if ( g_os.fake_input ) return g_os.fake_mods;
     int m = 0;
     if ( GetKeyState( VK_CONTROL ) < 0 ) m |= MOD_CTRL;
     if ( GetKeyState( VK_SHIFT ) < 0 )   m |= MOD_SHIFT;
@@ -236,6 +237,16 @@ double os_refresh_period()
     if ( FAILED( DwmGetCompositionTimingInfo( nullptr, &t ) ) || !t.qpcRefreshPeriod ) return 1 / 60.0;
     return clamp_of( (double)t.qpcRefreshPeriod / freq.QuadPart, 0.002, 0.05 );
 }
+bool os_same_path( const char *a, const char *b )
+{
+    char x[1024], y[1024];
+    wchar_t p[1024], q[1024];
+    os_full_path( a, x, sizeof x );
+    os_full_path( b, y, sizeof y );
+    to_wide( x, p, 1024 );
+    to_wide( y, q, 1024 );
+    return CompareStringOrdinal( p, -1, q, -1, TRUE ) == CSTR_EQUAL;
+}
 u64 os_file_stamp( const char *path )
 {
     wchar_t w[1024];
@@ -270,6 +281,31 @@ bool os_write_file( const char *path, const void *data, size_t n )
     BOOL ok = WriteFile( f, data, (DWORD)n, &put, nullptr );
     CloseHandle( f );
     return ok && put == n;
+}
+// Written beside it and swapped in, so a full disk or a crash cannot leave half a model.
+bool os_replace_file( const char *path, const void *data, size_t n )
+{
+    char beside[1100];
+    snprintf( beside, sizeof beside, "%s.composer-tmp", path );
+    wchar_t to[1024], from[1100];
+    to_wide( path, to, 1024 );
+    to_wide( beside, from, 1100 );
+    DWORD attr = GetFileAttributesW( to );
+    if ( attr != INVALID_FILE_ATTRIBUTES && ( attr & FILE_ATTRIBUTE_READONLY ) ) return false;
+    if ( !os_write_file( beside, data, n ) ) { DeleteFileW( from ); return false; }
+    // ReplaceFile keeps the old file's attributes and permissions.
+    if ( ReplaceFileW( to, from, nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr ) ) return true;
+    if ( MoveFileExW( from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH ) ) return true;
+    DeleteFileW( from );
+    return false;
+}
+void os_full_path( const char *path, char *out, int cap )
+{
+    wchar_t w[1024], full[1024];
+    to_wide( path, w, 1024 );
+    if ( !GetFullPathNameW( w, 1024, full, nullptr ) ) { snprintf( out, cap, "%s", path ); return; }
+    to_utf8( full, out, cap );
+    for ( char *c = out; *c; ++c ) if ( *c == '\\' ) *c = '/';
 }
 void os_exe_dir( char *out, int cap )
 {

@@ -157,9 +157,9 @@ static bool branches_at( const Array<Step>& net, const Step& t, float y )
     {
         const Step& o = net[j];
         bool bent = o.y0 != o.y1;
-        if ( o.g0 != t.g0 || ( bent && o.xt != t.xt ) ) continue;
-        up   |= bent && min_of( o.y0, o.y1 ) < y && max_of( o.y0, o.y1 ) >= y;
-        down |= bent && max_of( o.y0, o.y1 ) > y && min_of( o.y0, o.y1 ) <= y;
+        bool here = bent && o.xt == t.xt;
+        up   |= here && min_of( o.y0, o.y1 ) < y && max_of( o.y0, o.y1 ) >= y;
+        down |= here && max_of( o.y0, o.y1 ) > y && min_of( o.y0, o.y1 ) <= y;
         auto run = [&]( float a, float b, float at )
         {
             if ( at != y || max_of( a, b ) < t.xt - 0.01f || min_of( a, b ) > t.xt + 0.01f ) return;
@@ -216,8 +216,9 @@ static void mark_square( Canvas *c, PathPart *part, int dots_from )
 static void canvas_build( const Doc *d )
 {
     Canvas *c = &g_canvas;
-    if ( c->built_for == d && c->built_style == c->wire_style ) return;
+    if ( c->built_for == d && c->built_style == c->wire_style && c->built_drawn == d->drawn ) return;
     c->built_for = d;
+    c->built_drawn = d->drawn;
     c->built_style = c->wire_style;
     arena_reset( &c->arena );
     c->dots  = {};

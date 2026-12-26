@@ -1,6 +1,7 @@
 #pragma once
 // The program: open documents on a second thread, lay out the panels, run a frame.
 #include "details.cpp"
+#include "files.cpp"
 
 enum PanelId { PANEL_BROWSER, PANEL_DETAILS, PANEL_LOG, PANEL_COUNT };
 enum Side { SIDE_LEFT, SIDE_RIGHT, SIDE_BOTTOM, SIDE_COUNT };
@@ -13,7 +14,9 @@ struct App
     Doc   *volatile loaded;             // handed over by the loader thread
     volatile bool loading;
     char   path[1024], wanted[1024];
-    u64    file_time;
+    WorkFile *file;                     // the working copy of `path`; null when it cannot be read
+    bool   closing;                     // asked to close, with changes not saved
+    char   notice[1200];                // something that went wrong and has to be seen
     bool   keep_view, fit_next;
     char   keep_sel[256];
     Visit  back[64];
@@ -88,8 +91,8 @@ static void state_save()
 {
     App *a = &g_app;
     char path[1100], text[2048];
-    int n = snprintf( text, sizeof text, "theme %s\nwires %d\ngrid %d\nlibrary %d\nsides %g %g %g\n", a->theme_name, g_canvas.wire_style,
-                      g_canvas.grid_style, a->show_library, a->side_size[0], a->side_size[1], a->side_size[2] );
+    int n = snprintf( text, sizeof text, "theme %s\nwires %d\ngrid %d\nhints %d\nlibrary %d\nsides %g %g %g\n", a->theme_name, g_canvas.wire_style,
+                      g_canvas.grid_style, g_canvas.hints, a->show_library, a->side_size[0], a->side_size[1], a->side_size[2] );
     for ( int i = 0; i < PANEL_COUNT; ++i ) n += snprintf( text + n, sizeof text - n, "panel %d %d %d\n", i, a->panels[i].side, a->panels[i].open );
     state_path( path, sizeof path );
     os_write_file( path, text, n );
@@ -109,6 +112,7 @@ static void state_load()
         if ( sscanf( p, "theme %63s", name ) == 1 ) snprintf( a->theme_name, sizeof a->theme_name, "%s", name );
         if ( sscanf( p, "wires %d", &i ) == 1 ) g_canvas.wire_style = clamp_of( i, 0, WIRE_STYLES - 1 );
         if ( sscanf( p, "grid %d", &i ) == 1 )  g_canvas.grid_style = clamp_of( i, 0, GRID_STYLES - 1 );
+        if ( sscanf( p, "hints %d", &i ) == 1 ) g_canvas.hints = i != 0;
         if ( sscanf( p, "library %d", &i ) == 1 ) a->show_library = i != 0;
         if ( sscanf( p, "sides %f %f %f", f, f + 1, f + 2 ) == 3 ) for ( int k = 0; k < 3; ++k ) a->side_size[k] = clamp_of( f[k], 120.f, 900.f );
         if ( sscanf( p, "panel %d %d %d", &i, &x, &y ) == 3 && i >= 0 && i < PANEL_COUNT ) { a->panels[i].side = (Side)clamp_of( x, 0, SIDE_COUNT - 1 ); a->panels[i].open = y != 0; }
@@ -117,11 +121,15 @@ static void state_load()
 
 // ─── Documents ───────────────────────────────────────────────────────────────
 
+// Every open file goes along, so that a composite shows what was changed in a block of it. The
+// texts are the working copies', which stay where they are for as long as the program runs.
+struct LoadJob { char path[1024]; Arena arena; Array<WorkText> copies; };
 static void loader_thread( void *arg )
 {
-    char *path = (char *)arg;
-    Doc *d = doc_load( path, g_app.stdlib );
-    free( path );
+    LoadJob *job = (LoadJob *)arg;
+    Doc *d = doc_load( job->path, g_app.stdlib, job->copies );
+    arena_free( &job->arena );
+    free( job );
     g_app.loaded = d;
     os_wake();
 }
@@ -131,15 +139,18 @@ static void doc_request( const char *path )
     if ( a->loading ) { snprintf( a->wanted, sizeof a->wanted, "%s", path ); return; }
     a->loading = true;
     a->wanted[0] = 0;
-    a->file_time = os_file_stamp( path );
-    char *copy = (char *)malloc( strlen( path ) + 1 );
-    memcpy( copy, path, strlen( path ) + 1 );
-    os_thread( loader_thread, copy );
+    a->file = file_open( path );
+    LoadJob *job = (LoadJob *)calloc( 1, sizeof( LoadJob ) );
+    snprintf( job->path, sizeof job->path, "%s", path );
+    for ( const WorkFile *f = g_files; f; f = f->next ) push( &job->arena, &job->copies, WorkText{ f->path, f->text } );
+    os_thread( loader_thread, job );
 }
-static void doc_open( const char *path, bool remember )
+static void doc_open( const char *path_in, bool remember )
 {
     App *a = &g_app;
-    if ( remember && a->path[0] && strcmp( a->path, path ) )
+    char path[1024];
+    os_full_path( path_in, path, sizeof path );
+    if ( remember && a->path[0] && !os_same_path( a->path, path ) )
     {
         if ( a->back_count == 64 ) memmove( a->back, a->back + 1, sizeof( Visit ) * --a->back_count );
         Visit *v = &a->back[a->back_count++];
@@ -164,7 +175,7 @@ static void doc_adopt()
 {
     App *a = &g_app;
     Doc *d = a->loaded;
-    if ( !d ) return;
+    if ( !d || canvas_moving() ) return;        // blocks being carried are not taken out of the hand
     a->loaded = nullptr;
     a->loading = false;
     if ( a->wanted[0] )
@@ -198,17 +209,105 @@ static void doc_adopt()
         sel_kind = A_GROUP;
     }
     if ( a->keep_sel[0] ) { snprintf( sel, sizeof sel, "%s", a->keep_sel ); a->keep_sel[0] = 0; sel_kind = -1; }
+    Arena keep = {};
+    Array<Str> many = {};
+    for ( int i = 0; same && i < g_canvas.many.count; ++i ) { Str n = a->doc->items[g_canvas.many[i]].name; push( &keep, &many, str_copy( &keep, n.p, n.n ) ); }
+    for ( int k = 0; same && k < a->doc->items.count; ++k )     // what is on top stays there
+        for ( int i = 0; a->doc->items[k].raised && i < d->items.count; ++i ) d->items[i].raised |= d->items[i].kind == ITEM_BLOCK && str_eq( d->items[i].name, a->doc->items[k].name );
+    for ( int k = 0; same && k < a->doc->groups.count; ++k )
+        for ( int g = 0; a->doc->groups[k].raised && g < d->groups.count; ++g ) d->groups[g].raised |= str_eq( d->groups[g].label, a->doc->groups[k].label );
     doc_free( a->doc );
     a->doc = d;
     canvas_reset();
+    for ( int k = 0; k < many.count; ++k )
+        for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].kind == ITEM_BLOCK && str_eq( d->items[i].name, many[k] ) ) canvas_toggle( i );
+    arena_free( &keep );
     for ( int i = 0; sel[0] && i < d->items.count; ++i ) if ( !strcmp( d->items[i].name.p, sel ) && ( sel_kind == -1 || d->items[i].kind == sel_kind ) ) canvas_select( i );
     for ( int i = 0; sel[0] && sel_kind < 0 && g_canvas.sel_item < 0 && i < d->groups.count; ++i ) if ( !strcmp( d->groups[i].label.p, sel ) ) canvas_select( -1, -1, i );
     if ( !same && !a->keep_view ) a->fit_next = true;
     a->keep_view = false;
     app_log( 0, "%s: %d items, %d wires; read in %.1f ms, laid out in %.1f ms", d->name.p, d->items.count, d->wires.count, d->load_ms, d->layout_ms );
     if ( d->log.n ) app_log( d->errors ? 2 : 1, "%s", d->log.p );
+}
+
+// ─── Changing the model ──────────────────────────────────────────────────────
+
+static bool can_edit() { const App *a = &g_app; return a->doc && a->file && !a->doc->library && !a->doc->unreadable; }
+
+// Blocks were put down somewhere: every block's place goes into the text, so that from now on
+// nothing moves unless it is moved.
+static void write_places()
+{
+    App *a = &g_app;
+    Array<Move> all = {}, moved = {};
+    auto move_of = [&]( Arena *to, int i ) { const Item& it = a->doc->items[i]; return Move{ str_copy( to, it.name.p, it.name.n ), (int)it.x, (int)it.y }; };
+    for ( int i = 0; i < a->doc->items.count; ++i ) if ( a->doc->items[i].kind == ITEM_BLOCK ) push( ui_arena(), &all, move_of( ui_arena(), i ) );
+    for ( int i = 0; i < g_canvas.moving.count; ++i ) push( &a->file->arena, &moved, move_of( &a->file->arena, g_canvas.moving[i] ) );
+    Str text;
+    if ( !edit_place( &a->file->arena, a->file->text, a->doc->name, all, &text ) ) app_log( 2, "The move could not be written into %s, so it was put back.", a->doc->name.p );
+    else if ( !str_eq( text, a->file->text ) ) file_change( a->file, EDIT_MOVE, text, moved );
+    doc_request( a->path );
+}
+static void reset_layout()
+{
+    App *a = &g_app;
+    Str text;
+    if ( !can_edit() || !edit_unplace( &a->file->arena, a->file->text, a->doc->name, &text ) ) return;
+    file_change( a->file, EDIT_RESET_LAYOUT, text );
+    a->fit_next = true;
+    doc_request( a->path );
+}
+static const char *edit_name( const Edit& e )
+{
+    switch ( e.kind )
+    {
+        case EDIT_MOVE:         return e.moves.count == 1 ? str_fmt( ui_arena(), "moving %s", e.moves[0].name.p ).p : str_fmt( ui_arena(), "moving %d blocks", e.moves.count ).p;
+        case EDIT_RESET_LAYOUT: return "resetting the layout";
+        case EDIT_OUTSIDE:      return "the change made outside the composer";
+        case EDIT_KEEP_MINE:    return "keeping your version";
+        default:                return "using the file's version";
+    }
+}
+static void history( bool back )
+{
+    App *a = &g_app;
+    if ( !a->file || canvas_moving() ) return;
+    const Array<Edit>& steps = back ? a->file->undo : a->file->redo;
+    if ( !steps.count ) return;
+    const Edit e = steps[steps.count - 1];
+    app_log( 0, "%s %s", back ? "undid" : "redid", edit_name( e ) );
+    if ( e.kind == EDIT_RESET_LAYOUT ) a->fit_next = true;
+    file_step( a->file, back );
+    doc_request( a->path );
+}
+static bool save( WorkFile *f )
+{
+    App *a = &g_app;
+    SaveResult r = file_save( f );
+    if ( r == SAVE_OK ) app_log( 0, "saved %s", f->path.p );
+    if ( r == SAVE_FAILED ) snprintf( a->notice, sizeof a->notice, "Couldn't save %s. It may be read-only, or open in another program. Your changes are still here.", f->path.p );
+    if ( r == SAVE_CONFLICT && f != a->file ) doc_open( f->path.p, true );      // where the question is asked
+    return r == SAVE_OK;
+}
+static int unsaved()
+{
+    int n = 0;
+    for ( const WorkFile *f = g_files; f; f = f->next ) n += file_dirty( f );
+    return n;
+}
+static void close_program()
+{
+    if ( unsaved() ) g_app.closing = true;
+    else g_app.quit = true;
+}
+static void title_update()
+{
+    App *a = &g_app;
+    static char shown[600];
     char title[600];
-    snprintf( title, sizeof title, "%s - Composer", d->name.p );
+    snprintf( title, sizeof title, "%s%s%sComposer", a->file && file_dirty( a->file ) ? "*" : "", a->doc ? a->doc->name.p : "", a->doc ? " - " : "" );
+    if ( !strcmp( title, shown ) ) return;
+    memcpy( shown, title, sizeof shown );
     os_window_title( title );
 }
 static void watch_files()
@@ -221,11 +320,10 @@ static void watch_files()
     snprintf( path, sizeof path, "%s/%s.theme", a->themes_dir, a->theme_name );
     u64 t = os_file_stamp( path );
     if ( t && t != a->theme_time ) theme_load( a->theme_name, false );
-    if ( a->path[0] && !a->loading )
-    {
-        t = os_file_stamp( a->path );
-        if ( t && t != a->file_time ) doc_request( a->path );
-    }
+    if ( canvas_moving() ) return;
+    if ( a->path[0] && !a->file && os_file_stamp( a->path ) ) doc_request( a->path );       // it has appeared
+    for ( WorkFile *f = g_files; f; f = f->next )
+        if ( Str was = f->text; file_check( f ) && f == a->file && !str_eq( was, f->text ) ) doc_request( a->path );
 }
 
 // ─── Panels ──────────────────────────────────────────────────────────────────
@@ -273,7 +371,8 @@ static void browser_panel( float )
         if ( e.composite ) mark->fill = tint;       // filled: opens as a drawing
         else mark->border = tint;
         ui_space( S( 7 ) );
-        Box *name = ui_label( e.name, e.composite ? T().text : color_mix( T().text, T().text_muted, 0.6f ) );
+        const WorkFile *f = file_named( e.path.p );
+        Box *name = ui_label( f && file_dirty( f ) ? str_fmt( ui_arena(), "%s *", e.name.p ) : e.name, e.composite ? T().text : color_mix( T().text, T().text_muted, 0.6f ) );
         name->size[0] = fill();
         ui_pop();
         if ( s.hover ) tip_line( TONE_PLAIN, e.brief );
@@ -398,7 +497,17 @@ static void toolbar()
     {
         ui_label( str_fmt( ui_arena(), "%s%s", a->doc->package.p, a->doc->package.n ? " /" : "" ), T().text_muted );
         ui_space( S( 6 ) );
-        ui_label( a->doc->name, T().text )->font = FONT_BOLD;
+        ui_label( a->file && file_dirty( a->file ) ? str_fmt( ui_arena(), "%s *", a->doc->name.p ) : a->doc->name, T().text )->font = FONT_BOLD;
+        ui_space( S( 10 ) );
+        if ( a->doc->library ) ui_label( str( "library, read-only" ), T().text_muted )->font_size = S( T().small_size );
+        else if ( a->file )
+        {
+            const Array<Edit> &undo = a->file->undo, &redo = a->file->redo;
+            if ( ui_button( "Save", "Ctrl+S", false, file_dirty( a->file ) ) ) save( a->file );
+            if ( ui_button( "Undo", undo.count ? str_fmt( ui_arena(), "Ctrl+Z: undo %s", edit_name( undo[undo.count - 1] ) ).p : nullptr, false, undo.count > 0 ) ) history( true );
+            if ( ui_button( "Redo", redo.count ? str_fmt( ui_arena(), "Ctrl+Shift+Z or Ctrl+Y: redo %s", edit_name( redo[redo.count - 1] ) ).p : nullptr, false, redo.count > 0 ) ) history( false );
+            if ( a->doc->has_layout && ui_button( "Reset layout", "Back to the automatic arrangement: takes the layout section out", false, can_edit() ) ) reset_layout();
+        }
         if ( a->doc->unreadable )
         {
             ui_space( S( 12 ) );
@@ -409,10 +518,61 @@ static void toolbar()
     if ( ui_button( "Fit", "F: the whole drawing. With a selection, Z zooms to it" ) && a->doc ) canvas_frame_rect( a->doc->bounds, 1.5f, false, S( 60 ) );
     if ( ui_button( WIRE_NAMES[g_canvas.wire_style], "W: rounded, curved, square" ) ) { g_canvas.wire_style = ( g_canvas.wire_style + 1 ) % WIRE_STYLES; state_save(); }
     if ( ui_button( GRID_NAMES[g_canvas.grid_style], "G: dots, lines, off" ) ) { g_canvas.grid_style = ( g_canvas.grid_style + 1 ) % GRID_STYLES; state_save(); }
+    if ( ui_button( "Keys", "H: what the mouse and the keys do, in the corner of the drawing", g_canvas.hints ) ) { g_canvas.hints = !g_canvas.hints; state_save(); }
     bool dark = !strcmp( a->theme_name, "dark" );
     if ( ui_button( dark ? "Dark" : "Light", "T: switch theme. Edit themes/*.theme to change one; it reloads when saved" ) ) { theme_load( dark ? "light" : "dark", true ); state_save(); }
     ui_space( S( 10 ) );
     for ( Panel& p : a->panels ) if ( ui_button( p.title, p.tip, p.open ) ) { p.open = !p.open; state_save(); }
+    ui_space( S( 6 ) );
+    ui_pop();
+}
+
+// Something to decide, across the top of the drawing. One at a time.
+static void question_bar()
+{
+    App *a = &g_app;
+    bool conflict = a->file && a->file->conflict;
+    if ( !a->closing && !a->notice[0] && !conflict ) return;
+    Box *bar = ui_box( BOX_CLICK, fill(), px( S( T().row_height + 12 ) ), ui_key( "question" ) );
+    bar->fill = color_mix( T().panel_bg, T().warn, 0.18f );
+    ui_push( bar );
+    ui_space( S( T().pad + 4 ) );
+    if ( a->notice[0] )
+    {
+        ui_label( str( a->notice ), T().text );
+        ui_fill();
+        if ( ui_button( "OK" ) ) a->notice[0] = 0;
+    }
+    else if ( a->closing )
+    {
+        Str names = {};
+        int n = 0;
+        for ( const WorkFile *f = g_files; f; f = f->next )
+        {
+            if ( !file_dirty( f ) ) continue;
+            const char *slash = strrchr( f->path.p, '/' );
+            names = n++ ? str_fmt( ui_arena(), "%s, %s", names.p, slash ? slash + 1 : f->path.p ) : str( slash ? slash + 1 : f->path.p );
+        }
+        if ( !n ) a->quit = true;
+        ui_label( str_fmt( ui_arena(), "Not saved yet: %s", n ? names.p : "" ), T().text );
+        ui_fill();
+        if ( ui_button( n > 1 ? "Save all and close" : "Save and close", nullptr, true ) )
+        {
+            bool all = true;
+            for ( WorkFile *f = g_files; f && all; f = f->next ) all = !file_dirty( f ) || save( f );
+            a->closing = false;
+            a->quit = all;
+        }
+        if ( ui_button( "Close without saving" ) ) a->quit = true;
+        if ( ui_button( "Cancel", "Esc" ) ) a->closing = false;
+    }
+    else
+    {
+        ui_label( str( "This file changed on disk, and you have changes here that aren't saved." ), T().text );
+        ui_fill();
+        if ( ui_button( "Keep mine", "Yours stay, and the next save replaces the file's. Undo goes to the file's version" ) ) { file_settle( a->file, true ); doc_request( a->path ); }
+        if ( ui_button( "Use the file's", "Shows what is on disk. Undo comes back to yours" ) ) { file_settle( a->file, false ); doc_request( a->path ); }
+    }
     ui_space( S( 6 ) );
     ui_pop();
 }
@@ -453,7 +613,7 @@ static void hotkeys()
     for ( int i = 0; i < os_event_count(); ++i )
     {
         OS_Event *e = os_event( i );
-        if ( e->kind == EV_CLOSE ) a->quit = true;
+        if ( e->kind == EV_CLOSE ) close_program();
         if ( e->kind == EV_BACK ) go_back();
         if ( e->kind == EV_DROP_FILE ) doc_open( e->path, true );
         if ( e->kind != EV_KEY ) continue;
@@ -461,6 +621,9 @@ static void hotkeys()
         if ( e->mods & MOD_CTRL )
         {
             if ( e->key == 'O' && os_open_dialog( path, sizeof path ) ) doc_open( path, true );
+            if ( e->key == 'S' && a->file ) save( a->file );
+            if ( e->key == 'Z' ) history( !( e->mods & MOD_SHIFT ) );
+            if ( e->key == 'Y' ) history( false );
             if ( e->key == 'F' ) { a->panels[PANEL_BROWSER].open = true; g_ui.focus = ui_key( "filter" ); g_ui.caret = 1000; }
             continue;
         }
@@ -471,10 +634,15 @@ static void hotkeys()
             case 'Z': if ( a->doc && g_canvas.sel_item >= 0 ) canvas_show_item( a->doc, g_canvas.sel_item ); break;
             case 'W': g_canvas.wire_style = ( g_canvas.wire_style + 1 ) % WIRE_STYLES; state_save(); break;
             case 'G': g_canvas.grid_style = ( g_canvas.grid_style + 1 ) % GRID_STYLES; state_save(); break;
+            case 'H': g_canvas.hints = !g_canvas.hints; state_save(); break;
             case 'T': theme_load( strcmp( a->theme_name, "dark" ) ? "dark" : "light", true ); state_save(); break;
-            case KEY_ESC: canvas_clear_selection(); break;
+            case KEY_ESC:
+                if ( canvas_moving() ) { canvas_drop_move(); doc_request( a->path ); }
+                else if ( a->closing ) a->closing = false;
+                else canvas_clear_selection();
+                break;
             case KEY_BACKSPACE: go_back(); break;
-            case KEY_F5: if ( a->path[0] ) doc_request( a->path ); break;
+            case KEY_F5: if ( a->path[0] ) { if ( a->file ) file_check( a->file, true ); doc_request( a->path ); } break;
             default: break;
         }
     }
@@ -493,12 +661,14 @@ static void app_frame()
     if ( w <= 0 || h <= 0 ) { os_events_clear(); return; }
 
     doc_adopt();
+    title_update();
     font_begin_frame();
     d_begin( w, h );
     bool released = ui_begin( w, h, os_window_scale(), dt );
     hotkeys();
     toolbar();
     ui_box( 0, fill(), px( S( 1 ) ) )->fill = T().panel_line;
+    question_bar();
     ui_push( ui_box( 0, fill(), fill() ) );
     dock( SIDE_LEFT );
     ui_push( ui_box( BOX_COLUMN, fill(), fill() ) );
@@ -510,7 +680,8 @@ static void app_frame()
     {
         if ( a->fit_next && rect_w( g_canvas.view ) > 10 ) { a->fit_next = false; canvas_frame_rect( a->doc->bounds, 1.5f, true, S( 60 ) ); }
         canvas_build( a->doc );
-        int open = canvas_input( a->doc, canvas );
+        auto [open, moved] = canvas_input( a->doc, canvas, can_edit() );
+        if ( moved ) write_places();
         if ( open >= 0 && a->doc->items[open].path.n && a->doc->composite ) doc_open( a->doc->items[open].path.p, true );
     }
     dock( SIDE_BOTTOM );

@@ -631,6 +631,8 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
         Side s;
         it.kind  = ITEM_BLOCK;
         it.name  = keep( d, inst.name );
+        for ( const se::ast::LayoutEntry& e : root.def->layout.entries )
+            if ( e.name == inst.name && !it.placed ) { it.x = (float)e.x; it.y = (float)e.y; it.placed = true; }
         it.line  = (int)inst.loc.line;
         it.group = inst.group == (size_t)-1 ? -1 : (int)inst.group;
         it.type  = keep( d, last_segment( inst.definition.str() ) );
@@ -775,7 +777,7 @@ static void catalog( Doc *d, const string& dir, bool library )
 }
 }  // namespace load
 
-Doc *doc_load( const char *path_in, const char *stdlib )
+Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies )
 {
     using namespace load;
     double t0 = os_time();
@@ -790,7 +792,15 @@ Doc *doc_load( const char *path_in, const char *stdlib )
     se::Diagnostics diag( log, false, 50 );
     se::Source src;
     string error;
-    if ( !se::Source::load( path, src, error ) )
+    auto copy_of = [&]( const string& of, string& out )
+    {
+        for ( int i = 0; i < copies.count; ++i )
+            if ( os_same_path( copies[i].path.p, of.c_str() ) ) { out.assign( copies[i].text.p, copies[i].text.n ); return true; }
+        return false;
+    };
+    string text;
+    if ( copy_of( path, text ) ) src = se::Source( path, text );
+    else if ( !se::Source::load( path, src, error ) )
     {
         d->unreadable = true;
         d->errors = 1;
@@ -813,6 +823,7 @@ Doc *doc_load( const char *path_in, const char *stdlib )
     if ( !d->unreadable )
     {
         se::Resolver resolver( diag, roots );
+        resolver.use_working_copies( copy_of );
         se::Loc at = parsed->has_package ? parsed->package.loc : se::Loc{};
         const se::NodeInfo *node = resolver.resolve_root( package.empty() ? stem : package + "." + stem, src, at );
         if ( node )
@@ -820,6 +831,7 @@ Doc *doc_load( const char *path_in, const char *stdlib )
             Loader L;
             L.d = d;
             d->composite = node->composite;
+            d->has_layout = node->def->sec_layout.present;
             L.settings( &d->settings, *node, {}, nullptr, nullptr );
             Item *self = &d->self;
             self->kind     = ITEM_BLOCK;
@@ -850,6 +862,7 @@ Doc *doc_load( const char *path_in, const char *stdlib )
             }
         }
     }
+    d->library  = roots[0] == stdlib || ( stdlib && *stdlib && fs::weakly_canonical( fs::u8path( stdlib ), ec ) == fs::weakly_canonical( root, ec ) );
     d->errors   = diag.error_count();
     d->warnings = diag.warning_count();
     for ( size_t i = 0; i < roots.size(); ++i ) catalog( d, roots[i], i > 0 || roots[i] == stdlib );
@@ -865,5 +878,6 @@ void doc_free( Doc *d )
 {
     if ( !d ) return;
     arena_free( &d->arena );
+    arena_free( &d->routes );
     free( d );
 }

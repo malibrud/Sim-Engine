@@ -27,25 +27,51 @@ static void draw_value( const Item& it, Rect r, const ItemLook& k )
     if ( k.u > 7 ) d_text_in( FONT_UI, k.u * layout::PORT_SIZE, p, k.dim( T().pill_text ), it.name, ALIGN_CENTER );
 }
 
-// On the composite's edge: a mark, and the name outside it. These are what a reader looks for
-// first, so zoomed out the name stays at a size that can be read.
+// What sits on the composite's edge is what a reader looks for first, so zoomed out the names
+// stay at a size that can be read, and the marks at one that tells a square from a dot.
+static float edge_text( float u ) { return max_of( u * layout::PORT_SIZE, 11.5f * g_ui.scale ); }
+static float edge_gap( float u )  { return max_of( u * 0.5f, 9 * g_ui.scale ); }
+static bool  edge_named( float u ) { return u > 5 * g_ui.scale; }
+
+static Color edge_color( ItemKind kind ) { return kind == ITEM_SETTING ? T().setting : kind == ITEM_INPUT ? T().edge_input : T().edge_output; }
+
+// A mark, and the name outside it.
 static void draw_edge_item( const Item& it, Rect r, const ItemLook& k )
 {
     bool out = it.kind == ITEM_OUTPUT, setting = it.kind == ITEM_SETTING;
-    float u = k.u, edge = out ? r.x0 : r.x1, mid = ( r.y0 + r.y1 ) * 0.5f, gap = max_of( u * 0.5f, 6 * g_ui.scale );
-    float size = max_of( u * layout::PORT_SIZE, 11.5f * g_ui.scale ), w = text_width( FONT_UI, size, it.name ) + 2;
+    float u = k.u, edge = out ? r.x0 : r.x1, mid = ( r.y0 + r.y1 ) * 0.5f, gap = edge_gap( u );
+    float size = edge_text( u ), w = text_width( FONT_UI, size, it.name ) + 2;
     Rect t = { out ? edge + gap : edge - gap - w, mid - size, out ? edge + gap + w : edge - gap, mid + size };
     Rect row = { t.x0 - u * 0.2f, r.y0, t.x1 + u * 0.2f, r.y1 };
     if ( k.sel ) d_box( row, k.dim( T().hover ), T().select, u * 0.2f, k.line );
     else if ( k.hot ) d_rect( row, T().hover, u * 0.2f );
     Color text = k.mark ? k.mark : it.unused ? T().warn : k.hot || k.sel ? T().block_text : T().edge_text;
-    if ( u > 5 * g_ui.scale ) d_text_in( FONT_UI, size, t, k.dim( text ), it.name, out ? ALIGN_LEFT : ALIGN_RIGHT );
-    if ( u <= 7 ) return;
+    if ( !edge_named( u ) ) return;
+    d_text_in( FONT_UI, size, t, k.dim( text ), it.name, out ? ALIGN_LEFT : ALIGN_RIGHT );
+    float mark = max_of( k.port, 8 * g_ui.scale );
     // Opaque even when dimmed: the edge runs behind it.
     bool open = it.unused || ( out && !it.in[0].wires );
-    Color color = color_mix( T().canvas_bg, open ? T().warn : setting ? T().setting : T().port, k.fade );
-    if ( setting ) draw_square( { edge, mid }, color, open, k.port );
-    else draw_port( { edge, mid }, color, open, k.port );
+    Color color = color_mix( T().canvas_bg, open ? T().warn : edge_color( it.kind ), k.fade );
+    if ( setting ) draw_square( { edge, mid }, color, open, mark );
+    else draw_port( { edge, mid }, color, open, mark );
+}
+
+// Over each list on the edge: what it is, in the color of the marks below.
+static void draw_edge_headings( const Doc *d, float fade )
+{
+    float u = unit_px( g_canvas.cam.zoom ), size = min_of( edge_text( u ) * 1.08f, u * 1.6f ), gap = edge_gap( u );
+    if ( !edge_named( u ) ) return;
+    struct { ItemKind kind; const char *name; } lists[] = { { ITEM_SETTING, "SETTINGS" }, { ITEM_INPUT, "INPUTS" }, { ITEM_OUTPUT, "OUTPUTS" } };
+    for ( auto& list : lists )
+    {
+        const Item *top = nullptr;
+        for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].kind == list.kind && ( !top || d->items[i].y < top->y ) ) top = &d->items[i];
+        if ( !top ) continue;
+        bool out = list.kind == ITEM_OUTPUT;
+        Rect r = screen_rect( item_rect( *top ) );
+        float w = text_width( FONT_BOLD, size, str( list.name ) ) + 2, x = out ? r.x0 + gap : r.x1 - gap - w, mid = r.y0 - u * 1.2f;
+        d_text_in( FONT_BOLD, size, { x, mid - size, x + w, mid + size }, color_fade( edge_color( list.kind ), fade ), str( list.name ), out ? ALIGN_LEFT : ALIGN_RIGHT );
+    }
 }
 
 // The name, the type and its units, over the line in the package's color.
@@ -127,8 +153,8 @@ static void draw_block( const Doc *d, const Item& it, Rect r, const ItemLook& k 
         d_rect( b, T().canvas_bg, round );
         d_box( b, k.dim( T().block_header ), k.dim( T().block_line ), round, k.line );
     }
-    float border = k.sel || k.mark ? k.line * 2 : k.line;
-    Color edge = k.sel ? T().select : k.mark ? k.mark : it.missing ? T().warn : k.hot ? T().text_muted : T().block_line;
+    float border = k.sel || k.mark || it.overlaps ? k.line * 2 : k.line;
+    Color edge = k.sel ? T().select : k.mark ? k.mark : it.missing || it.overlaps ? T().warn : k.hot ? T().text_muted : T().block_line;
     d_rect( r, T().canvas_bg, round );
     d_box( r, k.dim( T().block_bg ), k.dim( edge ), round, border );
     Rect in = rect_grow( r, -border );
@@ -156,7 +182,8 @@ static void draw_item( const Doc *d, int index, float fade, Attention attention 
     k.line = max_of( 1.f, floorf( T().block_border * g_ui.scale + 0.5f ) );
     k.port = port_px();
     k.fade = fade;
-    k.sel  = c->sel_item == index;
+    k.sel  = canvas_picked( index );
+    for ( int i = 0; c->press == Canvas::PRESS_MOVE && i < c->moving.count; ++i ) k.sel |= c->moving[i] == index;
     k.hot  = c->hot_item == index;
     k.mark = attention == ATT_FED ? T().wire_out : attention == ATT_FEEDS ? T().wire_in : 0;
     if ( it.kind == ITEM_BLOCK )      draw_block( d, it, r, k );

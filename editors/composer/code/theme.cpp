@@ -44,6 +44,8 @@
     COLOR(  frame_bg,         0xffffff05 ) \
     COLOR(  frame_line,       0x5c6573ff ) \
     COLOR(  edge_text,        0xd3dae3ff ) \
+    COLOR(  edge_input,       0x6fb3f2ff ) \
+    COLOR(  edge_output,      0x74d39aff ) \
     COLOR(  wire,             0x77818fff ) \
     COLOR(  wire_in,          0x6fb3f2ff ) \
     COLOR(  wire_out,         0x74d39aff ) \

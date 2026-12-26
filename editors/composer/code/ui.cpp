@@ -87,6 +87,8 @@ struct UI
     Rect   tip_by;              // the thing it is about, to sit below; empty for the mouse
     bool   tip_open;
     u64    tip_key, tip_shut;   // tip_shut: the one a click has dismissed
+    bool   tip_hold;            // none until the mouse leaves `tip_held_at`: something was just put down there
+    V2     tip_held_at;
     double tip_rest, tip_seen;  // when the mouse came to rest; when a tooltip was last up
     V2     tip_at;
     int    caret;
@@ -415,7 +417,8 @@ static bool tip_due()
     bool fresh = key != g_ui.tip_key;
     if ( fresh || fabsf( m.x ) + fabsf( m.y ) > S( 3 ) ) { g_ui.tip_rest = now; g_ui.tip_at = g_ui.mouse; }
     g_ui.tip_key = key;
-    if ( !key || g_ui.active || g_ui.tip_shut ) return g_ui.tip_open = false;
+    if ( g_ui.tip_hold && manhattan( g_ui.mouse, g_ui.tip_held_at ) > S( 6 ) ) g_ui.tip_hold = false;
+    if ( !key || g_ui.active || g_ui.tip_shut || g_ui.tip_hold ) return g_ui.tip_open = false;
     if ( g_ui.tip_open && !fresh ) return true;
     g_ui.tip_open = now - g_ui.tip_seen < 0.3 || ( now - g_ui.tip_rest ) * 1000 >= T().tip_delay_ms;
     if ( !g_ui.tip_open ) g_ui.animating = true;        // come back to look at the clock

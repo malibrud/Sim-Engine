@@ -14,6 +14,7 @@ namespace layout
 const float NAME_SIZE = 0.68f, TYPE_SIZE = 0.56f, PORT_SIZE = 0.60f, GROUP_SIZE = 0.62f;  // grid units
 const float TRACK = 0.5f;           // space between parallel wires in a gap
 const int   GROUP_TOP = 2, GROUP_BOTTOM = 1;
+const float KINDS_GAP = 5;          // between the last setting on the left edge and the first input: a break, then a heading
 const float STATE_MARK = 0.9f;      // the room a state's mark takes before its name
 const int   LOOSE = -2, WIRED = -1; // bands: settings without a line, then the rest, then everything else
 
@@ -433,7 +434,7 @@ static void order_columns( Solver *S )
 
 static float spacing( const Node& a, const Node& b )
 {
-    if ( ( a.band < 0 ) != ( b.band < 0 ) ) return 2.f;     // the settings, then the inputs
+    if ( ( a.band < 0 ) != ( b.band < 0 ) ) return KINDS_GAP;    // the settings, then the inputs
     if ( a.kind == N_GROUP || b.kind == N_GROUP ) return a.kind == N_BEND || b.kind == N_BEND ? 1.f : 2.f;
     return a.kind == N_ITEM && b.kind == N_ITEM ? 1.f : 0.f;
 }
@@ -462,6 +463,41 @@ static bool wanted_y( Solver *S, int v, bool use_left, bool use_right, float *ou
     *out = sum / total;
     *weight = total;
     return true;
+}
+
+// The names down one side of the composite, in order: the settings are one list and the inputs
+// another, or the outputs, with every name in a list a row apart from the next wherever its wires
+// go. A list sits where the middle one of its names would like to be, so half of the wires go up
+// from there and half down, and one is straight.
+struct EdgeRow { float y; bool setting, pulled; };          // `y`: where its wires want it, then where it is
+static bool bunch_at( Arena *a, const Array<EdgeRow>& rows, const Array<float>& stack, int from, int to, float *at )
+{
+    Array<float> want = {};
+    for ( int i = from; i < to; ++i )
+    {
+        if ( !rows[i].pulled ) continue;
+        push( a, &want, rows[i].y - stack[i] );
+        for ( int k = want.count - 1; k > 0 && want[k] < want[k - 1]; --k ) swap_of( want[k], want[k - 1] );
+    }
+    if ( want.count ) *at = floorf( want[( want.count - 1 ) / 2] + 0.5f );
+    return want.count > 0;
+}
+static void bunch_edge( Arena *a, Array<EdgeRow> rows )
+{
+    int split = 0;                                          // the first that is no setting
+    while ( split < rows.count && rows[split].setting ) ++split;
+    Array<float> stack = {};                                // the two lists as near as they come
+    for ( int i = 0; i < rows.count; ++i ) push( a, &stack, i ? stack[i - 1] + 1 + ( i == split ? KINDS_GAP : 1 ) : 0.f );
+    float upper = 0, lower = 0;
+    bool has_upper = bunch_at( a, rows, stack, 0, split, &upper ), has_lower = bunch_at( a, rows, stack, split, rows.count, &lower );
+    if ( !has_upper ) upper = lower;                        // nothing pulls on it: beside the other
+    if ( !has_lower ) lower = upper;
+    if ( upper > lower )                                    // they would overlap: as one
+    {
+        bunch_at( a, rows, stack, 0, rows.count, &upper );
+        lower = upper;
+    }
+    for ( int i = 0; i < rows.count; ++i ) rows[i].y = stack[i] + ( i < split ? upper : lower );
 }
 
 static void place_rows( Solver *S )
@@ -568,12 +604,20 @@ static void place_rows( Solver *S )
                 v->y = best;
             }
         }
-    // Nothing pulls on a setting without a line. They close up on top of whatever is below them.
-    for ( int i = S->columns[0].count - 2; i >= 0; --i )
+    // The names on the composite's edge close up into their lists.
+    for ( int l = 0; l < S->layers; l += max_of( S->layers - 1, 1 ) )
     {
-        Node *v = &L->nodes[S->columns[0][i]];
-        const Node& u = L->nodes[S->columns[0][i + 1]];
-        if ( v->band == LOOSE ) v->y = u.y - v->h - spacing( *v, u );
+        const Array<int>& col = S->columns[l];
+        Array<EdgeRow> rows = {};
+        for ( int i = 0; i < col.count; ++i )
+        {
+            const Node& v = L->nodes[col[i]];
+            if ( v.kind == N_ITEM && S->W->d->items[v.ref].kind != ITEM_BLOCK && S->W->d->items[v.ref].kind != ITEM_VALUE )
+                push( S->a, &rows, EdgeRow{ v.y, v.band < 0, S->left[col[i]].count + S->right[col[i]].count > 0 } );
+        }
+        if ( rows.count != col.count ) continue;
+        bunch_edge( S->a, rows );
+        for ( int i = 0; i < col.count; ++i ) L->nodes[col[i]].y = rows[i].y;
     }
 }
 
@@ -795,7 +839,7 @@ static void solve( Work *W, int level )
 }
 }  // namespace layout
 
-void doc_layout( Doc *d )
+static void doc_layout_auto( Doc *d )
 {
     using namespace layout;
     if ( !d->items.count ) return;
