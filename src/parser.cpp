@@ -45,7 +45,7 @@ std::string closest(const std::string& word, const std::vector<const char*>& can
 const std::vector<const char*>& section_names() {
     static const std::vector<const char*> v = {
         "settings", "inputs", "outputs", "states", "vars",
-        "native",   "build",  "structure", "declarations", "units", "tests"};
+        "native",   "build",  "structure", "layout", "declarations", "units", "tests"};
     return v;
 }
 
@@ -1152,7 +1152,10 @@ bool Parser::parse_node_def(ast::NodeDef& out) {
         if (!parse_node_item(out)) recover_in_node_body();
         if (tok_.loc.offset == before && !at(Tok::RBrace) && !at_end()) advance();
     }
-    return expect(Tok::RBrace, "SE0201", "to close the node body");
+    out.close = tok_.loc;
+    if (!expect(Tok::RBrace, "SE0201", "to close the node body")) return false;
+    check_layout(out);
+    return true;
 }
 
 bool Parser::parse_node_item(ast::NodeDef& node) {
@@ -1261,13 +1264,19 @@ bool Parser::parse_node_item(ast::NodeDef& node) {
                 advance();
                 return parse_tests(node.tests);
             }
+            // §6.9.4 — `layout`, contextual in the same way.
+            if (after == Tok::LBrace && tok_.text == "layout") {
+                if (!mark_section(node.sec_layout, "layout", loc)) return false;
+                advance();
+                return parse_layout(node.layout);
+            }
             if (after == Tok::LBrace) {
                 // `state { ... }` — a mistyped section, not a C++ function.
                 std::vector<Attachment> att;
                 const std::string did = closest(tok_.text, section_names());
                 if (!did.empty()) att.push_back(help("did you mean `" + did + "`?"));
                 att.push_back(note("the sections are settings, inputs, outputs, states, "
-                                   "vars, native, declarations, build, structure "
+                                   "vars, native, declarations, build, structure, layout "
                                    "(\xc2\xa7""6)"));
                 err("SE0221", loc, "unknown section `" + tok_.text + "`", "", std::move(att));
                 return false;
@@ -2253,6 +2262,98 @@ bool Parser::parse_group(ast::Structure& out, std::size_t parent,
                    "placed in a group do not move, so this group does not appear on the "
                    "topology diagram (\xc2\xa7""6.9.3)")});
     return true;
+}
+
+// ─── Layout (§6.9.4) ─────────────────────────────────────────────────────────
+
+// `layout { sum at 4, 2; }` — the current token is the `{`.
+bool Parser::parse_layout(ast::Layout& out) {
+    if (!expect(Tok::LBrace, "SE0201", "to open `layout`")) return false;
+
+    auto whole = [&](int& value, Loc& loc) {
+        loc = tok_.loc;
+        const bool negate = accept(Tok::Minus);
+        // Six digits are far past any drawing, and keep a sum of two in range.
+        if (!at(Tok::Number) || tok_.text.size() > 6 ||
+            tok_.text.find_first_not_of("0123456789") != std::string::npos) {
+            err("SE0201", tok_.loc,
+                "expected a position, found " +
+                    (at(Tok::Number) ? "`" + tok_.text + "`" : std::string(describe(tok_.kind))),
+                "expected a whole number",
+                {note("a position is two whole numbers of grid squares, across then down, "
+                      "to the box's top left corner (\xc2\xa7""6.9.4)")});
+            return false;
+        }
+        const int v = std::atoi(tok_.text.c_str());
+        value = negate ? -v : v;
+        loc.length = tok_.loc.offset + tok_.loc.length - loc.offset;
+        advance();
+        return true;
+    };
+
+    while (!at(Tok::RBrace) && !at_end()) {
+        ast::LayoutEntry e;
+        e.loc = tok_.loc;
+        bool ok = at(Tok::Ident);
+        if (ok) {
+            e.name = tok_.text;
+            advance();
+            ok = at(Tok::Ident) && tok_.text == "at";
+        }
+        if (!ok) {
+            err("SE0201", tok_.loc,
+                std::string("expected a position, found ") + describe(tok_.kind), "",
+                {note("`layout` holds one `name at x, y;` for each child it places "
+                      "(\xc2\xa7""6.9.4)")});
+        } else {
+            advance();  // at
+            ok = whole(e.x, e.x_loc) && expect(Tok::Comma, "SE0201", "between the two numbers") &&
+                 whole(e.y, e.y_loc) && expect(Tok::Semi, "SE0208", "after the position");
+        }
+        if (ok) out.entries.push_back(std::move(e));
+        else recover_in_list(Tok::RBrace);
+        if (give_up()) return false;
+    }
+    out.close = tok_.loc;
+    return expect(Tok::RBrace, "SE0201", "to close `layout`");
+}
+
+// Positions are written by a tool and outlive hand edits to `structure`, so what
+// no longer matches is a warning: a drawing's leftovers must not stop a build.
+void Parser::check_layout(const ast::NodeDef& node) {
+    if (!node.sec_layout.present) return;
+    if (!node.sec_structure.present) {
+        warn("SE0292", node.sec_layout.loc, "`layout` in a node with no `structure`",
+             "places nothing",
+             {note("`layout` places the children of a composite (\xc2\xa7""6.9.4)")});
+        return;
+    }
+    const std::vector<ast::LayoutEntry>& es = node.layout.entries;
+    for (std::size_t i = 0; i < es.size(); ++i) {
+        bool known = false;
+        std::vector<const char*> names;
+        for (const ast::Instance& inst : node.structure.instances) {
+            known = known || inst.name == es[i].name;
+            names.push_back(inst.name.c_str());
+        }
+        if (!known) {
+            std::vector<Attachment> att;
+            const std::string did = closest(es[i].name, names, 2);
+            if (!did.empty()) att.push_back(help("did you mean `" + did + "`?"));
+            att.push_back(note("a child that was renamed or removed leaves its position behind; "
+                               "the line does nothing and can go (\xc2\xa7""6.9.4)"));
+            warn("SE0290", es[i].loc, "`layout` places `" + es[i].name +
+                 "`, which `structure` does not declare", "", std::move(att));
+            continue;
+        }
+        for (std::size_t k = 0; k < i; ++k) {
+            if (es[k].name != es[i].name) continue;
+            warn("SE0291", es[i].loc, "`" + es[i].name + "` is placed twice", "ignored",
+                 {note("the first position is on line " + std::to_string(es[k].loc.line) +
+                       ", and is the one used")});
+            break;
+        }
+    }
 }
 
 bool Parser::parse_instance(ast::Instance& out) {

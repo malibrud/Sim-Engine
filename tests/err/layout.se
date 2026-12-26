@@ -1,0 +1,31 @@
+// §6.9.4 — SE0290 a name `structure` does not declare, SE0291 a child placed
+// twice, SE0292 nothing to place, all warnings; and positions that are not whole
+// numbers, which are not.
+package tests;
+
+node Stale {
+    structure { node gain : Gain {}; }
+    layout {
+        gian at 1, 2;
+        gone_for_good at 1, 2;
+        gain at 1, 2;
+        gain at 3, 4;
+    }
+}
+
+node Leaf {
+    layout { a at 1, 2; }
+    outputs { y: double(-); }
+    output() { out.y = 1; }
+}
+
+node Bad {
+    structure { node a : Gain {}; }
+    layout {
+        a at 1.5, 2;
+        a at 1 2;
+        a in 1, 2;
+        a at 1, 12345678;
+    }
+    layout {}
+}

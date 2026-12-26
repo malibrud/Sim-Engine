@@ -389,6 +389,7 @@ includes:
   keys likewise inside a settings source (§14);
 - annotation names and their keys (`diagram`, `collapsed`, `expanded`) —
   recognised only after an `@` (§6.15);
+- `layout`, with `at` inside it — a section only with a `{` after it (§6.9.4);
 - the type name `buffer` — recognised as a one-segment type, as the scalar
   type names are (§5.1a);
 - the accessor prefixes (`param`, `in`, `out`, `state`, `der`, `next`,
@@ -2243,6 +2244,51 @@ puzzling picture rather than a message:
 - An empty label, or one of only blanks, is an error (`SE0217`).
 - A group that declares no instances is a **warning** (`SE0218`). It draws
   nothing, and if it holds wires, its author probably expected them to move.
+
+#### 6.9.4 Layout
+
+Where a drawing puts a composite's children is the author's choice, and part of
+what makes the drawing readable. A composite may record it in a `layout`
+section, beside `structure` in the node body:
+
+```
+node Loop {
+    ...
+    structure { ... }
+
+    layout {
+        sum     at   4,  2;
+        filter  at  14,  2;
+        gain    at  26,  3;
+    }
+}
+```
+
+```
+layout := 'layout' '{' { identifier 'at' position ',' position ';' } '}'
+position := [ '-' ] integer
+```
+
+- **A position is two whole numbers of grid squares**, across and then down, to
+  the top left corner of the child's box. One square is the height of one port's
+  row. They are not pixels, so no zoom or screen changes them. A box's size is
+  never written: it follows from the child's name and members.
+- **It is diagram-only**, exactly as a group is. Deleting every `layout` from a
+  model changes no generated line but the `#line` numbers of what follows it.
+- **Only children are placed.** The box around a group follows its members, and
+  a composite's own ports and settings follow its edge. A child without a line is
+  placed by the tool, and a composite without the section is laid out whole by it.
+- **`layout` is contextual**, a section only where one can start and only with a
+  `{` after it. By custom it comes last in the node, where a tool that rewrites it
+  moves no other line.
+
+What no longer matches is a **warning**, since a rename made by hand must not turn
+a leftover position into a build failure: a name `structure` does not declare
+(`SE0290`), a child placed twice, where the first line holds (`SE0291`), and the
+section in a node with no `structure` (`SE0292`).
+
+`sec` checks the section and does nothing else with it. The composer
+(`editors/composer`) reads and writes it; the topology page does its own layout.
 
 ### 6.10 Accessors
 
@@ -5772,6 +5818,9 @@ of thing wearing the same name.
 | `SE0285` | 2 | `collapsed` together with `expanded` |
 | `SE0286` | 2 | Two `@diagram` annotations on one declaration |
 | `SE0287` | 2 | An annotation that annotates nothing |
+| `SE0290` | 2 | `layout` places a name `structure` does not declare (warning) |
+| `SE0291` | 2 | A child placed twice in `layout` (warning) |
+| `SE0292` | 2 | `layout` in a node with no `structure` (warning) |
 | `SE0301` | 3 | `package` declaration disagrees with the file's location |
 | `SE0302` | 3 | No public declaration matching the file name |
 | `SE0303` | 3 | Imported name collides |
@@ -5917,7 +5966,7 @@ node_def        = "node" IDENT "{" { node_item } "}" ;
 
 node_item       = settings_sec | units_sec | inputs_sec | outputs_sec | states_sec
                 | vars_sec | native_sec | declarations_sec | build_sec
-                | structure_sec | tests_sec
+                | structure_sec | layout_sec | tests_sec
                 | lifecycle_method
                 | helper_function ;
 
@@ -5979,6 +6028,10 @@ instance_decl   = "node" IDENT ":" qualified_name
                   [ "{" { setting_binding } "}" ] ";" ;
 unit_args       = "(" unit_expr { "," unit_expr } ")" ;
 setting_binding = IDENT "=" expression ";" ;
+
+(* §6.9.4 — `layout` and `at` are contextual. Diagram-only. *)
+layout_sec      = "layout" "{" { layout_entry } "}" ;
+layout_entry    = IDENT "at" [ "-" ] INT "," [ "-" ] INT ";" ;
 
 (* A chain desugars to one wire per hop; the comma list can only TERMINATE the
    statement, so a fan-out attaches to the last hop and `a --> b, c --> d` is a
@@ -6144,7 +6197,7 @@ C++'s keywords are not reserved here but are refused as names where the generate
 C++ spells a name verbatim (§6.11, `SE0332`).
 
 Everything else — including every sim-file key, every build primitive, `when`,
-every platform atom, and `tests`, `set` and `within` (§6.13) — is contextual and
+every platform atom, `layout` (§6.9.4), and `tests`, `set` and `within` (§6.13) — is contextual and
 remains usable as an identifier. `default` after `output` (§8.3a) is contextual
 too, and needs no reservation: as a C++ keyword it can never name an output in
 the first place. `tests` in particular *must* stay contextual:

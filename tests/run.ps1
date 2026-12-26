@@ -266,6 +266,7 @@ $gContextual = @(
     'buffer', 'string',                            # SPEC 5.1a, 5.1b
     'link', 'include_dir', 'define', 'cflag', 'when',   # SPEC 12, build
     'group',                                       # SPEC 6.9.3
+    'layout', 'at',                                # SPEC 6.9.4
     'tests', 'set', 'within', 'step',              # SPEC 6.13
     'default',                                     # SPEC 8.3a, `output default()`
     'detach',                                      # SPEC 13.3

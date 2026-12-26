@@ -297,6 +297,12 @@ void dump(std::ostream& o, const ast::ModelFile& f) {
             }
         }
 
+        if (n.sec_layout.present) {
+            o << indent(2) << "layout\n";
+            for (const ast::LayoutEntry& e : n.layout.entries)
+                o << indent(3) << e.name << " at " << e.x << ", " << e.y << "\n";
+        }
+
         for (const ast::Method& m : n.methods) {
             o << indent(2) << m.name();
             if (m.is_default) o << " default";                  // §8.3a

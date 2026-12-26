@@ -177,6 +177,15 @@ const NodeInfo* Resolver::resolve_root(const std::string& fq, const Source& src,
 
 // ─── Loading ─────────────────────────────────────────────────────────────────
 
+bool Resolver::load_source(const std::string& path, Source& out, std::string& error) {
+    std::string text;
+    if (working_copy_ && working_copy_(path, text)) {
+        out = Source(path, std::move(text));
+        return true;
+    }
+    return Source::load(path, out, error);
+}
+
 bool Resolver::find_in_roots(const std::string& rel, std::string& path,
                              const Source& from, Loc loc) {
     std::vector<std::string> hits;
@@ -221,7 +230,7 @@ FileInfo* Resolver::load_file(const std::string& pkg, const std::string& name,
     file->path = path;
     file->src = std::make_unique<Source>();
     std::string error;
-    if (!Source::load(path, *file->src, error)) {
+    if (!load_source(path, *file->src, error)) {
         diag_.error("SE0304", from, loc, "cannot read `" + path + "`: " + error, "");
         by_file_key_[key] = nullptr;
         return nullptr;
@@ -291,7 +300,7 @@ void Resolver::load_package_manifest(const std::string& pkg) {
     file->path = path;
     file->src = std::make_unique<Source>();
     std::string error;
-    if (!Source::load(path, *file->src, error)) return;
+    if (!load_source(path, *file->src, error)) return;
 
     Parser parser(*file->src, diag_);
     file->ast = parser.parse_model_file();

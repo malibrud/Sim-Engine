@@ -12,6 +12,7 @@
 #ifndef SE_RESOLVE_HPP
 #define SE_RESOLVE_HPP
 
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -38,10 +39,17 @@ public:
 
     Program& program() { return program_; }
 
+    // For an editor: asked for a file's text before the disk is. False means it
+    // has no copy of its own, and the file is read as usual.
+    using WorkingCopy = std::function<bool(const std::string& path, std::string& text)>;
+    void use_working_copies(WorkingCopy copy) { working_copy_ = std::move(copy); }
+
 private:
     // ─── Loading ─────────────────────────────────────────────────────────────
     // Locates `<root>/<pkg>/<name>.se`, reads, parses, binds imports. Reports
     // SE0305 when more than one root answers. Memoised by "pkg/name".
+    bool load_source(const std::string& path, Source& out, std::string& error);
+    WorkingCopy working_copy_;
     FileInfo* load_file(const std::string& pkg, const std::string& name,
                         const Source& from, Loc loc);
     void load_package_manifest(const std::string& pkg);

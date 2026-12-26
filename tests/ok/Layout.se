@@ -1,0 +1,25 @@
+// §6.9.4 `layout`: whole grid squares, either sign, anywhere in the node body, and
+// `layout` and `at` still usable as names.
+package tests;
+
+node Layout {
+    inputs  { u: double(-); }
+    outputs { y: double(-); }
+
+    layout {
+        at      at    4,  2;    // a child called `at`
+        layout  at  -14, -3;
+    }
+
+    structure {
+        node at     : Gain {};
+        node layout : Gain {};
+        node loose  : Gain {};          // no line: the tool places it
+        self.u --> at --> layout --> loose --> self.y;
+    }
+}
+
+node Empty {
+    structure { node a : Gain {}; }
+    layout {}
+}

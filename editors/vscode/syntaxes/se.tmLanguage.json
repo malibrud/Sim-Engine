@@ -364,6 +364,7 @@
         { "include": "#declarations" },
         { "include": "#build" },
         { "include": "#structure" },
+        { "include": "#layout" },
         { "include": "#tests" },
         { "include": "#lifecycle" },
         { "include": "#helper" }
@@ -576,6 +577,35 @@
       ]
     },
 
+    "layout": {
+      "comment": "§6.9.4. `layout` and `at` are contextual.",
+      "begin": "\\b(layout)\\b(?=\\s*(?:\\{|$|//|/\\*))",
+      "end": "(?<=\\})",
+      "beginCaptures": { "1": { "name": "keyword.other.section.se" } },
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },
+          "endCaptures": { "0": { "name": "punctuation.section.block.end.se" } },
+          "patterns": [
+            { "include": "#comments" },
+            {
+              "match": "\\b([A-Za-z_]\\w*)\\s+(at)\\b",
+              "captures": {
+                "1": { "name": "variable.other.declaration.se" },
+                "2": { "name": "keyword.other.se" }
+              }
+            },
+            { "match": "-?\\d+", "name": "constant.numeric.se" },
+            { "match": ",", "name": "punctuation.separator.comma.se" },
+            { "match": ";", "name": "punctuation.terminator.se" }
+          ]
+        }
+      ]
+    },
+
     "tests": {
       "comment": "§6.13. `tests`, `set`, `within` and `step` are contextual.",
       "begin": "\\b(tests)\\b(?=\\s*(?:\\{|$|//|/\\*))",
@@ -661,7 +691,7 @@
 
     "helper": {
       "comment": "§11.4: any other node item is a helper, verbatim C++ from its first token through its brace-matched body. VS Code's C++ grammar colours the signature and usually owns the body; the region ends after the first `}` that closes at this level, or at a `;` before any body, which `sec` rejects as SE0240.",
-      "begin": "(?=[A-Za-z_~:\\[])(?!(?:settings|inputs|outputs|states|vars|units|native|declarations|build|structure|tests|init|output|derivative|next|final)\\b)",
+      "begin": "(?=[A-Za-z_~:\\[])(?!(?:settings|inputs|outputs|states|vars|units|native|declarations|build|structure|layout|tests|init|output|derivative|next|final)\\b)",
       "end": "(?<=\\})|;",
       "endCaptures": { "0": { "name": "punctuation.terminator.se" } },
       "name": "meta.function.helper.se",

@@ -340,6 +340,19 @@ struct Structure {
     std::vector<Group> groups;          // parents before children
 };
 
+// §6.9.4 — `sum at 4, 2;`: where a drawing puts a child, in grid units. Read by
+// drawing tools only; nothing that resolves or lowers a composite looks at it.
+struct LayoutEntry {
+    std::string name;
+    int x = 0, y = 0;
+    Loc loc;                   // the name
+    Loc x_loc, y_loc;          // each number with its sign, so a tool can rewrite just that
+};
+struct Layout {
+    std::vector<LayoutEntry> entries;
+    Loc close;                 // the closing `}`
+};
+
 // Presence + location of an at-most-once section (§6, SE0220).
 struct SectionMark {
     bool present = false;
@@ -448,7 +461,8 @@ struct NodeDef {              // §6
     SectionMark sec_settings, sec_inputs, sec_outputs, sec_states, sec_vars;
     SectionMark sec_native, sec_declarations, sec_build, sec_structure;
     SectionMark sec_units;
-    SectionMark sec_tests;
+    SectionMark sec_tests, sec_layout;
+    Loc close;                               // the closing `}`
 
     std::vector<UnitParamDecl> unit_params;
     std::vector<SettingDecl> settings;
@@ -460,6 +474,7 @@ struct NodeDef {              // §6
     std::vector<BuildStmt> build;
     Verbatim declarations;
     Structure structure;
+    Layout layout;
     std::vector<Method> methods;
     std::vector<Helper> helpers;
     // §6.13 — read only by `sec --test`; contributes nothing to a lowered model,

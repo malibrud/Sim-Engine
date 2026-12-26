@@ -1,0 +1,23 @@
+﻿=== tests/ok/Layout.se ===
+model-file
+  package tests
+  node Layout  [line 5]  kind=composite
+    inputs
+      u: double(-)
+    outputs
+      y: double(-)
+    structure
+      node at : Gain
+      node layout : Gain
+      node loose : Gain
+      self.u --> at
+      at --> layout
+      layout --> loose
+      loose --> self.y
+    layout
+      at at 4, 2
+      layout at -14, -3
+  node Empty  [line 22]  kind=composite
+    structure
+      node a : Gain
+    layout

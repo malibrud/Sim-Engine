@@ -1,0 +1,65 @@
+﻿warning[SE0290]: `layout` places `gian`, which `structure` does not declare
+ --> tests/err/layout.se:9:9
+  |
+9 |         gian at 1, 2;
+  |         ^^^^
+  = help: did you mean `gain`?
+  = note: a child that was renamed or removed leaves its position behind; the line does nothing and can go (§6.9.4)
+
+warning[SE0290]: `layout` places `gone_for_good`, which `structure` does not declare
+  --> tests/err/layout.se:10:9
+   |
+10 |         gone_for_good at 1, 2;
+   |         ^^^^^^^^^^^^^
+   = note: a child that was renamed or removed leaves its position behind; the line does nothing and can go (§6.9.4)
+
+warning[SE0291]: `gain` is placed twice
+  --> tests/err/layout.se:12:9
+   |
+12 |         gain at 3, 4;
+   |         ^^^^ ignored
+   = note: the first position is on line 11, and is the one used
+
+warning[SE0292]: `layout` in a node with no `structure`
+  --> tests/err/layout.se:17:5
+   |
+17 |     layout { a at 1, 2; }
+   |     ^^^^^^ places nothing
+   = note: `layout` places the children of a composite (§6.9.4)
+
+error[SE0201]: expected a position, found `1.5`
+  --> tests/err/layout.se:25:14
+   |
+25 |         a at 1.5, 2;
+   |              ^^^ expected a whole number
+   = note: a position is two whole numbers of grid squares, across then down, to the box's top left corner (§6.9.4)
+
+error[SE0201]: expected `,` between the two numbers, found a number
+  --> tests/err/layout.se:26:16
+   |
+26 |         a at 1 2;
+   |                ^ expected `,`
+
+error[SE0201]: expected a position, found an identifier
+  --> tests/err/layout.se:27:11
+   |
+27 |         a in 1, 2;
+   |           ^^
+   = note: `layout` holds one `name at x, y;` for each child it places (§6.9.4)
+
+error[SE0201]: expected a position, found `12345678`
+  --> tests/err/layout.se:28:17
+   |
+28 |         a at 1, 12345678;
+   |                 ^^^^^^^^ expected a whole number
+   = note: a position is two whole numbers of grid squares, across then down, to the box's top left corner (§6.9.4)
+
+error[SE0220]: duplicate `layout` section
+  --> tests/err/layout.se:30:5
+   |
+30 |     layout {}
+   |     ^^^^^^ already declared
+   = note: `layout` first appears on line 24
+   = note: a section may appear at most once, so its contents are always contiguous and reviewable in one place (§6)
+
+5 errors, 4 warnings emitted
