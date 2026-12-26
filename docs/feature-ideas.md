@@ -74,9 +74,17 @@ because trim and batch runs build on it.
    server that runs `sec` for diagnostics, hover (the `///` doc comments) and
    go-to-definition across roots.
 
+10. **A canonical format.** Rewrite a `.se` file to a style guide: sections in a
+    standard order, wires that form a signal path joined into chains, a maximum
+    line length, aligned columns. Never automatic: a command in the composer,
+    applied as one edit that can be undone, and the same thing in `sec` for a file
+    edited by hand. The model, block positions and every comment must come through
+    unchanged. It needs the style guide first, and a rule for which comments belong
+    to which line.
+
 ## Parked
 
-10. **FMU export.** An FMI 2.0 co-simulation FMU, as a thin layer over the C
+11. **FMU export.** An FMI 2.0 co-simulation FMU, as a thin layer over the C
     interface (§14.2). Several choices are already locked: co-simulation only,
     every setting a parameter, every recordable channel a local, and the FMU
     reads and writes no files. It waits until someone needs a model inside

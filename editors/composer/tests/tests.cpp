@@ -509,6 +509,96 @@ static void same_time( const char *path )
     CloseHandle( f );
 }
 
+// A wire more, one less, one that goes elsewhere: in the text.
+static void test_wire_edits()
+{
+    Arena a = {};
+    Str out = {};
+    auto node = [&]( const char *wires ) { return str_fmt( &a, "package tmp;\nnode A {\n    structure {\n        node a: X; node b: X; node c: X; node d: X;\n%s    }\n}\n", wires ); };
+    auto edit = [&]( Str text, std::initializer_list<int> gone, int link, const char *from, const char *to )
+    {
+        Array<int> g = {};
+        for ( int k : gone ) push( &a, &g, k );
+        out = {};
+        return edit_wires( &a, text, str( "A" ), g, link, str( from ), str( to ), &out );
+    };
+    auto turns = [&]( const char *was, std::initializer_list<int> gone, int link, const char *from, const char *to, const char *want )
+    {
+        CHECK( edit( node( was ), gone, link, from, to ), "refused: %s", was );
+        CHECK( str_eq( out, node( want ) ), "from\n%sgot\n%s", was, out.n ? out.p : "(nothing)" );
+    };
+    const char *chain = "        a --> b --> c --> d;   // the path\n";
+    // New ones: below the last into the same block, or out of the same block, or below them all.
+    turns( "", {}, -1, "a.x", "b", "\n        a.x --> b;\n" );
+    turns( "        a --> b.p;\n        a --> c;\n", {}, -1, "d", "b.q", "        a --> b.p;\n        d --> b.q;\n        a --> c;\n" );
+    turns( "        a --> b;\n        c --> self.z;\n", {}, -1, "a", "d", "        a --> b;\n        a --> d;\n        c --> self.z;\n" );
+    turns( "        a --> b;    b --> c;  // two\n                    c --> d.x;\n\n        // about\n", {}, -1, "param.g", "d.y", "        a --> b;    b --> c;  // two\n                    c --> d.x;\n        param.g --> d.y;\n\n        // about\n" );
+    turns( "        group \"G\" {\n            a --> b;\n        }\n", {}, -1, "self.q", "b.k", "        group \"G\" {\n            a --> b;\n            self.q --> b.k;\n        }\n" );
+    turns( "        group \"G\" { a --> b; }\n", {}, -1, "self.q", "b.k", "        group \"G\" { a --> b; self.q --> b.k; }\n" );
+    turns( "        a --> b; c -->\n            d;\n", {}, -1, "c", "b.k", "        a --> b; c --> b.k; c -->\n            d;\n" );
+    // Gone: a line, part of a line, one of several, and out of a chain at each place.
+    turns( "        a --> b;   // its own comment\n        c --> d;\n", {}, 0, "", "", "        c --> d;\n" );
+    turns( "        // one\n\n        a --> b;\n\n        // two\n", {}, 0, "", "", "        // one\n\n        // two\n" );
+    turns( "        a --> b;   c --> d;\n", {}, 0, "", "", "        c --> d;\n" );
+    turns( "        a --> b;   c --> d;\n", {}, 1, "", "", "        a --> b;\n" );
+    turns( "        a --> b, c, d;\n", {}, 0, "", "", "        a --> c, d;\n" );
+    turns( "        a --> b, c, d;\n", {}, 1, "", "", "        a --> b, d;\n" );
+    turns( "        a --> b, c, d;\n", {}, 2, "", "", "        a --> b, c;\n" );
+    turns( chain, {}, 0, "", "", "        b --> c --> d;   // the path\n" );
+    turns( chain, {}, 1, "", "", "        a --> b;\n        c --> d;   // the path\n" );
+    turns( chain, {}, 2, "", "", "        a --> b --> c;   // the path\n" );
+    turns( "        a --> b --> c, d;\n", {}, 1, "", "", "        a --> b --> d;\n" );
+    turns( chain, { 0, 1, 2 }, -1, "", "", "" );
+    // Elsewhere: in its place when nothing else hangs on it.
+    turns( "        a --> b;   // note\n", {}, 0, "", "c.x", "        a --> c.x;   // note\n" );
+    turns( "        a --> b;   // note\n", {}, 0, "d.y", "", "        d.y --> b;   // note\n" );
+    turns( chain, {}, 0, "self.u", "", "        self.u --> b --> c --> d;   // the path\n" );
+    turns( chain, {}, 2, "", "self.y", "        a --> b --> c --> self.y;   // the path\n" );
+    turns( chain, {}, 1, "", "self.y", "        a --> b;\n        b --> self.y;\n        c --> d;   // the path\n" );
+    turns( chain, {}, 1, "self.u", "", "        a --> b;\n        c --> d;   // the path\n        self.u --> c;\n" );
+    turns( "        a --> b, c;\n", {}, 1, "d", "", "        a --> b;\n        d --> c;\n" );
+    // Onto an input that has a wire, which goes: numbered after and before the one that moves.
+    turns( "        a --> b;\n        c --> d;\n", { 1 }, 0, "", "d", "        a --> d;\n" );
+    turns( "        a --> b;\n        c --> d;\n", { 0 }, 1, "", "b", "        c --> b;\n" );
+    // Constants, text and comments with arrows and semicolons in them.
+    turns( "        0.5 (m/s) --> b.x;  \"a;b --> c\" /* ; */ --> c.s;\n", {}, 0, "", "d.x", "        0.5 (m/s) --> d.x;  \"a;b --> c\" /* ; */ --> c.s;\n" );
+    turns( "        0.5 (m/s) --> b.x;  \"a;b --> c\" /* ; */ --> c.s;\n", {}, 1, "", "", "        0.5 (m/s) --> b.x;\n" );
+    turns( "        \"a;b --> c\" /* ; */ --> c.s;\n", {}, 0, "", "d.s", "        \"a;b --> c\" /* ; */ --> d.s;\n" );
+    CHECK( edit( str( "package tmp;\r\nnode A {\r\n\tstructure {\r\n\t\ta --> b --> c;\r\n\t}\r\n}\r\n" ), {}, 1, "", "" ) && !strstr( out.p, "c;" ), "tabs and CRLF" );
+    CHECK( edit( str( "package tmp; node A { structure { node a: X; node b: X; } }" ), {}, -1, "a", "b" ) && str_eq( out, str( "package tmp; node A { structure { node a: X; node b: X; a --> b; } }" ) ), "on one line: %s", out.p );
+    CHECK( !edit( node( chain ), {}, 7, "", "" ) && !edit( node( chain ), { 1 }, 1, "", "d" ) && !edit( node( chain ), {}, -1, "a", "" ) && !edit( node( chain ), {}, -1, "a b", "c" ), "what makes no sense is refused" );
+
+    // Every link of every composite: out, and in again. The rest of the drawing is as it was.
+    Doc *all = open_repo( "examples/washout/Classical.se" );
+    int tried = 0;
+    for ( int i = 0; i < all->catalog.count; ++i )
+    {
+        if ( !all->catalog[i].composite ) continue;
+        Arena b = {};
+        Str text = {};
+        CHECK( os_read_file( &b, all->catalog[i].path.p, &text ), "%s", all->catalog[i].path.p );
+        Doc *d = doc_load( all->catalog[i].path.p, g_lib );
+        for ( int w = 0; w < d->wires.count; ++w )
+        {
+            if ( d->wires[w].link < 0 ) continue;
+            Str less = {}, again = {};
+            edit::Parsed p = edit::parse( edit::text_of( text ), edit::text_of( d->name ) );
+            std::vector<std::string> links = edit::links_of( *p.node );
+            std::string l = links[d->wires[w].link];
+            size_t arrow = l.rfind( " --> " );
+            CHECK( edit_wires( &b, text, d->name, {}, d->wires[w].link, {}, {}, &less ), "%s: %s would not go", d->name.p, l.c_str() );
+            std::string src = l.substr( 0, arrow ), dst = l.substr( arrow + 5 );
+            CHECK( edit_wires( &b, less, d->name, {}, -1, str( src.c_str() ), str( dst.c_str() ), &again ), "%s: %s would not come back", d->name.p, l.c_str() );
+            ++tried;
+        }
+        doc_free( d );
+        arena_free( &b );
+    }
+    CHECK( tried > 200, "%d links", tried );
+    doc_free( all );
+    arena_free( &a );
+}
+
 static Str text_on_disk( const char *path )
 {
     static Arena keep;
@@ -680,6 +770,8 @@ static V2 box_at( u64 key )
 }
 
 static void test_editing();
+static void test_wiring();
+static void picture( const char *name );
 static void test_program()
 {
     App *a = &g_app;
@@ -826,6 +918,44 @@ static void test_program()
     CHECK( !strcmp( a->doc->name.p, "Classical" ), "back" );
     CHECK( fabsf( g_canvas.cam.zoom - cam.zoom ) < 0.01f && fabsf( g_canvas.cam.at.x - cam.at.x ) < 0.1f, "to the same view" );
 
+    // The same with the mouse on a port, where the first click takes hold of a wire.
+    canvas_show_item( a->doc, item( a->doc, "tiltLocalFilt" ) );
+    settle();
+    const Item& filt = a->doc->items[item( a->doc, "tiltLocalFilt" )];
+    move( to_screen( end_at( a->doc, { item( a->doc, "tiltLocalFilt" ), 0, true } ) ) - V2{ 2, 0 } );
+    CHECK( g_canvas.hot_end.item >= 0 && filt.out.count, "on its port" );
+    button( EV_MOUSE_DOWN, MOUSE_LEFT );
+    button( EV_MOUSE_UP, MOUSE_LEFT );
+    CHECK( canvas_wiring(), "one click" );
+    add_event( EV_MOUSE_DOWN )->key = MOUSE_LEFT;
+    add_event( EV_DOUBLE_CLICK );
+    app_frame();
+    button( EV_MOUSE_UP, MOUSE_LEFT );
+    wait_doc();
+    CHECK( !strcmp( a->doc->name.p, "SecondOrderLowpass2" ) && !canvas_wiring(), "two go inside: %s", a->doc->name.p );
+    press_key( KEY_BACKSPACE );
+    wait_doc();
+    press_key( KEY_ESC );
+    press_key( 'F' );
+    CHECK( !strcmp( a->doc->name.p, "Classical" ) && !a->file->undo.count, "and nothing was changed" );
+
+    // A wire in the hand in a real drawing, for the eye.
+    canvas_show_item( a->doc, item( a->doc, "tiltLocalFilt" ) );
+    g_canvas.sel_item = -1;
+    settle();
+    click( to_screen( end_at( a->doc, { item( a->doc, "tiltLocalFilt" ), 0, true } ) ) - V2{ 1, 0 } );
+    CHECK( canvas_wiring(), "taken hold of" );
+    press_key( 'F' );
+    move( rect_mid( g_canvas.view ) + V2{ 60, 90 } );
+    settle();
+    picture( "carry-dark" );
+    theme_load( "light", true );
+    settle();
+    picture( "carry-light" );
+    theme_load( "dark", true );
+    press_key( KEY_ESC );
+    CHECK( !canvas_wiring() && !a->file->undo.count, "put back" );
+
     // The filter field takes keys, and hotkeys stay quiet while it has them.
     click( box_at( ui_key( "filter" ) ) );
     int style = g_canvas.wire_style;
@@ -896,6 +1026,293 @@ static void drag_from( V2 p, float dx, float dy )      // in grid squares, and s
 }
 static void let_go() { button( EV_MOUSE_UP, MOUSE_LEFT ); app_frame(); wait_doc(); }
 static V2 block_xy( const char *name ) { const Item& it = g_app.doc->items[item( g_app.doc, name )]; return { it.x, it.y }; }
+
+// Wires by hand, in a composite written for it. `NAME` is a picture for the eye, in build\tmp.
+static void picture( const char *name ) { snprintf( g_app.shot, sizeof g_app.shot, "%s/%s.png", g_tmp, name ); app_frame(); }
+static End end_of( const char *name, const char *port, bool output )
+{
+    const Doc *d = g_app.doc;
+    int i = item( d, name );
+    const Array<Port>& ports = output ? d->items[i].out : d->items[i].in;
+    for ( int p = 0; p < ports.count; ++p ) if ( !strcmp( ports[p].name.p, port ) ) return { i, p, output };
+    CHECK( false, "no %s.%s", name, port );
+    return { i, 0, output };
+}
+static V2 port_at( const char *name, const char *port, bool output ) { return to_screen( end_at( g_app.doc, end_of( name, port, output ) ) ); }
+static void drag_to( V2 from, V2 to )
+{
+    move( from );
+    button( EV_MOUSE_DOWN, MOUSE_LEFT );
+    for ( int i = 1; i <= 8; ++i ) { g_os.fake_mouse = from + ( to - from ) * ( i / 8.f ); app_frame(); }
+}
+static void test_wiring()
+{
+    App *a = &g_app;
+    char path[1200];
+    snprintf( path, sizeof path, "%s/Hand.se", g_tmp );
+    write_text( path,
+        "package tmp;\nuse se.math;\n"
+        "node Hand {\n"
+        "    settings { k: double(m) = 1; }\n"
+        "    inputs { u: double(m); v: double(s); }\n"
+        "    outputs { y: double(m); }\n"
+        "    structure {\n"
+        "        node one: math.Sum (m);\n"
+        "        node two: math.Sum (m);\n"
+        "        node three: math.Sum (m);\n"
+        "\n"
+        "        self.u --> one.a;   // in\n"
+        "        one --> two.a, three.a;\n"
+        "        two --> self.y;\n"
+        "    }\n"
+        "    layout {\n"
+        "        one   at  0,  0;\n"
+        "        two   at 20,  0;\n"
+        "        three at 20, 14;\n"
+        "    }\n"
+        "}\n" );
+    doc_open( path, false );
+    wait_doc();
+    press_key( 'F' );
+    const Str original = a->file->text;
+    V2 nowhere = to_screen( { a->doc->items[item( a->doc, "one" )].x + 2, a->doc->items[item( a->doc, "three" )].y + 5 } );
+    auto holds = [&]( const char *line, const char *when ) { CHECK( strstr( a->file->text.p, line ), "%s: no \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto lacks = [&]( const char *line, const char *when ) { CHECK( !strstr( a->file->text.p, line ), "%s: \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto undo = [&]( const char *when )
+    {
+        press_with( MOD_CTRL, 'Z' );
+        wait_doc();
+        CHECK( str_eq( a->file->text, original ), "%s, undone in one step:\n%s", when, a->file->text.p );
+    };
+
+    // From an output to an input, and what lights up on the way.
+    move( port_at( "two", "y", true ) );
+    CHECK( same_end( g_canvas.hot_end, end_of( "two", "y", true ) ), "a port under the mouse can be taken hold of" );
+    int wires = a->doc->wires.count;
+    drag_to( port_at( "two", "y", true ), nowhere );
+    CHECK( canvas_wiring() && g_canvas.wire_lifted < 0 && g_canvas.wire_drop.item < 0, "a wire in the hand" );
+    CHECK( port_call( a->doc, end_of( "three", "b", false ) ) == CALL_FITS && port_call( a->doc, end_of( "three", "y", true ) ) == CALL_NO, "inputs light up, outputs do not" );
+    CHECK( item_called( a->doc, item( a->doc, "y" ) ) && !item_called( a->doc, item( a->doc, "u" ) ) && !item_called( a->doc, item( a->doc, "k" ) ), "the same on the edge" );
+    settle();
+    auto says = [&]( const char *where, bool bad = false ) { HandWords w = hand_words( a->doc ); CHECK( !strcmp( w.where.p, where ) && w.bad == bad, "it says \"%s\", not \"%s\"", w.where.p, where ); };
+    says( "fits 7 inputs" );
+    CHECK( strstr( hand_words( a->doc ).what.p, "two" ), "what is in the hand: %s", hand_words( a->doc ).what.p );
+    CHECK( item_takes( a->doc, item( a->doc, "three" ) ) && item_takes( a->doc, item( a->doc, "y" ) ) && !item_takes( a->doc, item( a->doc, "u" ) ), "what it fits is outlined" );
+    picture( "wire-new" );
+    let_go();
+    CHECK( str_eq( a->file->text, original ) && !a->file->undo.count, "let go over nothing, nothing comes of it" );
+    drag_to( port_at( "two", "y", true ), port_at( "three", "b", false ) + V2{ 6, 3 } );
+    CHECK( same_end( g_canvas.wire_drop, end_of( "three", "b", false ) ), "near is near enough" );
+    settle();
+    says( "to three.b" );
+    picture( "wire-aimed" );
+    button( EV_MOUSE_UP, MOUSE_LEFT );
+    CHECK( hand_shown(), "it stays in view until the drawing has it" );
+    wait_doc();
+    holds( "        one --> two.a, three.a;\n        two --> three.b;\n        two --> self.y;\n", "below the last into that block" );
+    CHECK( a->doc->wires.count == wires + 1 && !hand_shown() && a->file->undo.count == 1, "%d wires", a->doc->wires.count );
+    CHECK( !strcmp( edit_name( a->file->undo[0] ), "connecting two to three.b" ), "%s", edit_name( a->file->undo[0] ) );
+    undo( "a new wire" );
+
+    // The other way about, from the composite's own edge, and from a setting.
+    drag_to( port_at( "two", "b", false ), port_at( "one", "y", true ) );
+    let_go();
+    holds( "        one --> two.b;\n", "from the input back" );
+    undo( "from the input back" );
+    drag_to( item_at( "u" ), port_at( "two", "b", false ) );
+    let_go();
+    holds( "        self.u --> two.b;\n", "from the edge" );
+    undo( "from the edge" );
+    drag_to( port_at( "two", "b", false ), item_at( "k" ) );
+    let_go();
+    holds( "        param.k --> two.b;\n", "a setting" );
+    undo( "a setting" );
+    drag_to( port_at( "two", "b", false ), port_at( "two", "a", false ) );
+    CHECK( g_canvas.wire_drop.item < 0, "an input is not for an input" );
+    let_go();
+    drag_to( item_at( "y" ), port_at( "two", "y", true ) );      // lifted, and put back where it was
+    let_go();
+    CHECK( str_eq( a->file->text, original ), "nothing changed:\n%s", a->file->text.p );
+
+    // One that does not fit is connected, and is red.
+    drag_to( item_at( "v" ), port_at( "two", "b", false ) );
+    CHECK( port_call( a->doc, end_of( "three", "b", false ) ) == CALL_NO && !hand_fits( a->doc, g_canvas.wire_drop ), "seconds do not go into metres" );
+    settle();
+    says( "doesn't fit two.b, which takes m", true );
+    CHECK( !item_takes( a->doc, item( a->doc, "one" ) ) && !item_takes( a->doc, item( a->doc, "two" ) ), "no block takes seconds" );
+    picture( "wire-red" );
+    let_go();
+    holds( "        self.v --> two.b;\n", "one that does not fit" );
+    int bad = 0;
+    for ( int w = 0; w < a->doc->wires.count; ++w ) bad += a->doc->wires[w].bad_units;
+    CHECK( bad == 1, "%d red", bad );
+    undo( "one that does not fit" );
+
+    // Onto an input that has one: that one goes.
+    drag_to( item_at( "v" ), nowhere );
+    says( "fits no input here" );
+    picture( "wire-none" );
+    let_go();
+    drag_to( item_at( "u" ), port_at( "two", "a", false ) );
+    says( "to two.a, in place of one" );
+    let_go();
+    holds( "        one --> three.a;\n", "in its place" );
+    holds( "        self.u --> two.a;\n", "in its place" );
+    undo( "in its place" );
+
+    // Off its input: to another, or away.
+    drag_to( port_at( "three", "a", false ), port_at( "three", "b", false ) );
+    CHECK( g_canvas.wire_lifted >= 0 && same_end( g_canvas.wire_end, end_of( "one", "y", true ) ), "taken off its input" );
+    let_go();
+    holds( "        one --> two.a, three.b;\n", "moved, in its line" );
+    undo( "moved" );
+    drag_to( port_at( "three", "a", false ), nowhere );
+    settle();
+    says( "let go here to remove it" );
+    picture( "wire-off" );
+    let_go();
+    holds( "        one --> two.a;\n", "taken off" );
+    undo( "taken off" );
+    drag_to( port_at( "three", "a", false ), to_screen( block_xy( "one" ) + V2{ 3, 1 } ) );
+    let_go();
+    CHECK( str_eq( a->file->text, original ), "let go on a block, where it might be a miss, it stays:\n%s", a->file->text.p );
+    drag_to( port_at( "three", "a", false ), nowhere );
+    press_key( KEY_ESC );
+    CHECK( !canvas_wiring() && !hand_shown(), "Esc drops it" );
+    let_go();
+    CHECK( str_eq( a->file->text, original ), "and nothing changed" );
+
+    // Between ports that are never on the screen together: picked up with a click, and carried.
+    auto on_screen = [&]( V2 p ) { return rect_has( g_canvas.view, p ); };
+    auto wheel = [&]( V2 at, float by ) { move( at ); add_event( EV_WHEEL )->wheel_y = by; app_frame(); settle(); };
+    wheel( port_at( "one", "y", true ), 7 );
+    CHECK( !on_screen( port_at( "three", "b", false ) ), "too close to see the other end" );
+    click( port_at( "one", "y", true ) );
+    CHECK( canvas_wiring() && g_canvas.press == Canvas::PRESS_NONE && g_canvas.sel_item < 0, "in the hand, no button down" );
+    for ( int i = 0; i < 40 && !on_screen( port_at( "three", "b", false ) + V2{ -60, 60 } ); ++i )
+    {
+        V2 mid = rect_mid( g_canvas.view );
+        drag_to( mid + V2{ 100, 60 }, mid - V2{ 100, 60 } );
+        let_go();
+    }
+    CHECK( canvas_wiring() && !on_screen( port_at( "one", "y", true ) ) && on_screen( port_at( "three", "b", false ) ), "panned, and still in the hand" );
+    settle();
+    picture( "wire-carried" );
+    click( port_at( "three", "b", false ) + V2{ -60, 60 } );
+    CHECK( canvas_wiring() && str_eq( a->file->text, original ), "a miss leaves it there" );
+    click( port_at( "three", "b", false ) );
+    wait_doc();
+    CHECK( !canvas_wiring(), "and out of the hand" );
+    holds( "        one --> three.b;\n", "carried" );
+    undo( "carried" );
+    press_key( 'F' );
+    settle();
+
+    // Zoomed out on the way, where a click on a block is not one on a port.
+    click( port_at( "one", "y", true ) );
+    wheel( item_at( "two" ), -12 );
+    picture( "wire-far" );
+    CHECK( canvas_wiring() && unit_px( g_canvas.cam.zoom ) < NAMES_ONLY * g_ui.scale, "far out" );
+    click( item_at( "two" ) );
+    CHECK( canvas_wiring() && g_canvas.sel_item < 0 && str_eq( a->file->text, original ), "nothing is connected unseen" );
+    press_key( 'F' );
+    click( port_at( "two", "b", false ) );
+    wait_doc();
+    holds( "        one --> two.b;\n", "after zooming" );
+    undo( "after zooming" );
+
+    // Taken off an input with a click, put back, moved, and dropped.
+    click( port_at( "three", "a", false ) );
+    CHECK( canvas_wiring() && g_canvas.wire_lifted >= 0, "lifted" );
+    click( port_at( "three", "a", false ) );
+    CHECK( !canvas_wiring() && str_eq( a->file->text, original ), "put back" );
+    click( port_at( "three", "a", false ) );
+    click( nowhere );
+    CHECK( canvas_wiring(), "a click on nothing does not take it out" );
+    click( port_at( "three", "b", false ) );
+    wait_doc();
+    holds( "        one --> two.a, three.b;\n", "moved by clicks" );
+    undo( "moved by clicks" );
+    click( port_at( "one", "y", true ) );
+    click( port_at( "one", "y", true ) );
+    CHECK( !canvas_wiring(), "the port it came from puts it back" );
+    click( port_at( "one", "y", true ) );
+    press_key( KEY_ESC );
+    CHECK( !canvas_wiring() && !hand_shown(), "and so does Esc" );
+    click( port_at( "one", "y", true ) );
+    press_key( KEY_F5 );
+    wait_doc();
+    CHECK( !canvas_wiring() && !a->loading, "and a new drawing" );
+    click( item_at( "u" ) );
+    CHECK( !canvas_wiring() && g_canvas.sel_item == item( a->doc, "u" ), "a name on the edge is still selected by a click" );
+    press_key( KEY_ESC );
+    click( port_at( "u", "u", true ) );
+    CHECK( canvas_wiring(), "and its mark takes hold" );
+    click( port_at( "two", "b", false ) );
+    wait_doc();
+    holds( "        self.u --> two.b;\n", "from the edge by clicks" );
+    undo( "from the edge by clicks" );
+
+    // Delete: only the one that is selected, of all that its signal goes to.
+    int to_three = -1;
+    for ( int w = 0; w < a->doc->wires.count; ++w ) if ( a->doc->wires[w].dst == item( a->doc, "three" ) ) to_three = w;
+    const Array<V2>& pts = g_canvas.paths[to_three].whole.pts;
+    click( to_screen( ( pts[pts.count - 1] + pts[pts.count - 2] ) * 0.5f ) );
+    CHECK( g_canvas.sel_wire == to_three, "selected: %d, not %d", g_canvas.sel_wire, to_three );
+    press_key( KEY_DELETE );
+    wait_doc();
+    holds( "        one --> two.a;\n", "deleted" );
+    lacks( "three.a", "deleted" );
+    undo( "deleted" );
+    press_key( KEY_DELETE );
+    CHECK( str_eq( a->file->text, original ) && !a->notice[0], "nothing selected, nothing deleted" );
+
+    // A block is still held anywhere but at its ports, and the text is as good as any.
+    drag_from( item_at( "two" ), 0, 2 );
+    CHECK( canvas_moving(), "a block" );
+    press_key( KEY_ESC );
+    let_go();
+    file_save( a->file );
+    CHECK( str_eq( text_on_disk( path ), original ), "the file" );
+
+    // With no layout the program arranges the blocks. The first wire keeps them where they are, in
+    // the same step, however else they would be arranged with it.
+    snprintf( path, sizeof path, "%s/Loose.se", g_tmp );
+    write_text( path,
+        "package tmp;\nuse se.math;\n"
+        "node Loose {\n"
+        "    inputs { u: double(m); }\n"
+        "    outputs { y: double(m); }\n"
+        "    structure {\n"
+        "        node one: math.Sum (m);\n"
+        "        node two: math.Sum (m);\n"
+        "        node three: math.Sum (m);\n"
+        "    }\n"
+        "}\n" );
+    doc_open( path, false );
+    wait_doc();
+    press_key( 'F' );
+    const Str loose = a->file->text;
+    const char *names[] = { "one", "two", "three" };
+    V2 was[3];
+    for ( int i = 0; i < 3; ++i ) was[i] = block_xy( names[i] );
+    auto still = [&]( const char *when ) { for ( int i = 0; i < 3; ++i ) { V2 p = block_xy( names[i] ); CHECK( p.x == was[i].x && p.y == was[i].y, "%s: %s went by %g, %g", when, names[i], p.x - was[i].x, p.y - was[i].y ); } };
+    CHECK( !a->doc->placed, "arranged by the program" );
+    drag_to( port_at( "three", "y", true ), port_at( "one", "a", false ) );
+    let_go();
+    holds( "        three --> one.a;\n", "the first wire" );
+    CHECK( a->doc->has_layout && a->file->undo.count == 1, "and the places, in one step:\n%s", a->file->text.p );
+    still( "the first wire" );
+    drag_to( port_at( "one", "y", true ), port_at( "two", "a", false ) );
+    let_go();
+    still( "the second" );
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+    CHECK( str_eq( a->file->text, loose ) && !a->doc->has_layout, "undone:\n%s", a->file->text.p );
+    still( "undone" );
+}
 
 static void test_editing()
 {
@@ -1190,20 +1607,30 @@ int main( int argc, char **argv )
     os_exe_dir( g_tmp, sizeof g_tmp );
     strcat( g_tmp, "/tmp" );
     CreateDirectoryA( g_tmp, nullptr );
-    test_theme();
-    test_prose();
-    test_types();
-    test_dependence();
-    test_member_notes();
-    test_classical();
-    test_unfinished();
-    test_edits();
-    test_files();
-    test_placed();
-    test_every_file();
-    test_big();
-    test_program();
-    test_editing();
-    printf( "composer: %d checks, %d failed\n", g_checks, g_failed );
+    // Two halves that share nothing, so that they can run side by side: with neither named, both.
+    const char *half = argc > 2 ? argv[2] : "";
+    if ( strcmp( half, "hand" ) )
+    {
+        test_theme();
+        test_prose();
+        test_types();
+        test_dependence();
+        test_member_notes();
+        test_classical();
+        test_unfinished();
+        test_edits();
+        test_wire_edits();
+        test_files();
+        test_placed();
+        test_every_file();
+        test_big();
+    }
+    if ( strcmp( half, "model" ) )
+    {
+        test_program();
+        test_editing();
+        test_wiring();
+    }
+    printf( "composer%s%s: %d checks, %d failed\n", *half ? " " : "", half, g_checks, g_failed );
     return g_failed ? 1 : 0;
 }

@@ -5,12 +5,13 @@
 #include "edit.cpp"
 #include "os.h"
 
-enum EditKind { EDIT_MOVE, EDIT_RESET_LAYOUT, EDIT_OUTSIDE, EDIT_KEEP_MINE, EDIT_USE_FILE };
+enum EditKind { EDIT_MOVE, EDIT_WIRE, EDIT_RESET_LAYOUT, EDIT_OUTSIDE, EDIT_KEEP_MINE, EDIT_USE_FILE };
 struct Edit                     // one step of a history: what was done, and the text without it
 {
     EditKind kind;
     Array<Move> moves;          // EDIT_MOVE: what was asked for, so that it could be done to another text
     Str text;
+    Str what;                   // EDIT_WIRE: in words, after "undo"
 };
 struct WorkFile
 {
@@ -58,9 +59,9 @@ static WorkFile *file_open( const char *path )
     return g_files = f;
 }
 
-static void file_change( WorkFile *f, EditKind kind, Str text, Array<Move> moves = {} )
+static void file_change( WorkFile *f, EditKind kind, Str text, Array<Move> moves = {}, Str what = {} )
 {
-    push( &f->arena, &f->undo, Edit{ kind, moves, f->text } );
+    push( &f->arena, &f->undo, Edit{ kind, moves, f->text, what } );
     f->redo.count = 0;
     f->text = text;
 }

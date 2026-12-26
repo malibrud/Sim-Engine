@@ -23,6 +23,7 @@ struct Port
     bool held;          // an output that comes from states alone, so no input reaches it within a pass
     Str  direct;        // an output's other kind: the inputs it depends on directly, "x, w"
     bool partial;       // and there are others it does not
+    int  kind;          // its type, for `ports_fit`; 0: not known
     int  row;           // which row of the block it is on, from the first setting's. Set by the layout.
 };
 struct Setting
@@ -72,6 +73,7 @@ struct Wire
     int src, src_port, dst, dst_port;
     int net;            // wires with one source port share it
     int line;
+    int link;           // which of the connections in the text, counted from the top; -1 when `sets`
     bool bad_units;
     bool sets;          // from a setting to a setting: `dst_port` counts `slots`, and it is drawn dashed
     Str  field;         // ".z" where only that much of a setting is used
@@ -104,6 +106,8 @@ struct Doc
     Array<Setting> settings;
     Array<CatalogEntry> catalog;
     int   net_count;
+    int   kinds;            // how many types its ports have between them,
+    bool *fits;             // and which goes into which: [from * kinds + to]
     Rect  frame;            // the composite's own edge, where its settings, inputs and outputs sit
     Rect  bounds;
     Str   log;              // what the compiler said, as it says it
@@ -111,6 +115,8 @@ struct Doc
     double load_ms, layout_ms;
 };
 
+// Whether a wire from one port to the other is one sec would accept, as far as is known.
+inline bool ports_fit( const Doc *d, const Port& from, const Port& to ) { return !from.kind || !to.kind || d->fits[( from.kind - 1 ) * d->kinds + to.kind - 1]; }
 // Where a wire lands: an input of a block or of the composite's far edge, or a setting's row.
 inline Port& wire_end( const Doc *d, const Wire& w ) { const Item& to = d->items[w.dst]; return w.sets ? to.slots.v[w.dst_port] : to.in.v[w.dst_port]; }
 

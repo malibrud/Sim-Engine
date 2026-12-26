@@ -551,6 +551,7 @@ struct Loader
         while ( n < seen_nets.size() && seen_nets[n] != net ) ++n;
         if ( n == seen_nets.size() ) seen_nets.push_back( net );
         w.net = (int)n;
+        if ( w.sets ) w.link = -1;
         ++d->items[w.src].out[w.src_port].wires;
         ++wire_end( d, w ).wires;
         push( &d->arena, &d->wires, w );
@@ -583,6 +584,34 @@ struct Loader
         return store;
     }
 };
+
+// Numbers the types of the ports, and says which of them fits into which, so that a wire being
+// drawn knows where it could go.
+static void sort_kinds( Loader& L )
+{
+    Doc *d = L.d;
+    std::vector<se::Type> types;
+    std::vector<string> names;
+    for ( int i = 0; i < d->items.count; ++i )
+        for ( int out = 0; out < 2; ++out )
+        {
+            Array<Port>& ports = out ? d->items[i].out : d->items[i].in;
+            for ( int p = 0; p < ports.count; ++p )
+            {
+                se::Type store;
+                const se::Type *t = L.port_type( i, out, p, &store );
+                if ( !t ) continue;
+                string name = std::to_string( (size_t)t->record ) + " " + std::to_string( (size_t)t->enm ) + ( t->text ? " text " : t->buffer ? " buffer " : " " ) + t->unit.str();
+                for ( const se::Unit& u : t->unit_args ) name += "," + u.str();
+                size_t k = std::find( names.begin(), names.end(), name ) - names.begin();
+                if ( k == names.size() ) { names.push_back( name ); types.push_back( *t ); }
+                ports[p].kind = (int)k + 1;
+            }
+        }
+    d->kinds = (int)types.size();
+    d->fits = push_array<bool>( &d->arena, d->kinds * d->kinds );
+    for ( int a = 0; a < d->kinds; ++a ) for ( int b = 0; b < d->kinds; ++b ) d->fits[a * d->kinds + b] = types_fit( types[a], types[b] );
+}
 
 static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics& diag )
 {
@@ -665,10 +694,12 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
     }
     boundary( root.outputs, ITEM_OUTPUT );
 
+    int link = 0;
     for ( const se::ast::Wire& w : st.wires )
     {
         for ( const se::ast::Endpoint& to : w.dests )
         {
+            const int here = link++;
             auto resolve = [&]( const se::ast::Endpoint& e, bool source, int *item, int *port )
             {
                 *item = -1;
@@ -687,6 +718,7 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
             Wire out = {};
             out.src = -1;
             out.line = (int)w.loc.line;
+            out.link = here;
             resolve( to, false, &out.dst, &out.dst_port );
             if ( out.dst < 0 || out.dst_port < 0 ) continue;
 
@@ -734,6 +766,7 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
         for ( int u = 0; u < d->uses.count; ++u ) if ( d->uses[u].from == i ) it->unused = false;
     }
     d->net_count = (int)L.seen_nets.size();
+    sort_kinds( L );
 }
 
 // Every node under a root, for the browser panel.

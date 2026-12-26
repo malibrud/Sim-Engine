@@ -195,6 +195,14 @@ static bool tone_next( Str s, int *i, Tone *tone, Str *run )
     *run = { s.p + from, *i - from };
     return run->n > 0;
 }
+static Str untoned( Str s )
+{
+    char *out = (char *)arena_push( ui_arena(), (size_t)s.n + 1 );
+    int n = 0;
+    for ( int i = 0; i < s.n; ++i ) if ( !( s.p[i] > 0 && s.p[i] < TONE_END ) ) out[n++] = s.p[i];
+    out[n] = 0;
+    return { out, n };
+}
 static float toned_width( FontId font, float size, Str s )
 {
     float w = 0;

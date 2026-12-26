@@ -1,6 +1,6 @@
 #pragma once
 // How an item of the drawing looks: a block, a name on the composite's edge, or a literal.
-#include "marks.cpp"
+#include "hand.cpp"
 
 // What a block or a wire at the edge of attention gets. FEEDS and FED: at the far end of a line
 // that is not drawn, between two settings on the edge, so the name takes the line's color.
@@ -8,6 +8,7 @@ enum Attention : u8 { ATT_NONE, ATT_NEAR, ATT_FED, ATT_FEEDS };
 
 struct ItemLook
 {
+    int   index;                // which item
     float u;                    // pixels in a grid unit
     float line;                 // a border's width
     float port;                 // a port's size
@@ -16,6 +17,13 @@ struct ItemLook
     Color mark;                 // the color to pick it out in, or 0
     Color dim( Color c ) const { return color_fade( c, fade ); }
 };
+// While a wire is in the hand: a tag around a port it fits and the port's name, in the color of the wire.
+static bool tagged( Call call, End e ) { return call == CALL_FITS || ( call == CALL_HERE && same_end( e, g_canvas.wire_drop ) ); }
+static void draw_tag( const Doc *d, End e, Call call, Rect r )
+{
+    Color color = call == CALL_HERE && !hand_fits( d, e ) ? T().error : T().select;
+    d_box( r, color_fade( color, call == CALL_HERE ? 0.5f : 0.24f ), color, rect_h( r ) * 0.5f, max_of( 1.f, floorf( 1.4f * g_ui.scale ) ) );
+}
 static float port_px() { return clamp_of( T().port_size * g_ui.scale * g_canvas.cam.zoom, 2.f, 14.f * g_ui.scale ); }
 
 static void draw_value( const Item& it, Rect r, const ItemLook& k )
@@ -36,22 +44,29 @@ static bool  edge_named( float u ) { return u > 5 * g_ui.scale; }
 static Color edge_color( ItemKind kind ) { return kind == ITEM_SETTING ? T().setting : kind == ITEM_INPUT ? T().edge_input : T().edge_output; }
 
 // A mark, and the name outside it.
-static void draw_edge_item( const Item& it, Rect r, const ItemLook& k )
+static void draw_edge_item( const Doc *d, const Item& it, Rect r, const ItemLook& k )
 {
     bool out = it.kind == ITEM_OUTPUT, setting = it.kind == ITEM_SETTING;
     float u = k.u, edge = out ? r.x0 : r.x1, mid = ( r.y0 + r.y1 ) * 0.5f, gap = edge_gap( u );
     float size = edge_text( u ), w = text_width( FONT_UI, size, it.name ) + 2;
     Rect t = { out ? edge + gap : edge - gap - w, mid - size, out ? edge + gap + w : edge - gap, mid + size };
     Rect row = { t.x0 - u * 0.2f, r.y0, t.x1 + u * 0.2f, r.y1 };
+    End end = { k.index, 0, !out };
+    Call call = port_call( d, end );
     if ( k.sel ) d_box( row, k.dim( T().hover ), T().select, u * 0.2f, k.line );
-    else if ( k.hot ) d_rect( row, T().hover, u * 0.2f );
-    Color text = k.mark ? k.mark : it.unused ? T().warn : k.hot || k.sel ? T().block_text : T().edge_text;
+    else if ( call ? call == CALL_HERE && !tagged( call, end ) : k.hot ) d_rect( row, T().hover, u * 0.2f );
+    Color text = k.mark ? k.mark : it.unused && !call ? T().warn : k.hot || k.sel || call > CALL_NO ? T().block_text : T().edge_text;
     if ( !edge_named( u ) ) return;
+    if ( tagged( call, end ) )
+    {
+        float half = size * 0.8f, end_gap = size * 0.5f;
+        draw_tag( d, end, call, { out ? edge - half : t.x0 - end_gap, mid - half, out ? t.x1 + end_gap : edge + half, mid + half } );
+    }
     d_text_in( FONT_UI, size, t, k.dim( text ), it.name, out ? ALIGN_LEFT : ALIGN_RIGHT );
-    float mark = max_of( k.port, 8 * g_ui.scale );
+    float mark = max_of( k.port, 8 * g_ui.scale ) * ( call == CALL_HERE || same_end( end, g_canvas.hot_end ) ? 1.4f : 1 );
     // Opaque even when dimmed: the edge runs behind it.
     bool open = it.unused || ( out && !it.in[0].wires );
-    Color color = color_mix( T().canvas_bg, open ? T().warn : edge_color( it.kind ), k.fade );
+    Color color = color_mix( T().canvas_bg, call > CALL_NO ? T().select : open && !call ? T().warn : edge_color( it.kind ), k.fade );
     if ( setting ) draw_square( { edge, mid }, color, open, mark );
     else draw_port( { edge, mid }, color, open, mark );
 }
@@ -104,11 +119,12 @@ static void draw_block_rows( const Doc *d, const Item& it, Rect r, Rect in, cons
         float y = floorf( middle( at - 0.5f ) );
         d_rect( { in.x0, y, in.x1, y + max_of( 1.f, floorf( g_ui.scale ) ) }, k.dim( T().block_line ) );
     };
-    auto name = [&]( int at, Str s, bool lit, float indent = 0, Align align = ALIGN_LEFT )
+    auto name = [&]( int at, Str s, bool lit, float indent = 0, Align align = ALIGN_LEFT, Call call = CALL_NONE )
     {
         float y0 = middle( (float)at ) - u * 0.5f, y1 = middle( (float)at ) + u * 0.5f;
         if ( lit ) d_rect( { in.x0, y0, in.x1, y1 }, T().hover );
-        d_text_in( FONT_UI, u * layout::PORT_SIZE, { r.x0 + pad + indent, y0, r.x1 - pad, y1 }, k.dim( lit ? T().block_text : T().port_text ), s, align );
+        Color color = k.dim( lit || call > CALL_NO ? T().block_text : T().port_text );
+        d_text_in( FONT_UI, u * layout::PORT_SIZE, { r.x0 + pad + indent, y0, r.x1 - pad, y1 }, call == CALL_NO ? color_fade( color, T().fade_others ) : color, s, align );
     };
 
     if ( it.slots.count && it.port_rows + it.state_rows ) divide( it.slots.count );
@@ -127,8 +143,18 @@ static void draw_block_rows( const Doc *d, const Item& it, Rect r, Rect in, cons
         {
             // On a node opened by itself nothing is wired, and nothing is missing.
             bool open = !list[p].wires && !it.whole;
-            name( list[p].row, list[p].name, k.hot && c->hot_port == p * 2 + side, 0, side ? ALIGN_RIGHT : ALIGN_LEFT );
-            draw_port( { side ? r.x1 : r.x0, middle( (float)list[p].row ) }, k.dim( open && !side ? T().warn : T().port ), open, k.port );
+            End end = { k.index, p, !!side };
+            Call call = port_call( d, end );
+            if ( tagged( call, end ) )
+            {
+                float half = u * 0.44f, mid = middle( (float)list[p].row ), w = pad + text_width( FONT_UI, u * layout::PORT_SIZE, list[p].name ) + u * 0.4f;
+                draw_tag( d, end, call, { side ? r.x1 - w : r.x0 - half, mid - half, side ? r.x1 + half : r.x0 + w, mid + half } );
+            }
+            bool lit = call ? call == CALL_HERE && !tagged( call, end ) : k.hot && c->hot_port == p * 2 + side;
+            Color color = call > CALL_NO ? T().select : k.dim( open && !side && !call ? T().warn : T().port );
+            if ( call == CALL_NO ) color = color_fade( color, T().fade_others );
+            name( list[p].row, list[p].name, lit, 0, side ? ALIGN_RIGHT : ALIGN_LEFT, call );
+            draw_port( { side ? r.x1 : r.x0, middle( (float)list[p].row ) }, color, open, call == CALL_HERE || same_end( end, c->hot_end ) ? k.port * 1.4f : k.port );
         }
     }
     if ( it.states_inside )
@@ -144,6 +170,12 @@ static void draw_block( const Doc *d, const Item& it, Rect r, const ItemLook& k 
 {
     float u = k.u, zoom = g_canvas.cam.zoom;
     float round = T().block_radius * g_ui.scale * min_of( zoom, 1.6f ), soft = T().block_shadow * g_ui.scale * min_of( zoom, 1.2f );
+    // A wire in the hand fits something on it: an outline with a gap, which nothing else has.
+    if ( hand_shown() && item_takes( d, k.index ) )
+    {
+        float line = max_of( 2.f, floorf( 2 * g_ui.scale ) ), gap = line + clamp_of( u * 0.15f, 1.f, 4 * g_ui.scale ), inner = it.composite ? max_of( 2.f, u * 0.14f ) : 0;
+        d_box( { r.x0 - gap, r.y0 - gap, r.x1 + gap + inner, r.y1 + gap + inner }, 0, T().select, round + gap, line );
+    }
     if ( u > 6 ) d_shadow( { r.x0, r.y0 + soft * 0.35f, r.x1, r.y1 + soft * 0.35f }, k.dim( T().shadow ), round, soft );
     // Opaque first, so a dimmed block still hides the wires behind it.
     if ( it.composite )         // a second edge behind it: there is something inside
@@ -153,8 +185,9 @@ static void draw_block( const Doc *d, const Item& it, Rect r, const ItemLook& k 
         d_rect( b, T().canvas_bg, round );
         d_box( b, k.dim( T().block_header ), k.dim( T().block_line ), round, k.line );
     }
-    float border = k.sel || k.mark || it.overlaps ? k.line * 2 : k.line;
-    Color edge = k.sel ? T().select : k.mark ? k.mark : it.missing || it.overlaps ? T().warn : k.hot ? T().text_muted : T().block_line;
+    bool warn = ( it.missing || it.overlaps ) && !hand_shown();         // orange is for the wire then
+    float border = k.sel || k.mark || ( it.overlaps && warn ) ? k.line * 2 : k.line;
+    Color edge = k.sel ? T().select : k.mark ? k.mark : warn ? T().warn : k.hot ? T().text_muted : T().block_line;
     d_rect( r, T().canvas_bg, round );
     d_box( r, k.dim( T().block_bg ), k.dim( edge ), round, border );
     Rect in = rect_grow( r, -border );
@@ -176,17 +209,18 @@ static void draw_item( const Doc *d, int index, float fade, Attention attention 
     const Canvas *c = &g_canvas;
     const Item& it = d->items[index];
     ItemLook k = {};
+    k.index = index;
     k.u = unit_px( c->cam.zoom );
     Rect r = screen_rect( item_rect( it ) );
     if ( !rect_touch( rect_grow( r, k.u ), c->view ) ) return;
     k.line = max_of( 1.f, floorf( T().block_border * g_ui.scale + 0.5f ) );
     k.port = port_px();
     k.fade = fade;
-    k.sel  = canvas_picked( index );
+    k.sel  = canvas_picked( index ) && !hand_shown();
     for ( int i = 0; c->press == Canvas::PRESS_MOVE && i < c->moving.count; ++i ) k.sel |= c->moving[i] == index;
     k.hot  = c->hot_item == index;
     k.mark = attention == ATT_FED ? T().wire_out : attention == ATT_FEEDS ? T().wire_in : 0;
     if ( it.kind == ITEM_BLOCK )      draw_block( d, it, r, k );
     else if ( it.kind == ITEM_VALUE ) draw_value( it, r, k );
-    else                              draw_edge_item( it, r, k );
+    else                              draw_edge_item( d, it, r, k );
 }

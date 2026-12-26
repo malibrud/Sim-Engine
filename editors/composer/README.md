@@ -1,7 +1,7 @@
 # Composer
 
 A native tool for `.se` composites: it draws them, and is on the way to authoring them. It is a
-prototype. So far the one thing it changes is where the blocks are.
+prototype. So far it changes where the blocks are and the wires between them.
 
 ```powershell
 .\build.ps1                                                     # build\composer.exe
@@ -19,6 +19,9 @@ prototype. So far the one thing it changes is where the blocks are.
 | Double-click | go inside a block |
 | Backspace, Alt+Left | go back |
 | F, Z | fit everything, go to the selection |
+| Drag from a port | draw a wire, or take the one on an input somewhere else |
+| Click a port | the same, carried to the next click, with pan and zoom on the way |
+| Delete | take the selected wire out |
 | W, G, T, H | wire style, grid, theme, the list of keys in the corner |
 | Ctrl+O, Ctrl+F | open, filter the node list |
 
@@ -36,6 +39,7 @@ in `themes/*.theme`. The button in a panel's title moves it to the next side of 
 | `place.cpp` | the same drawing when the author has placed the blocks: routes the wires around them |
 | `view.cpp` | the camera, the hover and the selection; grid units to pixels |
 | `marks.cpp` | what everything below shares: package colors, the marks for ports, settings and states, and how a value, unit and type are written |
+| `hand.cpp` | the wire in the hand: what it holds on to, and where it fits |
 | `node.cpp`, `wires.cpp`, `canvas.cpp` | the drawing: one block, the wires, and the whole with its mouse input |
 | `card.cpp`, `tips.cpp`, `details.cpp` | the card for a block, the smaller tooltips, the Details panel |
 | `app.cpp` | documents, the other panels, the frame |
@@ -47,8 +51,8 @@ is Sean Barrett's (MIT or public domain).
 
 ## Moving blocks
 
-The first drag writes a `layout` section (SPECIFICATION.md §6.9.4) with a line for every block, so
-from then on only what is dragged moves. *Reset layout* takes the section out again. The
+The first drag, or the first change to a wire, writes a `layout` section (SPECIFICATION.md §6.9.4)
+with a line for every block, so from then on only what is dragged moves. *Reset layout* takes the section out again. The
 composite's own ports and settings (each kind one tight list under a heading), and the boxes of
 the groups, follow the blocks. Wires are routed again as a block moves, around blocks and around
 any group they have no end in and the titles of the groups they do enter; in a drawing where that
@@ -61,6 +65,29 @@ Nothing reaches the disk before a save, and a save changes only the lines an edi
 file keeps its unsaved changes and its history while others are open. If a file changes on disk
 while there are unsaved changes to it, a bar asks which to keep, and undo goes back to the other.
 The standard library is read-only.
+
+## Wiring
+
+A wire is drawn from an output to an input or the other way, the composite's own inputs, outputs
+and settings included. While it is in the hand, the blocks it fits something on are outlined, the
+ports it fits have a tag, and the rest fades. A label at the mouse says what is in the hand, how
+many ports it fits, and over one of them what letting go would do. Orange means only that until
+the wire is let go: other open inputs and overlaps are not marked. A port it does not fit is
+connected all the same, and drawn red until one end or the other is changed. An input takes one
+wire, so a new one replaces what was there. Dragging from an input that has a wire takes that
+wire off it: to another input, or away when let go over empty canvas. Let go on a block with no
+port for it there, it stays where it was. Esc puts it back.
+
+Where the two ends do not fit on the screen together, click a port instead of dragging from it.
+The wire then stays in the hand with no button down: drag to pan, wheel to zoom, F to fit, and
+click the port it goes to. Any other click leaves it in the hand, and so does one on a block too
+far out to show its ports. Esc, or the port it came from, puts it back. Opening another file does
+too. The wheel also zooms while a wire is dragged.
+
+In the text a new wire is a line of its own, below the last wire into the same block, or else the
+last one out of the block it comes from. One that moves or goes changes its own line where
+nothing else hangs on it, and a chain is split where a link is taken out of the middle. Dashed
+lines, a setting that takes its value from another, are still changed in the text only.
 
 ## What it reads from comments
 

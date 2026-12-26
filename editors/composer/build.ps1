@@ -37,7 +37,18 @@ try {
     }
     Rename-Item "build\$exe.new.exe" "$exe.exe"
     Write-Host "build: build\$exe.exe"
-    if ( $Target -eq 'test' ) { & ".\build\$exe.exe" "$PSScriptRoot\..\.."; exit $LASTEXITCODE }
+    if ( $Target -eq 'test' ) {
+        # The model and the mouse at the same time.
+        $root = ( Resolve-Path "$PSScriptRoot\..\.." ).Path
+        $hand = Start-Process ".\build\$exe.exe" "`"$root`"", 'hand' -NoNewWindow -PassThru -RedirectStandardOutput build\hand.log
+        $null = $hand.Handle        # or its exit code is not kept
+        & ".\build\$exe.exe" $root model
+        $failed = $LASTEXITCODE
+        $hand.WaitForExit()
+        Get-Content build\hand.log
+        if ( $failed -or $hand.ExitCode ) { exit 1 }
+        exit 0
+    }
     if ( $Target -eq 'run' )  { Pop-Location; & "$PSScriptRoot\build\$exe.exe" @Rest; Push-Location $PSScriptRoot }
 }
 finally { Pop-Location }

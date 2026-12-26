@@ -24,10 +24,12 @@ struct WirePath
     Rect box;
 };
 struct Dot { V2 at; int net; int group; bool setting; };        // group: whose edge it sits on, or -1 for a branch
+struct End { int item, port; bool output; };        // of a wire: a port. No item: nowhere
 struct Canvas
 {
     const Doc *built_for;                   // `paths` and `dots` belong to this doc and style
     int       built_style, built_drawn;
+    bool      stale;                        // the text has changed since, and a new drawing is on its way
     Arena     arena;
     WirePath *paths;
     Array<Dot> dots;                        // a net's dots are next to each other
@@ -43,6 +45,7 @@ struct Canvas
     float  hints_seen;                      // 0..1: they go when a block or a group is there
     int    hot_item, hot_port, hot_wire, hot_group;     // -1: none; a port is index*2, +1 for an output
     int    hot_slot, hot_state;                         // the row of a setting or a state
+    End    hot_end;                                     // the port a drag from here would draw a wire from
     int    sel_item, sel_wire, sel_group;               // one of them at most
     Array<int> many;                        // the blocks, when more than one is selected; then `sel_item` is -1
     Arena  many_arena;
@@ -50,12 +53,19 @@ struct Canvas
 
     // A press of the left button, until it comes up.
     int    press_item, press_group;         // the block it was on, or the title of the group, or -1
+    End    press_end;                       // or the port
     V2     press_world;
-    enum { PRESS_NONE, PRESS_PAN, PRESS_MOVE, PRESS_BOX, PRESS_SPENT } press;
+    enum { PRESS_NONE, PRESS_PAN, PRESS_MOVE, PRESS_BOX, PRESS_WIRE, PRESS_SPENT } press;
     Arena  move_arena;
     Array<int> moving;                      // the blocks being dragged,
     Array<V2>  moving_from;                 // where they were,
     V2     moved_by;                        // and how far they are from there: whole squares
+    bool   carried;                         // a wire is in the hand with no button down, until the next click on a port
+    End    wire_end;                        // what the wire in the hand is held by at its other end,
+    End    wire_drop;                       // and where it would go now
+    bool   wire_clear;                      // it is over empty canvas
+    int    wire_lifted;                     // the one it was taken from, or -1 for a new one
+    bool   wire_kept;                       // let go, and shown there until the drawing has it
 };
 static Canvas g_canvas;
 
@@ -100,12 +110,15 @@ static void canvas_cool()
 {
     Canvas *c = &g_canvas;
     c->hot_item = c->hot_port = c->hot_wire = c->hot_group = c->hot_slot = c->hot_state = -1;
+    c->hot_end = { -1, 0, false };
 }
 static void canvas_reset()
 {
     canvas_cool();
     canvas_clear_selection();
     g_canvas.built_for = nullptr;
+    g_canvas.wire_kept = false;
+    if ( g_canvas.press == Canvas::PRESS_NONE ) { g_canvas.press_item = g_canvas.press_group = -1; g_canvas.press_end = { -1, 0, false }; }    // numbers from the old drawing
 }
 // `side` keeps that many pixels free at the left and right, for names written outside.
 static void canvas_frame_rect( Rect r, float max_zoom, bool jump, float side = 0 )

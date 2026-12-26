@@ -136,6 +136,7 @@ static void loader_thread( void *arg )
 static void doc_request( const char *path )
 {
     App *a = &g_app;
+    if ( canvas_wiring() ) canvas_let_go();         // its ports are the old drawing's
     if ( a->loading ) { snprintf( a->wanted, sizeof a->wanted, "%s", path ); return; }
     a->loading = true;
     a->wanted[0] = 0;
@@ -175,9 +176,10 @@ static void doc_adopt()
 {
     App *a = &g_app;
     Doc *d = a->loaded;
-    if ( !d || canvas_moving() ) return;        // blocks being carried are not taken out of the hand
+    if ( !d || canvas_busy() ) return;        // what is being carried is not taken out of the hand
     a->loaded = nullptr;
     a->loading = false;
+    g_canvas.wire_kept = false;
     if ( a->wanted[0] )
     {
         char next[1024];
@@ -234,19 +236,77 @@ static void doc_adopt()
 
 static bool can_edit() { const App *a = &g_app; return a->doc && a->file && !a->doc->library && !a->doc->unreadable; }
 
-// Blocks were put down somewhere: every block's place goes into the text, so that from now on
-// nothing moves unless it is moved.
+static Move place_of( Arena *to, const Item& it ) { return { str_copy( to, it.name.p, it.name.n ), (int)it.x, (int)it.y }; }
+// `text` with a line for the place of every block, so that from then on nothing moves unless it
+// is moved.
+static bool with_places( Str text, Str *out )
+{
+    const Doc *d = g_app.doc;
+    Array<Move> all = {};
+    for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].kind == ITEM_BLOCK ) push( ui_arena(), &all, place_of( ui_arena(), d->items[i] ) );
+    if ( !all.count ) { *out = text; return true; }
+    return edit_place( &g_app.file->arena, text, d->name, all, out );
+}
+// Blocks were put down somewhere.
 static void write_places()
 {
     App *a = &g_app;
-    Array<Move> all = {}, moved = {};
-    auto move_of = [&]( Arena *to, int i ) { const Item& it = a->doc->items[i]; return Move{ str_copy( to, it.name.p, it.name.n ), (int)it.x, (int)it.y }; };
-    for ( int i = 0; i < a->doc->items.count; ++i ) if ( a->doc->items[i].kind == ITEM_BLOCK ) push( ui_arena(), &all, move_of( ui_arena(), i ) );
-    for ( int i = 0; i < g_canvas.moving.count; ++i ) push( &a->file->arena, &moved, move_of( &a->file->arena, g_canvas.moving[i] ) );
+    Array<Move> moved = {};
+    for ( int i = 0; i < g_canvas.moving.count; ++i ) push( &a->file->arena, &moved, place_of( &a->file->arena, a->doc->items[g_canvas.moving[i]] ) );
     Str text;
-    if ( !edit_place( &a->file->arena, a->file->text, a->doc->name, all, &text ) ) app_log( 2, "The move could not be written into %s, so it was put back.", a->doc->name.p );
+    if ( !with_places( a->file->text, &text ) ) app_log( 2, "The move could not be written into %s, so it was put back.", a->doc->name.p );
     else if ( !str_eq( text, a->file->text ) ) file_change( a->file, EDIT_MOVE, text, moved );
     doc_request( a->path );
+}
+// An end of a wire as the text names it. The port is left out where the block has only the one.
+static Str end_name( const Doc *d, End e )
+{
+    const Item& it = d->items[e.item];
+    if ( it.kind == ITEM_SETTING ) return str_fmt( ui_arena(), "param.%s", it.name.p );
+    if ( it.kind != ITEM_BLOCK )   return str_fmt( ui_arena(), "self.%s", it.name.p );
+    const Array<Port>& ports = e.output ? it.out : it.in;
+    bool bare = it.missing ? str_eq( ports[e.port].name, str( "?" ) ) : ports.count == 1;
+    return bare ? it.name : str_fmt( ui_arena(), "%s.%s", it.name.p, ports[e.port].name.p );
+}
+// A wire more, one that goes somewhere else, or one less. An input takes one wire, so the one
+// that is there makes way. The blocks stay where they are: arranged by the program they would
+// be arranged anew for every wire, so their places go into the text in the same step.
+static void write_wire( const WireAsk& ask )
+{
+    App *a = &g_app;
+    const Doc *d = a->doc;
+    Arena *keep = &a->file->arena;
+    if ( a->loading ) { g_canvas.wire_kept = false; return; }       // the wires are numbered as in a text that is no more
+    Array<int> gone = {};
+    int link = ask.lifted >= 0 ? d->wires[ask.lifted].link : -1;
+    for ( int w = 0; ask.to.item >= 0 && w < d->wires.count; ++w )
+    {
+        const Wire& x = d->wires[w];
+        if ( w != ask.lifted && !x.sets && x.dst == ask.to.item && x.dst_port == ask.to.port ) push( ui_arena(), &gone, x.link );
+    }
+    Str from = ask.lifted >= 0 ? Str{} : end_name( d, ask.from ), to = ask.to.item >= 0 ? end_name( d, ask.to ) : Str{}, text, what;
+    if ( ask.lifted < 0 )   what = str_fmt( keep, "connecting %s to %s", from.p, to.p );
+    else if ( to.n )        what = str_fmt( keep, "moving a wire to %s", to.p );
+    else                    what = str_fmt( keep, "taking out %s", wire_text( d, d->wires[ask.lifted] ).p );
+    if ( !edit_wires( keep, a->file->text, d->name, gone, link, from, to, &text ) )
+    {
+        g_canvas.wire_kept = false;
+        snprintf( a->notice, sizeof a->notice, "The wire could not be written into %s, so nothing was changed.", d->name.p );
+        return;
+    }
+    Str placed;
+    if ( with_places( text, &placed ) ) text = placed;
+    else app_log( 2, "Where the blocks are could not be written into %s, so they may move.", d->name.p );
+    file_change( a->file, EDIT_WIRE, text, {}, what );
+    doc_request( a->path );
+}
+static void delete_selected()
+{
+    App *a = &g_app;
+    int wire = g_canvas.sel_wire;
+    if ( !can_edit() || canvas_busy() || a->loading || wire < 0 ) return;
+    if ( a->doc->wires[wire].sets ) snprintf( a->notice, sizeof a->notice, "A dashed line is a setting that gets its value from another. It can't be changed here yet, only in the text, on line %d.", a->doc->wires[wire].line );
+    else write_wire( { true, wire, {}, { -1, 0, false } } );
 }
 static void reset_layout()
 {
@@ -262,6 +322,7 @@ static const char *edit_name( const Edit& e )
     switch ( e.kind )
     {
         case EDIT_MOVE:         return e.moves.count == 1 ? str_fmt( ui_arena(), "moving %s", e.moves[0].name.p ).p : str_fmt( ui_arena(), "moving %d blocks", e.moves.count ).p;
+        case EDIT_WIRE:         return e.what.p;
         case EDIT_RESET_LAYOUT: return "resetting the layout";
         case EDIT_OUTSIDE:      return "the change made outside the composer";
         case EDIT_KEEP_MINE:    return "keeping your version";
@@ -271,7 +332,7 @@ static const char *edit_name( const Edit& e )
 static void history( bool back )
 {
     App *a = &g_app;
-    if ( !a->file || canvas_moving() ) return;
+    if ( !a->file || canvas_busy() ) return;
     const Array<Edit>& steps = back ? a->file->undo : a->file->redo;
     if ( !steps.count ) return;
     const Edit e = steps[steps.count - 1];
@@ -320,7 +381,7 @@ static void watch_files()
     snprintf( path, sizeof path, "%s/%s.theme", a->themes_dir, a->theme_name );
     u64 t = os_file_stamp( path );
     if ( t && t != a->theme_time ) theme_load( a->theme_name, false );
-    if ( canvas_moving() ) return;
+    if ( canvas_busy() ) return;
     if ( a->path[0] && !a->file && os_file_stamp( a->path ) ) doc_request( a->path );       // it has appeared
     for ( WorkFile *f = g_files; f; f = f->next )
         if ( Str was = f->text; file_check( f ) && f == a->file && !str_eq( was, f->text ) ) doc_request( a->path );
@@ -637,10 +698,11 @@ static void hotkeys()
             case 'H': g_canvas.hints = !g_canvas.hints; state_save(); break;
             case 'T': theme_load( strcmp( a->theme_name, "dark" ) ? "dark" : "light", true ); state_save(); break;
             case KEY_ESC:
-                if ( canvas_moving() ) { canvas_drop_move(); doc_request( a->path ); }
+                if ( canvas_busy() ) { bool moving = canvas_moving(); canvas_let_go(); if ( moving ) doc_request( a->path ); }
                 else if ( a->closing ) a->closing = false;
                 else canvas_clear_selection();
                 break;
+            case KEY_DELETE: delete_selected(); break;
             case KEY_BACKSPACE: go_back(); break;
             case KEY_F5: if ( a->path[0] ) { if ( a->file ) file_check( a->file, true ); doc_request( a->path ); } break;
             default: break;
@@ -680,8 +742,10 @@ static void app_frame()
     {
         if ( a->fit_next && rect_w( g_canvas.view ) > 10 ) { a->fit_next = false; canvas_frame_rect( a->doc->bounds, 1.5f, true, S( 60 ) ); }
         canvas_build( a->doc );
-        auto [open, moved] = canvas_input( a->doc, canvas, can_edit() );
+        g_canvas.stale = a->loading;
+        auto [open, moved, wired] = canvas_input( a->doc, canvas, can_edit() );
         if ( moved ) write_places();
+        if ( wired.any ) write_wire( wired );
         if ( open >= 0 && a->doc->items[open].path.n && a->doc->composite ) doc_open( a->doc->items[open].path.p, true );
     }
     dock( SIDE_BOTTOM );
