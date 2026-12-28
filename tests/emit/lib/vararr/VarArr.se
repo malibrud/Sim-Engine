@@ -1,0 +1,12 @@
+// Two delay lines whose lengths flow down from one setting, so an override of
+// `n` at run time resizes both.
+package vararr;
+
+node VarArr {
+    settings { n: int(-) = 3; }
+
+    structure {
+        node a: Line { n = param.n; };
+        node b: Line { n = param.n + 2; };
+    }
+}

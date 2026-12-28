@@ -181,7 +181,9 @@ ignores the return value cannot run a configuration it did not ask for.
 In a model with array-shaped states, configuration also computes the array sizes
 from the settings and then needs the host's state buffers. See
 [§6.2b](../SPECIFICATION.md#62b-configuration) and
-[§15.5a](../SPECIFICATION.md#155a-the-state-buffers-are-the-hosts).
+[§15.5a](../SPECIFICATION.md#155a-the-state-buffers-are-the-hosts). An array *var*
+is the node's own, needs nothing from the host, and is sized the same way in every
+model, so a bad size for one is refused like any other bad setting.
 
 ## 3. How initial conditions are finalized
 

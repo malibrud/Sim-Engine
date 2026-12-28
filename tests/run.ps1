@@ -1256,10 +1256,10 @@ if (-not $cl) {
     # case here. The script
     # is invoked in process: its `exit` returns here with $LASTEXITCODE set.
     $nodetest = Join-Path $root 'tools/nodetest.ps1'
-    & $nodetest -I @('stdlib', 'tests/nodetest/lib') -Out 'build/test' `
+    & $nodetest -I @('stdlib', 'tests/nodetest/lib', 'tests/emit/lib') -Out 'build/test' `
         'stdlib' 'tests/nodetest/lib/nt/Every.se' 'tests/nodetest/lib/nt/EnumCells.se' `
         'tests/nodetest/lib/nt/Machine.se' 'tests/nodetest/lib/nt/Groups.se' `
-        'tests/nodetest/lib/nt/Swap.se'
+        'tests/nodetest/lib/nt/Swap.se' 'tests/emit/lib/vararr/Line.se'
     if ($LASTEXITCODE -eq 0) {
         Write-Host ("ok   tools/nodetest.ps1 : every tested stdlib node, nt.Every, " +
                     "nt.EnumCells, nt.Machine and nt.Groups") -ForegroundColor Green
@@ -1972,6 +1972,40 @@ if (-not $cl) {
             $script:pass++
         } else {
             Write-Host ("FAIL build/emit/DivZero : " + $bad) -ForegroundColor Red
+            $script:fail++
+        }
+    }
+
+    # SPECIFICATION 6.5 -- array vars in a model with no array state, which has no
+    # configure() to size them in. The last row of a 6-tick run: a line of n
+    # holds the tick indices, so its oldest is 5 - (n - 1), or -1 if unfilled.
+    # A size that is refused is refused by name, before any node's init().
+    if ($emitDirs.ContainsKey('VarArr')) {
+        Push-Location $emitDirs['VarArr']
+        $bad = ''
+        foreach ($c in @(@('3', 0, '0.006,3,3,10,5,1,10', ''),
+                         @('6', 0, '0.006,6,0,10,8,-1,10', ''),
+                         @('0', 0, '0.006,0,0,10,2,4,10', ''),
+                         @('-1', 2, '', 'a.line'))) {
+            if (Test-Path 'vararr.csv') { Remove-Item 'vararr.csv' }
+            # A refusal is expected on stderr, which 5.1 would turn into an error.
+            $eap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $said = (& '.\build\release\bin\VarArr.exe' --set "n = $($c[0])" 2>&1 | Out-String)
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = $eap
+            $row = if (Test-Path 'vararr.csv') { @(Get-Content 'vararr.csv')[-1] } else { '' }
+            if (-not $bad -and ($code -ne $c[1] -or $row -ne $c[2] -or -not $said.Contains($c[3]))) {
+                $bad = "n = $($c[0]) exits $code with [$row], not [$($c[2])]; said: $said"
+            }
+        }
+        Pop-Location
+        if (-not $bad) {
+            Write-Host ("ok   build/emit/VarArr : array vars are sized without an array state, " +
+                        "and again when their setting moves") -ForegroundColor Green
+            $script:pass++
+        } else {
+            Write-Host ("FAIL build/emit/VarArr : " + $bad) -ForegroundColor Red
             $script:fail++
         }
     }

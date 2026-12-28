@@ -1,0 +1,49 @@
+// A delay line in an array var: the last `n` tick indices, newest first.
+//
+// There is no array state, here or in the model that holds it, which is the
+// point (§6.5): the vars have to be sized all the same. `w` has an extent of
+// its own, a fixed one, and is filled in init().
+package vararr;
+
+node Line {
+    settings { n: int(-) = 3; }
+
+    outputs {
+        count: double(-);  // elements in the line
+        tail:  double(-);  // the oldest one; -1 until the line has filled
+        wsum:  double(-);  // 1 + 2 + 3 + 4
+    }
+
+    states { discrete tick: int(-) = 0; }
+
+    vars {
+        line [param.n]: double(-);
+        w    [4]:       double(-);
+    }
+
+    init() {
+        for (double& v : var.line) v = -1.0;
+        for (std::size_t i = 0; i < var.w.size(); ++i) var.w[i] = static_cast<double>(i + 1);
+    }
+
+    next() {
+        for (std::size_t i = var.line.size(); i-- > 1;) var.line[i] = var.line[i - 1];
+        if (!var.line.empty()) var.line[0] = state.tick;
+        next.tick = state.tick + 1;
+    }
+
+    output() {
+        out.count = static_cast<double>(var.line.size());
+        out.tail  = var.line.empty() ? 0.0 : var.line.back();
+        out.wsum  = 0.0;
+        for (double v : var.w) out.wsum += v;
+    }
+
+    tests {
+        set "the vars are sized by the row's settings", param.n = out.count, out.tail, out.wsum {
+            3, 3, -1, 10, "the default";
+            5, 5, -1, 10, "longer";
+            0, 0,  0, 10, "empty";
+        }
+    }
+}

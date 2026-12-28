@@ -397,6 +397,7 @@ private:
     void sim_members();
     void sim_resolve_settings();
     void sim_configure();
+    void sim_size_vars();
     void sim_configure_slots();
     void sim_configure_indices();
     void sim_binders();
@@ -1849,6 +1850,10 @@ void Emitter::sim_resolve_settings() {
            << render_as(st.expr, st.scalar, st.enm) << ";   // " << st.unit.str() << "\n";
     }
 
+    // §6.5 — an array var needs no array state beside it. A model without one
+    // has no configure(), so its vars are sized here, by the settings above.
+    if (!m_.dynamic_states) sim_size_vars();
+
     o_ << "}\n";
 
     // §13.3 — the sim file or a settings source `sec` saw detached these. The
@@ -1884,6 +1889,33 @@ void Emitter::sim_resolve_settings() {
            << literal(st.initial, st.scalar, st.enm) << ";  // cut from " << st.link << "\n";
     }
     o_ << "}\n";
+}
+
+// §6.5 — the array vars. Both lowerings have them: configure() sizes them with
+// everything else in a dynamic model (§15.5a), and resolve_settings() in every
+// other. An extent that is refused stands only until the next resolve, so a
+// later source may correct it; configure() has already cleared the error by the
+// time it gets here, and may since have found one of its own.
+void Emitter::sim_size_vars() {
+    bool any_var = false;
+    for (const Leaf& leaf : m_.leaves) any_var = any_var || !leaf.array_vars.empty();
+    if (!any_var) return;
+    o_ << "\n    // §6.5 — the one allocation in the lowering. A var is private\n";
+    o_ << "    // storage outside every published block, so the node sizes its own;\n";
+    o_ << "    // it happens here, once, and never inside a tick (Appendix C 8a).\n";
+    if (!m_.dynamic_states) o_ << "    se_cfg_error_.clear();\n";
+    for (const Leaf& leaf : m_.leaves)
+        for (const ArrayVar& av : leaf.array_vars) {
+            const std::string path = leaf.path.empty() ? av.name : leaf.path + "." + av.name;
+            o_ << "    {\n";
+            o_ << "        const double e = " << render_expr(av.extent.expr) << ";\n";
+            o_ << "        std::size_t n = 0;\n";
+            o_ << "        if (!se_rt::extent_of(e, n) && se_cfg_error_.empty())\n";
+            o_ << "            se_cfg_error_ = se_rt::extent_error(" << quote(path) << ", e);\n";
+            o_ << "        " << leaf.ident << ".var." << av.name << ".assign(n, 0.0);   // "
+               << path << " " << av.extent.text << "\n";
+            o_ << "    }\n";
+        }
 }
 
 // §6.2b step 4 — the sizes. Emitted only for a model with array-shaped
@@ -1951,27 +1983,7 @@ void Emitter::sim_configure() {
         o_ << "    n_dstates = se_n;\n";
     }
 
-    bool any_var = false;
-    for (const Leaf& leaf : m_.leaves) any_var = any_var || !leaf.array_vars.empty();
-    if (any_var) {
-        o_ << "\n    // §6.5 — the one allocation in the lowering. A var is private\n";
-        o_ << "    // storage outside every published block, so the node sizes its own;\n";
-        o_ << "    // it happens here, once, and never inside a tick (Appendix C 8a).\n";
-        for (const Leaf& leaf : m_.leaves)
-            for (const ArrayVar& av : leaf.array_vars) {
-                const std::string path =
-                    leaf.path.empty() ? av.name : leaf.path + "." + av.name;
-                o_ << "    {\n";
-                o_ << "        const double e = " << render_expr(av.extent.expr) << ";\n";
-                o_ << "        std::size_t n = 0;\n";
-                o_ << "        if (!se_rt::extent_of(e, n) && se_cfg_error_.empty())\n";
-                o_ << "            se_cfg_error_ = se_rt::extent_error(" << quote(path)
-                   << ", e);\n";
-                o_ << "        " << leaf.ident << ".var." << av.name
-                   << ".assign(n, 0.0);   // " << path << " " << av.extent.text << "\n";
-                o_ << "    }\n";
-            }
-    }
+    sim_size_vars();
 
     if (m_.n_cont_slots) {
         o_ << "\n    se_x0_.assign(n_states, 0.0);\n";
