@@ -979,7 +979,7 @@ bool Elaborator::load_settings_file(const std::string& path, const Source& from,
                                     Model& m) {
     auto src = std::make_unique<Source>();
     std::string error;
-    if (!Source::load(path, *src, error)) {
+    if (!resolver_.load_source(path, *src, error)) {
         diag_.error("SE0304", from, loc, "cannot read settings source `" + path + "`",
                     error);
         return false;

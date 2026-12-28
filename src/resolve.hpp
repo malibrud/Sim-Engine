@@ -43,12 +43,14 @@ public:
     // has no copy of its own, and the file is read as usual.
     using WorkingCopy = std::function<bool(const std::string& path, std::string& text)>;
     void use_working_copies(WorkingCopy copy) { working_copy_ = std::move(copy); }
+    // Reads a file, or an editor's copy of it. The elaborator reads its settings
+    // sources through here, so that an unsaved one counts too.
+    bool load_source(const std::string& path, Source& out, std::string& error);
 
 private:
     // ─── Loading ─────────────────────────────────────────────────────────────
     // Locates `<root>/<pkg>/<name>.se`, reads, parses, binds imports. Reports
     // SE0305 when more than one root answers. Memoised by "pkg/name".
-    bool load_source(const std::string& path, Source& out, std::string& error);
     WorkingCopy working_copy_;
     FileInfo* load_file(const std::string& pkg, const std::string& name,
                         const Source& from, Loc loc);

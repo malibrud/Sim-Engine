@@ -188,7 +188,13 @@ static void draw_block_rows( const Doc *d, const Item& it, Rect r, Rect in, cons
         const Rect at = value_rect( it, i );
         if ( k.hot && c->hot_value && c->hot_slot == i ) d_box( rect_grow( at, u * 0.1f ), T().field_bg, T().accent, u * 0.15f, max_of( 1.f, floorf( g_ui.scale ) ) );
         const Color tone = p.lacks ? T().warn : p.given ? T().text_value : color_mix( T().block_bg, T().text_value, 0.5f );
-        if ( p.say.n ) d_text_in( FONT_UI, u * layout::VALUE_SIZE, at, call == CALL_NO ? color_fade( k.dim( tone ), T().fade_others ) : k.dim( tone ), p.say, ALIGN_RIGHT );
+        if ( p.over.n )
+        {
+            const Str whole = str_fmt( ui_arena(), "%s for this run", p.over.p );
+            const float size = u * layout::VALUE_SIZE;
+            d_text_in( FONT_UI, size, at, call == CALL_NO ? color_fade( k.dim( T().warn ), T().fade_others ) : k.dim( T().warn ), text_width( FONT_UI, size, whole ) <= rect_w( at ) ? whole : p.over, ALIGN_RIGHT );
+        }
+        else if ( p.say.n ) d_text_in( FONT_UI, u * layout::VALUE_SIZE, at, call == CALL_NO ? color_fade( k.dim( tone ), T().fade_others ) : k.dim( tone ), p.say, ALIGN_RIGHT );
         draw_square( { r.x0, middle( (float)i ) }, color, !p.given && !it.whole, call == CALL_HERE || same_end( end, c->hot_end ) ? k.port * 1.4f : k.port );
     }
     for ( int side = 0; side < 2; ++side )

@@ -1,0 +1,675 @@
+#pragma once
+// The Simulate panel: what a `.sim` and its `.settings` file say, on the left, and the curves of the
+// last run on the right. Part of app.cpp. The files are the master here too: whatever is typed goes
+// into their text, and what is shown is read back from it.
+#include "plot.cpp"
+
+static const char *file_part( const char *path ) { const char *slash = strrchr( path, '/' ); return slash ? slash + 1 : path; }
+static u64 text_stamp( const WorkFile *f ) { return f ? hash_bytes( &f->text.p, sizeof f->text.p, (u64)f->text.n + 7 ) : 1; }
+static Array<WorkText> copies_now( Arena *a )
+{
+    Array<WorkText> out = {};
+    for ( const WorkFile *f = g_files; f; f = f->next ) push( a, &out, WorkText{ f->path, f->text } );
+    return out;
+}
+
+// ─── Opening and making ──────────────────────────────────────────────────────
+
+static void sim_forget_run()
+{
+    SimState *s = &g_sim;
+    s->ran = s->run_due = false;
+    run_until( INFINITY );
+    s->from = s->to = 0;
+    if ( g_run.busy && g_run.phase == RUN_RUNNING ) g_run.drop = g_run.stop = true;
+    if ( s->data && s->data->done ) data_free( s->data );
+    s->data = nullptr;              // one that is still being filled is let go of; there is at most one
+    g_run.stale = false;
+}
+static void sim_close()
+{
+    SimState *s = &g_sim;
+    sim_forget_run();
+    s->file = s->settings = nullptr;
+    s->view = {};
+    s->seen = s->checked = 0;
+    s->editing = 0;
+    s->sims_for[0] = 0;
+    check_free( s->check );
+    s->check = nullptr;
+    sim_overlay();
+}
+// Reads the two texts again when they have changed.
+static void sim_read()
+{
+    SimState *s = &g_sim;
+    if ( !s->file ) return;
+    const u64 now = text_stamp( s->file ) * 31 + text_stamp( s->settings );
+    if ( now == s->seen ) return;
+    arena_reset( &s->view_arena );
+    s->view = sim_view( &s->view_arena, s->file->text, nullptr );
+    s->settings = nullptr;
+    if ( s->view.settings.n )
+    {
+        char path[1100];
+        os_full_path( study::beside( s->file->path.p, s->view.settings.p ).c_str(), path, sizeof path );
+        s->settings = file_open( path );
+        if ( s->settings ) s->view = sim_view( &s->view_arena, s->file->text, &s->settings->text );
+    }
+    s->seen = text_stamp( s->file ) * 31 + text_stamp( s->settings );
+    sim_overlay();
+}
+static void show_sim_panel()
+{
+    App *a = &g_app;
+    if ( a->panels[PANEL_SIM].open ) return;
+    a->panels[PANEL_SIM].open = true;
+    float *size = &a->side_size[a->panels[PANEL_SIM].side];
+    *size = max_of( *size, a->panels[PANEL_SIM].side == SIDE_BOTTOM ? 330.f : 420.f );
+    state_save();
+}
+static bool sim_use( WorkFile *f )
+{
+    sim_close();
+    g_sim.file = f;
+    sim_read();
+    show_sim_panel();
+    return true;
+}
+// Opens it in the panel, and what it runs in the drawing.
+static bool sim_open( const char *path_in, bool remember )
+{
+    App *a = &g_app;
+    char path[1024];
+    os_full_path( path_in, path, sizeof path );
+    WorkFile *f = file_open( path );
+    if ( !f ) { snprintf( a->notice, sizeof a->notice, "Can't read %s.", path ); return false; }
+    sim_use( f );
+    const Str root = g_sim.view.root.n ? sim_root_file( ui_arena(), path, g_sim.view.root, a->stdlib, copies_now( ui_arena() ) ) : Str{};
+    if ( !root.n )
+    {
+        snprintf( a->notice, sizeof a->notice, g_sim.view.root.n ? "%s runs %s, which is in no folder at or above it." : "%s can't be read yet. %s", file_part( path ), g_sim.view.root.n ? g_sim.view.root.p : g_sim.view.why.p );
+        if ( !a->doc && !a->loading ) doc_start();
+        return true;
+    }
+    if ( !os_same_path( root.p, a->path ) ) doc_open( root.p, remember, "" );
+    a->inside[0] = 0;
+    return true;
+}
+static Str doc_node( const Doc *d ) { return d->package.n ? str_fmt( ui_arena(), "%s.%s", d->package.p, d->name.p ) : d->name; }
+// The simulations there are of the open node, looked up once for each.
+static const Array<Str>& sims_here()
+{
+    SimState *s = &g_sim;
+    const Doc *d = g_app.doc;
+    if ( d && strcmp( s->sims_for, d->path.p ) )
+    {
+        snprintf( s->sims_for, sizeof s->sims_for, "%s", d->path.p );
+        arena_reset( &s->sims_arena );
+        s->sims = d->untitled || !d->root.n || d->library ? Array<Str>{} : sims_of( &s->sims_arena, d->root.p, doc_node( d ) );
+    }
+    return s->sims;
+}
+// One for the open composite: ten seconds at a millisecond a step, with its outputs recorded, or
+// when it has none those of its blocks. It has no file until it is saved.
+static void sim_new()
+{
+    App *a = &g_app;
+    const Doc *d = a->doc;
+    if ( !d || d->library || d->unreadable ) return;
+    Str picks = {};
+    int count = 0;
+    auto pick = [&]( Str at, const Port& p )
+    {
+        if ( count >= 6 || str_has_nocase( p.type, str( "buffer" ) ) || str_has_nocase( p.type, str( "string" ) ) ) return;
+        ++count;
+        picks = str_fmt( ui_arena(), "%s        %s%s%s%s;\n", picks.n ? picks.p : "", at.n ? at.p : "", at.n ? "." : "", p.name.p, p.scalar ? "" : ".**" );
+    };
+    for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].kind == ITEM_OUTPUT && d->items[i].in.count ) { Port p = d->items[i].in[0]; p.name = d->items[i].name; pick( {}, p ); }
+    if ( !count ) for ( int i = 0; i < d->items.count; ++i ) for ( int o = 0; d->items[i].kind == ITEM_BLOCK && o < d->items[i].out.count; ++o ) pick( d->items[i].name, d->items[i].out[o] );
+    char dir[1024], path[1300], name[160];
+    snprintf( dir, sizeof dir, "%s", d->path.p );
+    if ( char *slash = strrchr( dir, '/' ) ) *slash = 0;
+    snprintf( name, sizeof name, "%.140s", d->name.p );
+    for ( int n = 2;; ++n )
+    {
+        snprintf( path, sizeof path, "%s/%s.sim", dir, name );
+        if ( !os_file_stamp( path ) && !file_named( path ) ) break;
+        snprintf( name, sizeof name, "%.140s%d", d->name.p, n );
+    }
+    const Str text = str_fmt( ui_arena(), "sim %s {\n    root: %s;\n\n    step:     1 (ms);\n    solver:   rk4;\n    duration: 10 (s);\n\n    record: {\n%s    }\n}\n", name, doc_node( d ).p, picks.n ? picks.p : "" );
+    sim_use( file_new( path, d->untitled && a->file ? a->file->beside.p : dir, text ) );
+    a->inside[0] = 0;
+}
+// Run what is open. With no simulation open it is the one there is of this composite, or a new one.
+static void sim_run( double until = INFINITY )
+{
+    run_until( until );
+    App *a = &g_app;
+    show_sim_panel();
+    if ( !g_sim.file && a->doc )
+    {
+        const Array<Str>& sims = sims_here();
+        if ( sims.count > 1 ) { snprintf( a->notice, sizeof a->notice, "%s has %d simulations. Pick one in the Simulate panel.", a->doc->name.p, sims.count ); return; }
+        if ( sims.count ) sim_open( str_copy( ui_arena(), sims[0].p, sims[0].n ).p, false );
+        else sim_new();
+    }
+    g_sim.run_due = g_sim.file != nullptr;
+}
+
+// ─── Every frame ─────────────────────────────────────────────────────────────
+
+// Of every text a run could depend on. While it is not `checked`, there is something to do.
+static u64 sim_texts()
+{
+    u64 now = text_stamp( g_sim.file );
+    for ( const WorkFile *f = g_files; f; f = f->next ) now = now * 1099511628211ull + text_stamp( f );
+    return now;
+}
+static void sim_update()
+{
+    SimState *s = &g_sim;
+    if ( SimCheck *c = run_take( &g_run.checked ) )
+    {
+        // Of a simulation that is not open any more, it says nothing.
+        if ( s->file ) { check_free( s->check ); s->check = c; if ( !c->ok && c->log.n ) app_log( 2, "%s", c->log.p ); sim_overlay(); }
+        else check_free( c );
+    }
+    if ( RunData *d = run_take( &g_run.data ) )
+    {
+        if ( !s->file || !s->ran ) { if ( d->done ) data_free( d ); }
+        else
+        {
+            const bool same = s->data && s->data->end == d->end;
+            data_free( s->data );
+            s->data = d;
+            if ( !same ) s->from = s->to = 0;       // the part of the time that was picked stays while values are tried
+        }
+    }
+    if ( !s->file ) return;
+    sim_read();
+    const u64 now = sim_texts();
+    if ( now == s->checked && !s->run_due ) return;
+    if ( canvas_busy() ) return;
+    if ( g_run.busy )
+    {
+        // Another value while it runs, or Run again: that run is of no use any more. If it was waiting
+        // somewhere, the next one goes there and waits too.
+        if ( g_run.phase == RUN_RUNNING && !g_run.stop )
+        {
+            // One in real time catches up to where this one was, and goes on from there with the clock.
+            if ( s->data && !s->data->done ) s->resume = max_of( (double)g_run.from, s->data->rows * s->data->dt );
+            else s->resume = g_run.from;
+            g_run.drop = g_run.stop = true;
+        }
+        g_ui.animating = true;
+        return;
+    }
+    RunJob *job = (RunJob *)calloc( 1, sizeof( RunJob ) );
+    snprintf( job->sim, sizeof job->sim, "%s", s->file->path.p );
+    snprintf( job->stdlib, sizeof job->stdlib, "%s", g_app.stdlib );
+    job->copies = copies_now( &job->arena );
+    job->run = s->run_due;
+    job->ran = s->ran;
+    s->ran = s->ran || s->run_due;
+    g_run.from = s->run_due ? 0 : s->resume;
+    s->resume = INFINITY;           // when it is over, a value that changes shows all of it at once
+    s->run_due = false;
+    s->checked = now;
+    g_run.stop = g_run.drop = false;
+    g_run.phase = RUN_CHECKING;
+    g_run.busy = true;
+    os_thread( runner_thread, job );
+}
+static void sim_quit()
+{
+    g_run.quit = g_run.drop = g_run.stop = true;
+    for ( double end = os_time() + 5; g_run.busy && os_time() < end; ) os_sleep( 0.01 );
+    if ( g_run.dir[0] ) os_temp_clean( g_run.dir );
+}
+static void sim_watch()
+{
+    sim_read();                     // file_check has put what is on the disk in the texts already
+}
+// The composite got its name and package when it was saved, and the simulation names it.
+static void sim_renamed( Str from, Str to, WorkFile *model )
+{
+    SimState *s = &g_sim;
+    s->sims_for[0] = 0;
+    Str text;
+    if ( !s->file || !str_eq( s->view.root, from ) || !edit_sim_root( &s->file->arena, s->file->text, to, &text ) ) return;
+    s->file->text = text;
+    if ( !s->file->untitled ) return;
+    s->file->saved = text;
+    // It is offered beside its model from now on.
+    char path[1100];
+    snprintf( path, sizeof path, "%s", model->path.p );
+    if ( char *dot = strrchr( path, '.' ) ) snprintf( dot, 8, ".sim" );
+    if ( os_file_stamp( path ) || file_named( path ) ) return;
+    s->file->path = str_copy( &s->file->arena, path, (int)strlen( path ) );
+    if ( char *slash = strrchr( path, '/' ) ) *slash = 0;
+    s->file->beside = str_copy( &s->file->arena, path, (int)strlen( path ) );
+}
+static bool save_sim_first( WorkFile *f )
+{
+    App *a = &g_app;
+    char picked[1024], path[1024];
+    auto refuse = [&]( Str why ) { snprintf( a->notice, sizeof a->notice, "%s Not saved.", why.p ); return false; };
+    if ( f == g_sim.file && !g_sim.view.root.n ) return refuse( str( "The simulation has no node to run." ) );
+    if ( f == g_sim.file && g_sim.view.root.n > 9 && !memcmp( g_sim.view.root.p, "untitled.", 9 ) ) return refuse( str( "Save the model first: the simulation names it." ) );
+    if ( !os_save_dialog( f->beside.p, stem_of( f->path ).p, picked, sizeof picked, true ) ) return false;
+    os_full_path( picked, path, sizeof path );
+    const size_t n = strlen( path );
+    const Str name = stem_of( str( path ) );
+    if ( n < 5 || strcmp( path + n - 4, ".sim" ) || !edit::is_name( name.p ) ) return refuse( str_fmt( ui_arena(), "The simulation is named after its file, so \"%s\" won't do: letters, digits and _ only, then .sim.", file_part( path ) ) );
+    if ( WorkFile *other = file_named( path ); other && other != f ) return refuse( str_fmt( ui_arena(), "%s is open here already. Pick another name.", file_part( path ) ) );
+    if ( f == g_sim.file && !sim_root_file( ui_arena(), path, g_sim.view.root, a->stdlib, copies_now( ui_arena() ) ).n ) return refuse( str_fmt( ui_arena(), "%s is not found from there. Pick a folder in its project.", g_sim.view.root.p ) );
+    Str text = f->text;
+    if ( !str_eq( name, stem_of( f->path ) ) && !edit_sim_name( &f->arena, f->text, name, &text ) ) return refuse( str( "It could not be renamed." ) );
+    // Its settings file goes along when that has no file yet either.
+    WorkFile *with = f == g_sim.file ? g_sim.settings : nullptr;
+    char beside[1024];
+    snprintf( beside, sizeof beside, "%s", path );
+    if ( char *slash = strrchr( beside, '/' ) ) *slash = 0;
+    if ( with && !with->stamp )
+    {
+        // And under the same name.
+        const Str to = str_fmt( &with->arena, "%s/%s.settings", beside, name.p );
+        if ( !edit_sim_entry( &f->arena, text, "settings", str_fmt( ui_arena(), "\"%s\"", file_part( to.p ) ), &text ) ) return refuse( str( "It could not be renamed." ) );
+        if ( WorkFile *other = file_named( to.p ); ( other && other != with ) || os_file_stamp( to.p ) ) return refuse( str_fmt( ui_arena(), "There is a %s in that folder already, and this one has another.", file_part( to.p ) ) );
+        with->path = to;
+    }
+    if ( !os_replace_file( path, text.p, (size_t)text.n ) ) return refuse( str_fmt( ui_arena(), "Couldn't write %s. The folder may be read-only.", path ) );
+    f->text = f->saved = text;
+    f->path = str_copy( &f->arena, path, (int)strlen( path ) );
+    f->stamp = os_file_stamp( path );
+    f->untitled = false;
+    g_sim.seen = 0;
+    g_sim.sims_for[0] = 0;
+    app_log( 0, "saved %s", path );
+    return true;
+}
+
+// ─── Values given for the run ────────────────────────────────────────────────
+
+static const SimSlot *sim_slot( Str path )
+{
+    const SimCheck *c = g_sim.check;
+    for ( int i = 0; c && i < c->slots.count; ++i ) if ( str_eq( c->slots[i].path, path ) ) return &c->slots[i];
+    return nullptr;
+}
+static Str with_unit( Str value, Str unit ) { return unit.n ? str_fmt( ui_arena(), "%s %s", value.p, unit.p ) : value; }
+// Marks the settings in the drawing that the simulation gives another value.
+static void sim_overlay()
+{
+    App *a = &g_app;
+    Doc *d = a->doc;
+    if ( !d ) return;
+    const SimView& v = g_sim.view;
+    const bool in_it = g_sim.file && a->inside[0] != '?';
+    for ( int i = 0; i < d->items.count; ++i )
+        for ( int k = 0; k < d->items[i].slots.count; ++k )
+        {
+            const Item& it = d->items[i];
+            Port *p = &d->items[i].slots.v[k];
+            p->over = p->over_note = {};
+            if ( !in_it || it.kind != ITEM_BLOCK || it.whole ) continue;
+            const Str path = str_fmt( ui_arena(), "%s%s%s.%s", a->inside, a->inside[0] ? "." : "", it.name.p, p->name.p );
+            for ( int n = 0; n < v.values.count; ++n )
+            {
+                const SimValue& s = v.values[n];
+                if ( s.path.n < path.n || memcmp( s.path.p, path.p, path.n ) || ( s.path.n > path.n && s.path.p[path.n] != '.' ) ) continue;
+                const SimSlot *slot = sim_slot( s.path );
+                const char *field = s.path.n > path.n ? s.path.p + path.n + 1 : "";
+                const Str bare = value_bare( s.value ), one = str_fmt( ui_arena(), "%s%s%.*s", field, *field ? " " : "", (int)strcspn( bare.p, *bare.p == '"' ? "" : " " ), bare.p );
+                p->over = p->over.n ? str_fmt( &d->arena, "%s, %s", p->over.p, one.p ) : str_copy( &d->arena, one.p, one.n );
+                p->over_note = str_fmt( &d->arena, "%s%s%s%s is %s for this run, from %s.%s%s%s", p->over_note.n ? p->over_note.p : "", p->over_note.n ? " " : "", *field ? "." : "", *field ? field : "It", bare.p,
+                                        file_part( ( s.in_root ? g_sim.file : g_sim.settings )->path.p ), slot && slot->model.n ? " The model has " : "", slot && slot->model.n ? slot->model.p : "", slot && slot->model.n ? "." : "" );
+            }
+        }
+}
+// Puts it in the file it belongs in, making that file when there is none. False, and nothing changed, when it does not read.
+static bool sim_set( Str path, const char *typed )
+{
+    SimState *s = &g_sim;
+    const SimValue *had = nullptr;
+    for ( int i = 0; i < s->view.values.count; ++i ) if ( str_eq( s->view.values[i].path, path ) ) had = &s->view.values[i];
+    const SimSlot *slot = sim_slot( path );
+    const bool in_root = had && had->in_root, detach = slot ? slot->linked : had && had->detach;
+    if ( !had && !*typed ) return true;
+    if ( !in_root && !s->settings )
+    {
+        if ( s->view.settings.n ) { snprintf( g_app.notice, sizeof g_app.notice, "%s, which the simulation names, can't be read.", s->view.settings.p ); return false; }
+        char stem[1024], file[1200];
+        snprintf( stem, sizeof stem, "%s", s->file->path.p );
+        if ( char *dot = strrchr( stem, '.' ) ) *dot = 0;
+        snprintf( file, sizeof file, "%s.settings", stem );
+        for ( int n = 2; os_file_stamp( file ) || file_named( file ); ++n ) snprintf( file, sizeof file, "%s%d.settings", stem, n );
+        Str text;
+        if ( !edit_sim_entry( &s->file->arena, s->file->text, "settings", str_fmt( ui_arena(), "\"%s\"", file_part( file ) ), &text ) ) return false;
+        s->settings = file_make( file, str( "// Values for one simulation, in place of those that the model has.\n\n" ) );
+        file_change( s->file, EDIT_MODEL, text, {}, str( "giving the simulation a settings file" ) );
+    }
+    WorkFile *f = in_root ? s->file : s->settings;
+    Str text;
+    if ( !edit_run_value( &f->arena, f->text, in_root, path, value_typed( typed ), detach, &text ) ) return false;
+    if ( str_eq( text, f->text ) ) return true;
+    file_change( f, EDIT_MODEL, text, {}, *typed ? str_fmt( &f->arena, "%s to %s for the run", path.p, typed ) : str_fmt( &f->arena, "taking %s off the run's values", path.p ) );
+    return true;
+}
+static bool sim_set_entry( const char *key, const char *typed )
+{
+    WorkFile *f = g_sim.file;
+    Str text;
+    if ( !*typed || !edit_sim_entry( &f->arena, f->text, key, value_typed( typed ), &text ) ) return false;
+    if ( !str_eq( text, f->text ) ) file_change( f, EDIT_MODEL, text, {}, str_fmt( &f->arena, "the %s to %s", key, typed ) );
+    return true;
+}
+static void sim_pick( Str path, bool add )
+{
+    WorkFile *f = g_sim.file;
+    Str text;
+    if ( edit_pick( &f->arena, f->text, path, add, &text ) ) file_change( f, EDIT_MODEL, text, {}, str_fmt( &f->arena, add ? "recording %s" : "not recording %s", path.p ) );
+    else snprintf( g_app.notice, sizeof g_app.notice, "%s could not be %s here.", path.p, add ? "added" : "taken out" );
+}
+
+// ─── The panel ───────────────────────────────────────────────────────────────
+
+static Box *small_label( Str s, Color c, float pad = 0 ) { Box *b = ui_label( s, c, pad ); b->font_size = S( T().small_size ); return b; }
+static void sim_section( const char *title, Str beside, float width )
+{
+    ui_gap( S( 8 ) );
+    ui_push( ui_box( 0, px( width ), px( S( T().row_height ) ) ) );
+    Box *b = small_label( str( title ), T().text_muted );
+    b->font = FONT_BOLD;
+    if ( beside.n ) { ui_space( S( 10 ) ); small_label( beside, T().text_muted ); }
+    ui_pop();
+}
+static TextField g_sim_field;
+static void begin_sim_edit( u64 of, Str now )
+{
+    g_sim.editing = of;
+    g_sim_field = {};
+    g_ui.focus = ui_key( "sim value" );
+    g_ui.caret = now.n;
+    g_ui.all = now.n > 0;
+}
+// A value that a click makes a field of. Returns what was typed, once.
+static const char *sim_value_cell( u64 of, Str now, Color color, float width )
+{
+    SimState *s = &g_sim;
+    if ( s->editing != of )
+    {
+        Box *b = ui_box( BOX_CLICK | BOX_HOT | BOX_CLIP, px( width ), px( S( T().row_height ) ), of );
+        b->text = now;
+        b->color = color;
+        b->pad = S( 7 );
+        b->radius = S( T().ui_radius );
+        const Signal sig = ui_signal( b );
+        if ( sig.hover ) { g_ui.cursor = CURSOR_TEXT; tip_line( TONE_PLAIN, str( "Click to change it. It runs again at once" ) ); }
+        if ( sig.clicked ) begin_sim_edit( of, now );
+        return nullptr;
+    }
+    const bool done = text_field( &g_sim_field, "sim value", of, now.p ? now.p : "", {}, "a value", width );
+    if ( done ) { s->editing = 0; return g_sim_field.text; }
+    if ( g_ui.focus != ui_key( "sim value" ) ) s->editing = 0;
+    return nullptr;
+}
+// Part of a name, and below it what has that in it. Returns the one that was picked.
+static Str sim_finder( const char *id, char *typed, int cap, const char *hint, const Array<Str>& names, float width )
+{
+    Str picked = {};
+    ui_push( ui_box( 0, px( width ), sum_size() ) );
+    ui_field( id, typed, cap, hint );
+    ui_pop();
+    if ( !typed[0] ) return picked;
+    bool enter = false;
+    for ( int i = 0; g_ui.focus == ui_key( id ) && i < os_event_count(); ++i ) enter |= os_event( i )->kind == EV_KEY && os_event( i )->key == KEY_ENTER;
+    const int MOST = 8;
+    int shown = 0, more = 0;
+    for ( int i = 0; i < names.count; ++i )
+    {
+        if ( !str_has_nocase( names[i], str( typed ) ) ) continue;
+        if ( shown == MOST ) { ++more; continue; }
+        Box *b = ui_box( BOX_CLICK | BOX_HOT, px( width ), px( S( T().row_height - 2 ) ), ui_key( names[i].p, ui_key( id ) ) );
+        b->text = names[i];
+        b->pad = S( 7 );
+        b->radius = S( T().ui_radius );
+        if ( !shown ) b->fill = color_fade( T().accent, 0.14f );
+        if ( ui_signal( b ).clicked || ( enter && !shown ) ) picked = names[i];
+        ++shown;
+    }
+    if ( !shown ) small_label( str( "Nothing has that in its name." ), T().warn, S( 7 ) );
+    if ( more ) small_label( str_fmt( ui_arena(), "and %d more", more ), T().text_muted, S( 7 ) );
+    if ( picked.n ) typed[0] = 0;
+    return picked;
+}
+// The problem the compiler has with one line of a file, of those it wrote "(name:line)" behind.
+static bool problem_at( Str problem, const WorkFile *f, int line ) { return f && strstr( problem.p, str_fmt( ui_arena(), "(%s:%d)", file_part( f->path.p ), line ).p ) != nullptr; }
+
+static void sim_values( float width )
+{
+    SimState *s = &g_sim;
+    const SimView& v = s->view;
+    Str beside = {};
+    if ( v.settings.n )
+    {
+        const int others = s->check ? s->check->shared_by : 0;
+        beside = str_fmt( ui_arena(), "%s%s", v.settings.p, s->settings && file_dirty( s->settings ) ? " *" : "" );
+        if ( others > 1 ) beside = str_fmt( ui_arena(), "%s   shared by %d sims", beside.p, others );
+        if ( !s->settings ) beside = str_fmt( ui_arena(), "%s can't be read", beside.p );
+    }
+    sim_section( "VALUES FOR THIS RUN", beside, width );
+    const float cell = floorf( width * 0.36f ), off = S( 26 );
+    for ( int i = 0; i < v.values.count; ++i )
+    {
+        const SimValue& one = v.values[i];
+        const SimSlot *slot = sim_slot( one.path );
+        const u64 key = ui_key( one.path.p, ui_key( "sim value of" ) );
+        if ( s->edit_next && !strcmp( s->edit_path, one.path.p ) ) { s->edit_next = false; begin_sim_edit( key, value_bare( one.value ) ); }
+        const WorkFile *f = one.in_root ? s->file : s->settings;
+        Str bad = {};
+        for ( int p = 0; s->check && p < s->check->problems.count; ++p ) if ( problem_at( s->check->problems[p], f, one.line ) ) bad = s->check->problems[p];
+        ui_push( ui_box( 0, px( width ), px( S( T().row_height + 2 ) ) ) );
+        Box *name = ui_box( BOX_CLIP, px( width - cell - off ), px( S( T().row_height ) ) );
+        name->text = one.path;
+        name->pad = S( 2 );
+        const char *typed = sim_value_cell( key, value_bare( one.value ), bad.n ? T().warn : T().text_value, cell );
+        if ( typed && *typed && !sim_set( one.path, typed ) ) snprintf( g_app.notice, sizeof g_app.notice, "%s stays as it was. %s", one.path.p, value_unread( typed ) );
+        Box *x = ui_box( BOX_CLICK | BOX_HOT | BOX_CENTER, px( off ), px( S( T().row_height ) ), ui_key( one.path.p, ui_key( "sim value off" ) ) );
+        x->text = str( "x" );
+        x->color = T().text_muted;
+        const Signal sig = ui_signal( x );
+        if ( sig.hover ) tip_line( TONE_PLAIN, str( "Take it out, so that the model's own value counts" ) );
+        const bool out = sig.clicked;
+        ui_pop();
+        if ( bad.n ) { ui_push( ui_box( BOX_COLUMN, px( width ), sum_size() ) ); ui_prose( bad, width - S( 8 ), T().warn, S( T().small_size ) ); ui_pop(); }
+        else if ( slot && slot->follows.n )     small_label( str_fmt( ui_arena(), "cut off from %s; the model has %s", slot->follows.p, slot->model.n ? slot->model.p : "none" ), T().text_muted, S( 14 ) );
+        else if ( slot && slot->model.n )       small_label( str_fmt( ui_arena(), "the model has %s", with_unit( slot->model, slot->unit ).p ), T().text_muted, S( 14 ) );
+        if ( out ) { sim_set( one.path, "" ); break; }
+    }
+    if ( !s->check || !s->check->slots.count ) return;
+    Array<Str> names = {};
+    for ( int i = 0; s->add_value[0] && i < s->check->slots.count; ++i )
+    {
+        bool there = s->check->slots[i].structural;
+        for ( int k = 0; k < v.values.count; ++k ) there |= str_eq( v.values[k].path, s->check->slots[i].path );
+        if ( !there ) push( ui_arena(), &names, s->check->slots[i].path );
+    }
+    if ( const Str picked = sim_finder( "add a run value", s->add_value, sizeof s->add_value, "Add a value: part of a setting's name", names, width ); picked.n )
+    {
+        // With the value it has now, to be typed over.
+        const SimSlot *slot = sim_slot( picked );
+        if ( sim_set( picked, with_unit( slot->value, slot->unit ).p ) ) { snprintf( s->edit_path, sizeof s->edit_path, "%s", picked.p ); s->edit_next = true; }
+    }
+}
+static void sim_records( float width )
+{
+    SimState *s = &g_sim;
+    const SimView& v = s->view;
+    sim_section( "RECORDED", s->check && s->check->picked.count ? str_fmt( ui_arena(), "%d curve%s", s->check->picked.count, s->check->picked.count == 1 ? "" : "s" ) : Str{}, width );
+    const float off = S( 26 );
+    for ( int i = 0; i < v.picks.count; ++i )
+    {
+        const SimPick& p = v.picks[i];
+        ui_push( ui_box( 0, px( width ), px( S( T().row_height - 2 ) ) ) );
+        Box *name = ui_box( BOX_CLIP, px( width - off ), px( S( T().row_height - 2 ) ) );
+        name->text = p.remove ? str_fmt( ui_arena(), "not %s", p.path.p ) : p.path;
+        name->pad = S( 2 );
+        bool out = false;
+        if ( !p.remove && !p.in_settings )
+        {
+            Box *x = ui_box( BOX_CLICK | BOX_HOT | BOX_CENTER, px( off ), px( S( T().row_height - 2 ) ), ui_key( p.path.p, ui_key( "sim pick off" ) ) );
+            x->text = str( "x" );
+            x->color = T().text_muted;
+            const Signal sig = ui_signal( x );
+            if ( sig.hover ) tip_line( TONE_PLAIN, str( "Stop recording it" ) );
+            out = sig.clicked;
+        }
+        ui_pop();
+        if ( out ) { sim_pick( p.path, false ); break; }
+    }
+    if ( !s->check || !s->check->channels.count ) return;
+    Array<Str> names = {};
+    for ( int i = 0; s->add_pick[0] && i < s->check->channels.count; ++i )
+    {
+        bool there = false;
+        for ( int k = 0; k < s->check->picked.count; ++k ) there |= str_eq( s->check->picked[k], s->check->channels[i].path );
+        if ( !there ) push( ui_arena(), &names, s->check->channels[i].path );
+    }
+    if ( const Str picked = sim_finder( "add a channel", s->add_pick, sizeof s->add_pick, "Add a curve: part of an output's name", names, width ); picked.n ) sim_pick( picked, true );
+}
+static void sim_setup( float width )
+{
+    SimState *s = &g_sim;
+    const SimView& v = s->view;
+    ui_push( ui_box( 0, px( width ), px( S( T().row_height + 4 ) ) ) );
+    Box *name = ui_label( str_fmt( ui_arena(), "%s%s", s->file->untitled ? v.name.p : file_part( s->file->path.p ), file_dirty( s->file ) ? " *" : "" ), T().text, S( 2 ) );
+    name->font = FONT_BOLD;
+    if ( s->file->untitled ) small_label( str( "not saved" ), T().text_muted, S( 6 ) );
+    else small_label( str_fmt( ui_arena(), "runs %s", v.root.p ), T().text_muted, S( 6 ) );
+    ui_fill();
+    if ( s->file->untitled && ui_button( "Save as", "Asks for its name and folder" ) ) save( s->file );
+    if ( ui_button( "Close", "Leaves the simulation. What has changed in it stays, and is asked about at the end" ) ) { ui_pop(); sim_close(); return; }
+    ui_pop();
+    if ( v.why.n ) { ui_prose( v.why, width, T().warn ); if ( !v.ok ) return; }
+    const char *keys[3] = { "duration", "step", "solver" };
+    const Str now[3] = { value_bare( v.duration ), value_bare( v.step ), v.solver };
+    ui_push( ui_box( 0, px( width ), px( S( T().row_height + 4 ) ) ) );
+    for ( int i = 0; i < 3; ++i )
+    {
+        small_label( str( keys[i] ), T().text_muted, S( 2 ) );
+        if ( i == 2 )
+        {
+            if ( ui_button( now[i].p, "Euler, RK2 or RK4: click for the next" ) ) sim_set_entry( "solver", str_eq( v.solver, str( "rk4" ) ) ? "euler" : str_eq( v.solver, str( "euler" ) ) ? "rk2" : "rk4" );
+            continue;
+        }
+        const char *typed = sim_value_cell( ui_key( keys[i], ui_key( "sim entry" ) ), now[i], T().text_value, floorf( width * 0.18f ) );
+        if ( typed && !sim_set_entry( keys[i], typed ) ) snprintf( g_app.notice, sizeof g_app.notice, "The %s stays as it was. It is a time, like 20 s or 1 ms.", keys[i] );
+        ui_space( S( 6 ) );
+    }
+    ui_pop();
+    for ( int i = 0, shown = 0; s->check && i < s->check->problems.count && shown < 6; ++i )
+    {
+        // One about a value is said below the value.
+        bool below = false;
+        for ( int k = 0; k < v.values.count; ++k ) below |= problem_at( s->check->problems[i], v.values[k].in_root ? s->file : s->settings, v.values[k].line );
+        if ( below ) continue;
+        if ( !shown++ ) ui_gap( S( 4 ) );
+        ui_prose( s->check->problems[i], width, T().warn, S( T().small_size ) );
+    }
+    for ( int i = 0; s->check && i < min_of( s->check->notes.count, 4 ); ++i ) ui_prose( s->check->notes[i], width, T().text_muted, S( T().small_size ) );
+    sim_values( width );
+    sim_records( width );
+    ui_gap( S( 8 ) );
+}
+// With none open: the ones there are, and a new one.
+static void sim_none( float width )
+{
+    App *a = &g_app;
+    if ( !a->doc ) return;
+    const Array<Str>& sims = sims_here();
+    ui_gap( S( 4 ) );
+    if ( a->doc->library ) { ui_prose( str( "Open a model of your own to run it. The library's nodes run inside one." ), width, T().text_muted ); return; }
+    ui_prose( sims.count ? str_fmt( ui_arena(), "%s has %s. Open one, or make another.", a->doc->name.p, sims.count == 1 ? "a simulation" : "simulations" )
+                         : str_fmt( ui_arena(), "%s has no simulation yet. Run makes one: 10 s at 1 ms a step.", a->doc->name.p ), width, T().text_muted );
+    ui_gap( S( 4 ) );
+    Str open = {};
+    for ( int i = 0; i < sims.count; ++i )
+    {
+        Box *b = ui_box( BOX_CLICK | BOX_HOT, px( width ), px( S( T().row_height ) ), ui_key( sims[i].p, ui_key( "sim file" ) ) );
+        b->text = str( file_part( sims[i].p ) );
+        b->color = T().accent;
+        b->pad = S( 7 );
+        b->radius = S( T().ui_radius );
+        if ( ui_signal( b ).clicked ) open = sims[i];
+    }
+    ui_push( ui_box( 0, px( width ), px( S( T().row_height + 6 ) ) ) );
+    if ( ui_button( "New simulation", "10 s at 1 ms a step. It gets its file when it is saved" ) ) sim_new();
+    ui_pop();
+    if ( open.n ) sim_open( str_copy( ui_arena(), open.p, open.n ).p, true );
+}
+// In the toolbar: always the same button, whatever is open.
+static void run_button()
+{
+    App *a = &g_app;
+    const bool on = g_run.busy && g_run.phase >= RUN_BUILDING, can = a->doc && !a->doc->library && !a->doc->unreadable;
+    Box *b = ui_box( on || can || g_sim.file ? BOX_CLICK | BOX_HOT | BOX_CENTER : BOX_CENTER, px( S( 58 ) ), px( S( T().row_height ) ), ui_key( "run", g_ui.top->key ) );
+    // One that is over in a moment does not flash up as another button.
+    const bool running = g_run.busy && g_run.phase == RUN_RUNNING, paused = running && g_run.paused, stop = running && ( paused || os_time() - g_run.began > 0.2 );
+    b->text = str( stop ? "Stop" : "Run" );
+    b->font = FONT_BOLD;
+    b->radius = S( T().ui_radius );
+    b->fill = color_fade( stop ? T().warn : T().wire_out, on && !running ? 0.12f : 0.26f );
+    if ( !( b->flags & BOX_CLICK ) ) { b->fill = 0; b->color = color_fade( T().text_muted, 0.5f ); }
+    const Signal s = ui_signal( b );
+    if ( s.hover ) tip_line( TONE_PLAIN, str( stop ? "End the run here" : "Ctrl+R: run the simulation. After that, a value that changes runs it again" ) );
+    if ( s.clicked && stop ) g_run.stop = true;
+    else if ( s.clicked && !on ) sim_run();
+    const RunData *d = g_sim.data;
+    if ( ui_button( paused ? "Continue" : "Pause", paused ? "Go on from here" : "Hold the run where it is", false, stop ) ) run_until( paused ? INFINITY : -1 );
+    if ( ui_button( "Real time", "On: a second of the model takes a second, and the curves grow as it goes. Off: as fast as it can. Also while it runs", g_run.paced ) )
+    {
+        g_run.paced = !g_run.paced;
+        ++g_run.asked;
+        state_save();
+    }
+    if ( ui_button( "Step", "On by one row of the curves, and wait there. With nothing running, it begins a run that waits at the start", false, paused || ( !on && ( can || g_sim.file ) ) ) )
+    {
+        if ( paused && d ) run_until( d->rows * d->dt );
+        else sim_run( 0 );
+    }
+    ui_space( S( 6 ) );
+    if ( paused && d ) small_label( str_fmt( ui_arena(), "paused at %.6g s", max_of( d->rows - 1, 0 ) * d->dt ), T().accent );
+    else if ( on )
+    {
+        if ( stop && g_run.paced && d && !d->done )
+        {
+            small_label( str_fmt( ui_arena(), "%.1f s", max_of( d->rows - 1, 0 ) * d->dt ), T().accent );
+            if ( g_run.late > 0.1 ) small_label( str_fmt( ui_arena(), "   %.1f s behind", g_run.late ), T().warn );
+        }
+        else if ( stop || !running ) small_label( str( stop ? "Running" : "Building" ), T().text_muted );
+        g_ui.animating = true;
+    }
+    else if ( g_sim.file && g_sim.ran && g_run.stale ) small_label( str( "changed since the last run" ), T().warn );
+    else if ( d && d->done && !d->failed.n && d->rows ) small_label( str_fmt( ui_arena(), "%.3g s in %.2g s", ( d->rows - 1 ) * d->dt, d->took ), T().text_muted );
+}
+static void sim_panel( float width )
+{
+    SimState *s = &g_sim;
+    // Two columns: across the bottom there is room for both, at a side they go one above the other.
+    const float pad = S( T().pad );
+    const bool wide = g_app.panels[PANEL_SIM].side == SIDE_BOTTOM;
+    const float left = wide ? clamp_of( floorf( width * 0.36f ), S( 300 ), S( 520 ) ) : width;
+    ui_push( ui_box( wide ? 0 : BOX_COLUMN, fill(), fill() ) );
+    Box *list = ui_box( BOX_COLUMN | BOX_SCROLL | BOX_CLIP, wide ? px( left ) : fill(), wide ? fill() : pct( 0.5f ), ui_key( "sim setup" ) );
+    list->pad = pad;
+    ui_push( list );
+    const float inner = left - 2 * pad - S( 6 );
+    if ( s->file ) sim_setup( inner );
+    else sim_none( inner );
+    ui_pop();
+    ui_box( 0, wide ? px( max_of( 1.f, S( 1 ) ) ) : fill(), wide ? fill() : px( max_of( 1.f, S( 1 ) ) ) )->fill = T().panel_line;
+    curves_panel( wide ? width - left : width );
+    ui_pop();
+}

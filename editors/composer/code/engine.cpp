@@ -1,0 +1,15 @@
+// sec, from its lexer to its code generator, as one translation unit of its own: it changes seldom,
+// so a build of the composer that finds it compiled already leaves it as it is.
+#include "../../../src/diag.cpp"
+#include "../../../src/doc.cpp"
+#include "../../../src/dump.cpp"
+#include "../../../src/lexer.cpp"
+#include "../../../src/parser.cpp"
+#include "../../../src/units.cpp"
+#include "../../../src/resolve.cpp"
+#include "../../../src/elaborate.cpp"
+#include "../../../src/schedule.cpp"
+#include "../../../src/emit.cpp"
+#include "../../../src/runtime_src.cpp"
+#include "../../../src/serve_src.cpp"
+#include "../../../src/topology_page.cpp"

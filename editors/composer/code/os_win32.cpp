@@ -8,6 +8,8 @@
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <fcntl.h>
+#include <io.h>
 
 struct OS_State
 {
@@ -333,7 +335,7 @@ bool os_open_dialog( char *out, int cap )
     OPENFILENAMEW o = {};
     o.lStructSize = sizeof o;
     o.hwndOwner   = g_os.window;
-    o.lpstrFilter = L"Model files (*.se)\0*.se\0All files\0*.*\0";
+    o.lpstrFilter = L"Models and simulations (*.se, *.sim)\0*.se;*.sim\0All files\0*.*\0";
     o.lpstrFile   = path;
     o.nMaxFile    = 1024;
     o.Flags       = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
@@ -341,7 +343,7 @@ bool os_open_dialog( char *out, int cap )
     to_utf8( path, out, cap );
     return true;
 }
-bool os_save_dialog( const char *dir, const char *name, char *out, int cap )
+bool os_save_dialog( const char *dir, const char *name, char *out, int cap, bool sim )
 {
     if ( g_os.fake_input ) { snprintf( out, cap, "%s", g_os.fake_save ); return out[0] != 0; }
     wchar_t path[1024] = L"", in[1024] = L"";
@@ -351,8 +353,8 @@ bool os_save_dialog( const char *dir, const char *name, char *out, int cap )
     OPENFILENAMEW o = {};
     o.lStructSize = sizeof o;
     o.hwndOwner   = g_os.window;
-    o.lpstrFilter = L"Model files (*.se)\0*.se\0";
-    o.lpstrDefExt = L"se";
+    o.lpstrFilter = sim ? L"Simulations (*.sim)\0*.sim\0" : L"Model files (*.se)\0*.se\0";
+    o.lpstrDefExt = sim ? L"sim" : L"se";
     o.lpstrFile   = path;
     o.nMaxFile    = 1024;
     o.lpstrInitialDir = in[0] ? in : nullptr;
@@ -401,6 +403,173 @@ void os_thread( ThreadFn *fn, void *arg )
     t->arg = arg;
     if ( HANDLE h = CreateThread( nullptr, 8 << 20, thread_main, t, 0, nullptr ) ) CloseHandle( h );
 }
+// ─── Other programs ──────────────────────────────────────────────────────────
+
+int os_run( const char *command, const char *dir, void *env, volatile bool *stop, OutputFn *fn, void *user, TellFn *tell )
+{
+    wchar_t *line = (wchar_t *)calloc( 32768, sizeof( wchar_t ) ), in[1024];
+    to_wide( command, line, 32768 );
+    to_wide( dir, in, 1024 );
+    SECURITY_ATTRIBUTES share = { sizeof share, nullptr, TRUE };
+    HANDLE read = nullptr, write = nullptr, told = nullptr, telling = nullptr;
+    // In a job, so that what it starts itself ends with it, and all of it with the composer.
+    HANDLE job = CreateJobObjectW( nullptr, nullptr );
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {};
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject( job, JobObjectExtendedLimitInformation, &limit, sizeof limit );
+    STARTUPINFOW start = {};
+    start.cb = sizeof start;
+    PROCESS_INFORMATION p = {};
+    BOOL ok = CreatePipe( &read, &write, &share, 1 << 20 );
+    if ( ok && tell && ( ok = CreatePipe( &told, &telling, &share, 1 << 20 ) ) != 0 ) SetHandleInformation( telling, HANDLE_FLAG_INHERIT, 0 );
+    if ( ok )
+    {
+        SetHandleInformation( read, HANDLE_FLAG_INHERIT, 0 );
+        start.hStdInput = told;
+        start.dwFlags = STARTF_USESTDHANDLES;
+        start.hStdOutput = start.hStdError = write;
+        ok = CreateProcessW( nullptr, line, nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env, in, &start, &p );
+    }
+    free( line );
+    if ( write ) CloseHandle( write );
+    if ( told ) CloseHandle( told );
+    if ( !ok ) { if ( telling ) CloseHandle( telling ); if ( read ) CloseHandle( read ); CloseHandle( job ); return OS_NO_START; }
+    AssignProcessToJobObject( job, p.hProcess );
+    ResumeThread( p.hThread );
+    char *buf = (char *)malloc( 1 << 16 );
+    DWORD code = 0;
+    bool stopped = false;
+    for ( ;; )
+    {
+        if ( stop && *stop ) { stopped = true; break; }
+        // It reads all it is told at the start before it says anything, so neither waits for the other.
+        if ( const Str say = tell ? tell( user ) : Str{}; say.n ) { DWORD sent = 0; WriteFile( telling, say.p, (DWORD)say.n, &sent, nullptr ); }
+        DWORD waiting = 0, got = 0;
+        const bool open = PeekNamedPipe( read, nullptr, 0, nullptr, &waiting, nullptr ) != 0;
+        if ( waiting && ReadFile( read, buf, min_of( waiting, (DWORD)1 << 16 ), &got, nullptr ) && got ) { fn( user, buf, (int)got ); continue; }
+        if ( !open || WaitForSingleObject( p.hProcess, 1 ) == WAIT_OBJECT_0 )
+        {
+            // Whatever it wrote just before it ended.
+            while ( PeekNamedPipe( read, nullptr, 0, nullptr, &waiting, nullptr ) && waiting && ReadFile( read, buf, min_of( waiting, (DWORD)1 << 16 ), &got, nullptr ) && got ) fn( user, buf, (int)got );
+            if ( WaitForSingleObject( p.hProcess, 1 ) == WAIT_OBJECT_0 ) break;
+        }
+    }
+    if ( stopped ) { TerminateJobObject( job, 1 ); WaitForSingleObject( p.hProcess, 2000 ); }
+    GetExitCodeProcess( p.hProcess, &code );
+    free( buf );
+    CloseHandle( read );
+    if ( telling ) CloseHandle( telling );
+    CloseHandle( p.hThread );
+    CloseHandle( p.hProcess );
+    CloseHandle( job );
+    return stopped ? OS_STOPPED : (int)code;
+}
+struct Gather { Arena arena; Array<char> all; };
+static void gather( void *user, const char *p, int n ) { Gather *g = (Gather *)user; for ( int i = 0; i < n; ++i ) push( &g->arena, &g->all, p[i] ); }
+void *os_compiler()
+{
+    static wchar_t *found;          // one thread at a time asks, the one that builds
+    if ( found ) return found;
+    wchar_t at[1024];
+    char tool[1100], command[2400];
+    if ( SearchPathW( nullptr, L"cl.exe", nullptr, 1024, at, nullptr ) && GetEnvironmentVariableW( L"INCLUDE", nullptr, 0 ) )
+    {
+        // Started from a developer's prompt, which has it all.
+        const wchar_t *env = GetEnvironmentStringsW();
+        size_t n = 0;
+        while ( env[n] || env[n + 1] ) ++n;
+        found = (wchar_t *)calloc( n + 2, sizeof( wchar_t ) );
+        memcpy( found, env, ( n + 2 ) * sizeof( wchar_t ) );
+        return found;
+    }
+    if ( !ExpandEnvironmentStringsW( L"%ProgramFiles(x86)%\\Microsoft Visual Studio\\Installer\\vswhere.exe", at, 1024 ) ) return nullptr;
+    to_utf8( at, tool, sizeof tool );
+    if ( !os_file_stamp( tool ) ) return nullptr;
+    Gather where = {}, vars = {};
+    snprintf( command, sizeof command, "\"%s\" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath -utf8", tool );
+    os_run( command, "C:/", nullptr, nullptr, gather, &where );
+    push( &where.arena, &where.all, (char)0 );
+    where.all.v[strcspn( where.all.v, "\r\n" )] = 0;
+    if ( where.all.v[0] )
+    {
+        // `/u` has cmd's own commands, `set` among them, write UTF-16.
+        snprintf( command, sizeof command, "cmd /u /d /s /c \"call \"%s\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul 2>&1 && set\"", where.all.v );
+        if ( os_run( command, "C:/", nullptr, nullptr, gather, &vars ) == 0 && vars.all.count > 100 )
+        {
+            const wchar_t *w = (const wchar_t *)vars.all.v;
+            const int n = vars.all.count / 2;
+            wchar_t *env = (wchar_t *)calloc( (size_t)n + 2, sizeof( wchar_t ) );
+            int to = 0;
+            for ( int i = 0; i < n; ++i )
+            {
+                if ( w[i] == L'\r' ) continue;
+                if ( w[i] == L'\n' ) { if ( to && env[to - 1] ) env[to++] = 0; continue; }
+                env[to++] = w[i];
+            }
+            found = env;
+        }
+    }
+    arena_free( &where.arena );
+    arena_free( &vars.arena );
+    return found;
+}
+void os_exe_path( char *out, int cap )
+{
+    wchar_t w[1024];
+    GetModuleFileNameW( nullptr, w, 1024 );
+    to_utf8( w, out, cap );
+}
+void os_temp_dir( char *out, int cap )
+{
+    wchar_t w[900];
+    char temp[900];
+    GetTempPathW( 900, w );
+    to_utf8( w, temp, sizeof temp );
+    for ( char *c = temp; *c; ++c ) if ( *c == '\\' ) *c = '/';
+    snprintf( out, cap, "%ssim-composer-%lu", temp, GetCurrentProcessId() );
+    to_wide( out, w, 900 );
+    CreateDirectoryW( w, nullptr );
+}
+void os_temp_clean( const char *dir )
+{
+    char all[1100], one[1400];
+    wchar_t w[1400];
+    if ( !strstr( dir, "/sim-composer-" ) ) return;         // only ever one of ours
+    snprintf( all, sizeof all, "%s/*", dir );
+    to_wide( all, w, 1100 );
+    WIN32_FIND_DATAW f;
+    HANDLE h = FindFirstFileW( w, &f );
+    for ( BOOL more = h != INVALID_HANDLE_VALUE; more; more = FindNextFileW( h, &f ) )
+    {
+        if ( f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) continue;
+        char name[300 * 3];
+        to_utf8( f.cFileName, name, sizeof name );
+        snprintf( one, sizeof one, "%s/%s", dir, name );
+        to_wide( one, w, 1400 );
+        DeleteFileW( w );
+    }
+    if ( h != INVALID_HANDLE_VALUE ) FindClose( h );
+    to_wide( dir, w, 1400 );
+    RemoveDirectoryW( w );
+}
+int os_input( char *out, int cap, bool wait )
+{
+    HANDLE in = GetStdHandle( STD_INPUT_HANDLE );
+    DWORD waiting = 0, got = 0;
+    if ( !wait && !PeekNamedPipe( in, nullptr, 0, nullptr, &waiting, nullptr ) ) return -1;
+    if ( !wait && !waiting ) return 0;
+    return ReadFile( in, out, (DWORD)cap, &got, nullptr ) && got ? (int)got : -1;
+}
+void os_binary_out() { _setmode( _fileno( stdout ), _O_BINARY ); }
+void *os_library( const char *path )
+{
+    wchar_t w[1024];
+    to_wide( path, w, 1024 );
+    SetErrorMode( SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX );     // no box on the screen when a model crashes
+    return (void *)LoadLibraryW( w );
+}
+void *os_symbol( void *library, const char *name ) { return (void *)GetProcAddress( (HMODULE)library, name ); }
+
 void os_fatal( const char *message )
 {
     wchar_t w[1024];

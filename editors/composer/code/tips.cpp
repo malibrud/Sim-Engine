@@ -50,6 +50,7 @@ static void slot_tip( const Doc *d, int item, int slot )
         if ( str_eq( s.name, p.name ) ) tip_line( TONE_PLAIN, member_text( s.real.n && strstr( s.real.p, "param." ) ? Str{} : s.real, p.type, p.scalar ) );
     }
     tip_line( TONE_PLAIN, p.brief );
+    if ( p.over.n ) tip_line( TONE_WARN, p.over_note );
     if ( p.lacks ) tip_line( TONE_WARN, str( "needs a value" ) );
     else if ( !p.given && !it.whole ) tip_line( TONE_QUIET, str( "its default" ) );
     for ( int w = 0; w < d->wires.count; ++w )

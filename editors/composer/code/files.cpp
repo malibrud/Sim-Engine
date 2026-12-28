@@ -12,6 +12,7 @@ struct Edit                     // one step of a history: what was done, and the
     Array<Move> moves;          // EDIT_MOVE: what was asked for, so that it could be done to another text
     Str text;
     Str what;                   // EDIT_MODEL: in words, after "undo"
+    u64 when;                   // counts up over all files, so that undo takes back the last thing done
 };
 struct WorkFile
 {
@@ -29,6 +30,7 @@ struct WorkFile
     WorkFile *next;
 };
 static WorkFile *g_files;
+static u64 g_edits;
 
 static bool file_dirty( const WorkFile *f ) { return !str_eq( f->text, f->saved ); }
 
@@ -73,9 +75,18 @@ static WorkFile *file_new( const char *path, const char *beside, Str text )
     return g_files = f;
 }
 
+// One that will be a file at `path` when it is saved, and is not saved yet.
+static WorkFile *file_make( const char *path, Str text )
+{
+    WorkFile *f = file_new( path, "", text );
+    f->untitled = false;
+    f->saved = {};
+    return f;
+}
+
 static void file_change( WorkFile *f, EditKind kind, Str text, Array<Move> moves = {}, Str what = {} )
 {
-    push( &f->arena, &f->undo, Edit{ kind, moves, f->text, what } );
+    push( &f->arena, &f->undo, Edit{ kind, moves, f->text, what, ++g_edits } );
     f->redo.count = 0;
     f->text = text;
 }

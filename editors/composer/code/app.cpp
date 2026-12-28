@@ -2,12 +2,13 @@
 // The program: open documents on a second thread, lay out the panels, run a frame.
 #include "details.cpp"
 #include "files.cpp"
+#include "run.cpp"
 
-enum PanelId { PANEL_BROWSER, PANEL_DETAILS, PANEL_LOG, PANEL_COUNT };
+enum PanelId { PANEL_BROWSER, PANEL_DETAILS, PANEL_LOG, PANEL_SIM, PANEL_COUNT };
 enum Side { SIDE_LEFT, SIDE_RIGHT, SIDE_BOTTOM, SIDE_COUNT };
 struct Panel { const char *title, *tip; Side side; bool open; };
 
-struct Visit { char path[1024]; Camera cam; };
+struct Visit { char path[1024], inside[512]; Camera cam; };
 struct NewBlock { char package[256], type[128]; int pkg; };
 // An input, output or setting to be, and the other end of the wire that makes it, if one does.
 struct NewMember { ItemKind kind; char name[128], type[256], value[256], far_end[256]; bool sets; };      // `sets`: the far end is a setting of a block
@@ -18,6 +19,7 @@ struct App
     volatile bool loading;
     char   path[1024], wanted[1024];
     char   blank[1024];                 // the empty one it started with
+    char   inside[512];                 // which block of the simulation this is: `wash.bw`, `` for what it runs, `?` when neither
     WorkFile *file;                     // the working copy of `path`; null when it cannot be read
     bool   closing;                     // asked to close, with changes not saved
     char   notice[1200];                // something that went wrong and has to be seen
@@ -84,6 +86,31 @@ struct App
 };
 static App g_app;
 
+// The open simulation: its two files, what they say, and what came of them. sim_panel.cpp has the rest.
+struct SimState
+{
+    WorkFile *file, *settings;          // null: none is open, or it has no settings file
+    Arena     view_arena;
+    SimView   view;
+    SimCheck *check;                    // of the text as it is, or of a moment ago
+    RunData  *data;                     // what the curves show, or null
+    u64       seen, checked;            // the texts that `view`, and the worker, were last given
+    double    resume = INFINITY;        // from where the next run is to keep to the clock, if it is one in real time
+    bool      run_due, ran;             // `ran`: once, so that from then on a value that changes runs it again
+    char      sims_for[1024];           // which node `sims` are the simulations of
+    Arena     sims_arena;
+    Array<Str> sims;
+    u64       editing;                  // the value that is being typed over, as a hash; 0: none
+    bool      edit_next;                // the one below is to be, once it is there
+    char      edit_path[256];
+    char      add_value[128], add_pick[128];
+    float     from, to;                 // the part of the time that the curves show; both 0: all
+    float     at;                       // the time under the mouse, or below 0
+    bool      dragging;
+    float     drag_from;
+};
+static SimState g_sim;
+
 static void app_log( int level, const char *fmt, ... )
 {
     char buf[2048];
@@ -132,8 +159,8 @@ static void state_save()
 {
     App *a = &g_app;
     char path[1100], text[2048];
-    int n = snprintf( text, sizeof text, "theme %s\nwires %d\ngrid %d\nhints %d\nlibrary %d\nsides %g %g %g\n", a->theme_name, g_canvas.wire_style,
-                      g_canvas.grid_style, g_canvas.hints, a->show_library, a->side_size[0], a->side_size[1], a->side_size[2] );
+    int n = snprintf( text, sizeof text, "theme %s\nwires %d\ngrid %d\nhints %d\nlibrary %d\nrealtime %d\nsides %g %g %g\n", a->theme_name, g_canvas.wire_style,
+                      g_canvas.grid_style, g_canvas.hints, a->show_library, g_run.paced, a->side_size[0], a->side_size[1], a->side_size[2] );
     for ( int i = 0; i < PANEL_COUNT; ++i ) n += snprintf( text + n, sizeof text - n, "panel %d %d %d\n", i, a->panels[i].side, a->panels[i].open );
     state_path( path, sizeof path );
     os_write_file( path, text, n );
@@ -155,6 +182,7 @@ static void state_load()
         if ( sscanf( p, "grid %d", &i ) == 1 )  g_canvas.grid_style = clamp_of( i, 0, GRID_STYLES - 1 );
         if ( sscanf( p, "hints %d", &i ) == 1 ) g_canvas.hints = i != 0;
         if ( sscanf( p, "library %d", &i ) == 1 ) a->show_library = i != 0;
+        if ( sscanf( p, "realtime %d", &i ) == 1 ) g_run.paced = i != 0;
         if ( sscanf( p, "sides %f %f %f", f, f + 1, f + 2 ) == 3 ) for ( int k = 0; k < 3; ++k ) a->side_size[k] = clamp_of( f[k], 120.f, 900.f );
         if ( sscanf( p, "panel %d %d %d", &i, &x, &y ) == 3 && i >= 0 && i < PANEL_COUNT ) { a->panels[i].side = (Side)clamp_of( x, 0, SIDE_COUNT - 1 ); a->panels[i].open = y != 0; }
     }
@@ -210,12 +238,14 @@ static void peek_update()
     for ( const WorkFile *f = g_files; f; f = f->next ) push( ui_arena(), &copies, WorkText{ f->path, f->text } );
     a->peek = doc_load( a->peek_path, a->stdlib, copies, true );
 }
-static void doc_open( const char *path_in, bool remember )
+static bool sim_open( const char *path, bool remember );
+static void doc_open( const char *path_in, bool remember, const char *inside = "?" )
 {
     App *a = &g_app;
     end_peek();
     char path[1024];
     os_full_path( path_in, path, sizeof path );
+    if ( const size_t n = strlen( path ); n > 4 && !strcmp( path + n - 4, ".sim" ) ) { sim_open( path, remember ); return; }
     // The one it started with is nothing to come back to while it is empty.
     const bool blank = a->file && os_same_path( a->path, a->blank ) && !a->file->undo.count && !a->file->redo.count;
     if ( remember && !blank && a->path[0] && !os_same_path( a->path, path ) )
@@ -223,9 +253,11 @@ static void doc_open( const char *path_in, bool remember )
         if ( a->back_count == 64 ) memmove( a->back, a->back + 1, sizeof( Visit ) * --a->back_count );
         Visit *v = &a->back[a->back_count++];
         snprintf( v->path, sizeof v->path, "%s", a->path );
+        snprintf( v->inside, sizeof v->inside, "%s", a->inside );
         v->cam = g_canvas.to;
     }
     snprintf( a->path, sizeof a->path, "%s", path );
+    snprintf( a->inside, sizeof a->inside, "%s", inside );
     a->keep_view = false;
     doc_request( path );
 }
@@ -271,7 +303,7 @@ static void go_back()
     App *a = &g_app;
     if ( !a->back_count ) return;
     Visit *v = &a->back[--a->back_count];
-    doc_open( v->path, false );
+    doc_open( v->path, false, v->inside );
     g_canvas.cam = g_canvas.to = v->cam;
     a->keep_view = true;
 }
@@ -303,6 +335,7 @@ static void begin_title( int group )
     snprintf( a->name_group, sizeof a->name_group, "%s", key.p );
     type_name( g.label );
 }
+static void sim_overlay();
 // Takes a finished load, keeping what the reader was looking at when it is the same file.
 static void doc_adopt()
 {
@@ -374,6 +407,7 @@ static void doc_adopt()
     d->untitled = f && f->untitled;
     a->peek_due = true;             // it may have changed with the rest
     canvas_reset();
+    sim_overlay();
     for ( int k = 0; k < many.count; ++k )
         for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].kind == ITEM_BLOCK && str_eq( d->items[i].name, many[k] ) ) canvas_toggle( i );
     arena_free( &keep );
@@ -1021,18 +1055,33 @@ static const char *edit_name( const Edit& e )
         default:                return "using the file's version";
     }
 }
+// Undo takes back the last thing done, whether to the model or to its simulation.
+static WorkFile *history_file( bool back )
+{
+    WorkFile *best = nullptr;
+    u64 when = 0;
+    for ( WorkFile *f : { g_app.file, g_sim.file, g_sim.settings } )
+    {
+        if ( !f ) continue;
+        const Array<Edit>& steps = back ? f->undo : f->redo;
+        const u64 w = steps.count ? steps[steps.count - 1].when : 0;
+        if ( w && ( !best || ( back ? w > when : w < when ) ) ) { best = f; when = w; }
+    }
+    return best;
+}
 static void history( bool back )
 {
     App *a = &g_app;
-    if ( !a->file || canvas_busy() ) return;
-    const Array<Edit>& steps = back ? a->file->undo : a->file->redo;
+    WorkFile *f = history_file( back );
+    if ( canvas_busy() ) return;
     a->giving = a->give_due = a->naming = a->name_due = a->adding = false;
-    if ( !steps.count ) return;
+    if ( !f ) return;
+    const Array<Edit>& steps = back ? f->undo : f->redo;
     const Edit e = steps[steps.count - 1];
     app_log( 0, "%s %s", back ? "undid" : "redid", edit_name( e ) );
     if ( e.kind == EDIT_RESET_LAYOUT ) a->fit_next = true;
-    file_step( a->file, back );
-    doc_request( a->path );
+    file_step( f, back );
+    if ( f == a->file ) doc_request( a->path );
 }
 static Str stem_of( Str path )
 {
@@ -1041,11 +1090,13 @@ static Str stem_of( Str path )
 }
 // The first save asks where. Whatever would leave a file that can't be used is refused before
 // anything is written, and the work stays as it was.
+static void sim_renamed( Str from, Str to, WorkFile *model );
 static bool save_first( WorkFile *f )
 {
     App *a = &g_app;
     char picked[1024], path[1024], old[1024];
     const Str was = stem_of( f->path );
+    const Str was_node = str_fmt( ui_arena(), "untitled.%s", was.p );
     if ( !os_save_dialog( f->beside.p, was.p, picked, sizeof picked ) ) return false;
     os_full_path( picked, path, sizeof path );
     const Str name = stem_of( str( path ) );
@@ -1097,19 +1148,30 @@ static bool save_first( WorkFile *f )
         a->doc->untitled = false;
     }
     if ( os_same_path( a->path, old ) ) snprintf( a->path, sizeof a->path, "%s", path );
+    sim_renamed( was_node, str_fmt( ui_arena(), "%s.%s", package.p, name.p ), f );
     doc_request( a->path );                 // the list of nodes has one more, whichever is open
     return true;
 }
+static bool is_sim( const WorkFile *f ) { return f->path.n > 4 && !strcmp( f->path.p + f->path.n - 4, ".sim" ); }
+static bool save_sim_first( WorkFile *f );
 static bool save( WorkFile *f )
 {
     App *a = &g_app;
-    if ( f->untitled ) return save_first( f );
+    if ( f->untitled ) return is_sim( f ) ? save_sim_first( f ) : save_first( f );
     SaveResult r = file_save( f );
     if ( r == SAVE_OK ) app_log( 0, "saved %s", f->path.p );
     if ( r == SAVE_FAILED ) snprintf( a->notice, sizeof a->notice, "Couldn't save %s. It may be read-only, or open in another program. Your changes are still here.", f->path.p );
-    if ( r == SAVE_CONFLICT && f != a->file ) doc_open( f->path.p, true );      // where the question is asked
+    if ( r == SAVE_CONFLICT && f != a->file && f != g_sim.file && f != g_sim.settings ) doc_open( f->path.p, true );      // where the question is asked
     return r == SAVE_OK;
 }
+// The model, and what has changed in its simulation. One that was only made to run is not asked about.
+static void save_all()
+{
+    App *a = &g_app;
+    if ( a->file && ( a->file->untitled || file_dirty( a->file ) ) && !save( a->file ) ) return;
+    for ( WorkFile *f : { g_sim.file, g_sim.settings } ) if ( f && file_dirty( f ) && !save( f ) ) return;
+}
+static bool any_dirty() { bool any = false; for ( const WorkFile *f : { g_app.file, g_sim.file, g_sim.settings } ) any |= f && file_dirty( f ); return any; }
 static int unsaved()
 {
     int n = 0;
@@ -1126,11 +1188,12 @@ static void title_update()
     App *a = &g_app;
     static char shown[600];
     char title[600];
-    snprintf( title, sizeof title, "%s%s%sComposer", a->file && file_dirty( a->file ) ? "*" : "", a->doc ? a->doc->name.p : "", a->doc ? " - " : "" );
+    snprintf( title, sizeof title, "%s%s%sComposer", any_dirty() ? "*" : "", a->doc ? a->doc->name.p : "", a->doc ? " - " : "" );
     if ( !strcmp( title, shown ) ) return;
     memcpy( shown, title, sizeof shown );
     os_window_title( title );
 }
+static void sim_watch();
 static void watch_files()
 {
     App *a = &g_app;
@@ -1145,6 +1208,7 @@ static void watch_files()
     if ( a->path[0] && !a->file && os_file_stamp( a->path ) ) doc_request( a->path );       // it has appeared
     for ( WorkFile *f = g_files; f; f = f->next )
         if ( Str was = f->text; file_check( f ) && f == a->file && !str_eq( was, f->text ) ) doc_request( a->path );
+    sim_watch();
 }
 
 // ─── Panels ──────────────────────────────────────────────────────────────────
@@ -1638,8 +1702,10 @@ static void details_of( float width )
     }
     if ( ask.open.n ) doc_open( ask.open.p, true );
 }
+#include "sim_panel.cpp"
+
 typedef void PanelFn( float width );
-static PanelFn *const PANEL_FN[PANEL_COUNT] = { browser_panel, details_of, log_panel };
+static PanelFn *const PANEL_FN[PANEL_COUNT] = { browser_panel, details_of, log_panel, sim_panel };
 
 // The button that moves a panel to the next side. It shows where the panel is now.
 static void dock_icon( Box *b )
@@ -1708,7 +1774,10 @@ static void dock( Side side )
         if ( ui_button( "x", "Close; the toolbar brings it back" ) ) { p->open = false; state_save(); }
         ui_space( S( 3 ) );
         ui_pop();
-        float width = bottom ? rect_w( { 0, 0, g_ui.root->size[0].value, 0 } ) / count : size;
+        // The bottom is between the two sides.
+        float across = g_ui.root->size[0].value;
+        for ( Side s : { SIDE_LEFT, SIDE_RIGHT } ) if ( open_on( s ) ) across -= S( a->side_size[s] ) + S( 5 );
+        float width = bottom ? floorf( ( across - ( count - 1 ) * S( 5 ) ) / count ) : size;
         PANEL_FN[i]( width );
         ui_pop();
     }
@@ -1740,10 +1809,10 @@ static void toolbar()
         if ( a->doc->library ) ui_label( str( "library, read-only" ), T().text_muted )->font_size = S( T().small_size );
         else if ( a->file )
         {
-            const Array<Edit> &undo = a->file->undo, &redo = a->file->redo;
-            if ( ui_button( "Save", a->file->untitled ? "Ctrl+S: asks for its name and folder" : "Ctrl+S", false, a->file->untitled || file_dirty( a->file ) ) ) save( a->file );
-            if ( ui_button( "Undo", undo.count ? str_fmt( ui_arena(), "Ctrl+Z: undo %s", edit_name( undo[undo.count - 1] ) ).p : nullptr, false, undo.count > 0 ) ) history( true );
-            if ( ui_button( "Redo", redo.count ? str_fmt( ui_arena(), "Ctrl+Shift+Z or Ctrl+Y: redo %s", edit_name( redo[redo.count - 1] ) ).p : nullptr, false, redo.count > 0 ) ) history( false );
+            const WorkFile *undo = history_file( true ), *redo = history_file( false );
+            if ( ui_button( "Save", a->file->untitled ? "Ctrl+S: asks for its name and folder" : "Ctrl+S: whatever has changed, the simulation's files too", false, a->file->untitled || any_dirty() ) ) save_all();
+            if ( ui_button( "Undo", undo ? str_fmt( ui_arena(), "Ctrl+Z: undo %s", edit_name( undo->undo[undo->undo.count - 1] ) ).p : nullptr, false, undo != nullptr ) ) history( true );
+            if ( ui_button( "Redo", redo ? str_fmt( ui_arena(), "Ctrl+Shift+Z or Ctrl+Y: redo %s", edit_name( redo->redo[redo->redo.count - 1] ) ).p : nullptr, false, redo != nullptr ) ) history( false );
             if ( a->doc->has_layout && ui_button( "Reset layout", "Back to the automatic arrangement: takes the layout section out", false, can_edit() ) ) reset_layout();
         }
         if ( a->doc->unreadable )
@@ -1752,6 +1821,8 @@ static void toolbar()
             ui_label( str( "The text doesn't parse yet; showing the last good drawing" ), T().warn );
         }
     }
+    ui_space( S( 10 ) );
+    run_button();
     ui_fill();
     if ( ui_button( "Fit", "F: the whole drawing. With a selection, Z zooms to it" ) && a->doc ) canvas_frame_rect( a->doc->bounds, 1.5f, false, S( 60 ) );
     if ( ui_button( WIRE_NAMES[g_canvas.wire_style], "W: rounded, curved, square" ) ) { g_canvas.wire_style = ( g_canvas.wire_style + 1 ) % WIRE_STYLES; state_save(); }
@@ -1769,7 +1840,8 @@ static void toolbar()
 static void question_bar()
 {
     App *a = &g_app;
-    bool conflict = a->file && a->file->conflict;
+    WorkFile *conflict = nullptr;
+    for ( WorkFile *f : { g_sim.settings, g_sim.file, a->file } ) if ( f && f->conflict ) conflict = f;
     if ( !a->closing && !a->notice[0] && !conflict ) return;
     Box *bar = ui_box( BOX_CLICK, fill(), px( S( T().row_height + 12 ) ), ui_key( "question" ) );
     bar->fill = color_mix( T().panel_bg, T().warn, 0.18f );
@@ -1806,10 +1878,10 @@ static void question_bar()
     }
     else
     {
-        ui_label( str( "This file changed on disk, and you have changes here that aren't saved." ), T().text );
+        ui_label( conflict == a->file ? str( "This file changed on disk, and you have changes here that aren't saved." ) : str_fmt( ui_arena(), "%s changed on disk, and you have changes to it here that aren't saved.", strrchr( conflict->path.p, '/' ) + 1 ), T().text );
         ui_fill();
-        if ( ui_button( "Keep mine", "Yours stay, and the next save replaces the file's. Undo goes to the file's version" ) ) { file_settle( a->file, true ); doc_request( a->path ); }
-        if ( ui_button( "Use the file's", "Shows what is on disk. Undo comes back to yours" ) ) { file_settle( a->file, false ); doc_request( a->path ); }
+        if ( ui_button( "Keep mine", "Yours stay, and the next save replaces the file's. Undo goes to the file's version" ) ) { file_settle( conflict, true ); doc_request( a->path ); }
+        if ( ui_button( "Use the file's", "Shows what is on disk. Undo comes back to yours" ) ) { file_settle( conflict, false ); doc_request( a->path ); }
     }
     ui_space( S( 6 ) );
     ui_pop();
@@ -1870,7 +1942,8 @@ static void hotkeys()
             if ( e->key == 'S' && a->naming && !name_taken() && !name_wrong() ) { a->naming = false; g_ui.focus = 0; write_name(); }
             if ( e->key == 'N' && !canvas_busy() ) doc_new();
             if ( e->key == 'O' && os_open_dialog( path, sizeof path ) ) doc_open( path, true );
-            if ( e->key == 'S' && a->file ) save( a->file );
+            if ( e->key == 'S' ) save_all();
+            if ( e->key == 'R' && !canvas_busy() ) sim_run();
             if ( e->key == 'Z' ) history( !( e->mods & MOD_SHIFT ) );
             if ( e->key == 'Y' ) history( false );
             if ( e->key == 'G' && !g_ui.focus ) e->mods & MOD_SHIFT ? ungroup_selected() : group_selected();
@@ -1917,6 +1990,7 @@ static void app_frame()
 
     doc_adopt();
     peek_update();
+    sim_update();
     title_update();
     font_begin_frame();
     d_begin( w, h );
@@ -1949,7 +2023,11 @@ static void app_frame()
         name_field( canvas );
         value_field( canvas );
         write_what_waits();
-        if ( open >= 0 && a->doc->items[open].path.n && a->doc->composite ) doc_open( a->doc->items[open].path.p, true );
+        if ( open >= 0 && a->doc->items[open].path.n && a->doc->composite )
+        {
+            const char *name = a->doc->items[open].name.p;
+            doc_open( a->doc->items[open].path.p, true, a->inside[0] == '?' ? "?" : a->inside[0] ? str_fmt( ui_arena(), "%s.%s", a->inside, name ).p : name );
+        }
     }
     dock( SIDE_BOTTOM );
     ui_pop();
@@ -2000,10 +2078,11 @@ static bool app_init()
     }
     a->panels[PANEL_BROWSER] = { "Nodes", "The project's nodes and the library", SIDE_LEFT, true };
     a->panels[PANEL_DETAILS] = { "Details", "About the selection", SIDE_RIGHT, true };
+    a->panels[PANEL_SIM]     = { "Simulate", "Run the model, and see its curves", SIDE_BOTTOM, false };
     a->panels[PANEL_LOG]     = { "Log", "What the compiler said, and load times", SIDE_BOTTOM, false };
     a->side_size[SIDE_LEFT] = 230;
     a->side_size[SIDE_RIGHT] = 340;
-    a->side_size[SIDE_BOTTOM] = 170;
+    a->side_size[SIDE_BOTTOM] = 330;
     a->vsync = true;
     snprintf( a->theme_name, sizeof a->theme_name, "dark" );
     g_canvas.cam = g_canvas.to = { { 0, 0 }, 1 };

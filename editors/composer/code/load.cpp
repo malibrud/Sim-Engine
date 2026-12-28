@@ -15,12 +15,16 @@
 #include <string>
 #include <vector>
 
-#include "../../../src/diag.cpp"
-#include "../../../src/dump.cpp"
-#include "../../../src/lexer.cpp"
-#include "../../../src/parser.cpp"
-#include "../../../src/units.cpp"
-#include "../../../src/resolve.cpp"
+// sec's own code is in engine.cpp, which is compiled beside this.
+#include "../../../src/diag.hpp"
+#include "../../../src/dump.hpp"
+#include "../../../src/elaborate.hpp"
+#include "../../../src/emit.hpp"
+#include "../../../src/lexer.hpp"
+#include "../../../src/parser.hpp"
+#include "../../../src/resolve.hpp"
+#include "../../../src/schedule.hpp"
+#include "../../../src/units.hpp"
 
 namespace load
 {

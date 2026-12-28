@@ -2,7 +2,7 @@
 
 A native tool for `.se` composites: it draws them, and is on the way to authoring them. It is a
 prototype. So far it adds, names, moves, wires, groups and deletes blocks, and the composite's
-own inputs, outputs and settings.
+own inputs, outputs and settings, and it runs the model and draws its curves.
 
 ```powershell
 .\build.ps1                                                     # build\composer.exe
@@ -31,17 +31,22 @@ own inputs, outputs and settings.
 | F2 | rename the selected block, group, input, output or setting |
 | Delete | take out what is selected: blocks, a wire, an input, output or setting; of a group only the box |
 | W, G, T, H | wire style, grid, theme, the list of keys in the corner |
+| Ctrl+R | run the simulation |
 | Ctrl+N, Ctrl+O, Ctrl+F | new, open, filter the node list |
 
 The open `.se` file and the theme reload when they are saved. Every color, size and speed is
 in `themes/*.theme`. The button in a panel's title moves it to the next side of the window.
 
-`code/all.cpp` is the whole program as one translation unit. Each file includes what it builds on:
+`code/all.cpp` is the whole program as one translation unit, and `code/engine.cpp` is `sec` as another,
+which is compiled only when something in `src/` has changed. Each file includes what it builds on:
 
 | | |
 |---|---|
-| `load.cpp`, `prose.cpp` | reads a `.se` file into the plain structs of `graph.h`. With `edit.cpp`, all that knows about `sec`, whose front end it compiles in |
+| `load.cpp`, `prose.cpp` | reads a `.se` file into the plain structs of `graph.h`. With `edit.cpp` and `study.cpp`, all that knows about `sec` |
 | `edit.cpp` | changes to the text of a model, found with `sec`'s parser |
+| `study.cpp` | reads and changes `.sim` and `.settings` files, puts the model together, and tells a new value from a new program |
+| `run.cpp` | the worker that builds and runs a model, and the hidden process that hosts it |
+| `sim_panel.cpp`, `plot.cpp` | the Simulate panel, and its curves |
 | `files.cpp` | the working copies: unsaved changes, undo, saving, a file changed on disk |
 | `layout.cpp` | places blocks and routes wires by itself, in grid units |
 | `place.cpp` | the same drawing when the author has placed the blocks: routes the wires around them |
@@ -204,6 +209,46 @@ too. The wheel also zooms while a wire is dragged.
 In the text a new wire is a line of its own, below the last wire into the same block, or else the
 last one out of the block it comes from. One that moves or goes changes its own line where
 nothing else hangs on it, and a chain is split where a link is taken out of the middle.
+
+## Simulating
+
+Open a `.sim` file like a model: the drawing shows the node it runs, and the Simulate panel has the
+simulation on the left and the curves on the right. *Run*, or Ctrl+R, with only a model open takes the
+simulation there is of it, or makes one: 10 s at 1 ms a step, recording the model's outputs, or
+those of its first blocks. That one has no file until *Save as* gives it one.
+
+The left column is what the `.sim` file and its `.settings` file say. A value typed there goes into the
+file it came from, and a new one into the settings file, which is made when there is none. The panel
+says what the model itself has, and how many simulations share that settings file. Below are the
+recorded channels. Click a value to change it, x takes a line out, and part of a name finds more. In
+the drawing, a setting that the simulation gives another value says so in orange. A value typed on a
+block goes into the model, as always. Undo goes back over all of the files in the order things were
+done, and Save writes those that have changed, with their comments as they were.
+
+After the first run, another value runs it again at once, as does another duration or curve. Anything
+that needs the compiler waits for Run: blocks, wires, the step, the solver, and settings that decide the
+size of something. The curves are dimmed until then.
+
+*Stop* ends a run, *Pause* holds it where it is and *Continue* goes on. *Step* goes on by one row of the
+curves; with nothing running, it begins a run that waits at the start. A setting can't change in the
+middle of a run (SPECIFICATION.md §6.2b). Typed while one is held, the new value counts from the start: the run is
+done over with it, and held at the same time.
+
+With *Real time* on, a second of the model takes a second, and the curves grow as it goes. It can be
+switched while a run is under way. No step is left out: a model that is too slow falls behind, which the
+top bar says, and catches up when it can. Time spent paused doesn't count. A value typed on the way goes
+back over the run as fast as it can to where it was, and on from there with the clock; typed when the run is over, all of the new
+run is there at once.
+
+Channels from the same place with the same unit share a plot, and all plots share the time. The mouse
+reads every one of them, a drag across a plot zooms all of them, a double click shows it all again. The
+curves have the rows that `every` in the `.sim` file asks for, and at most 100,000.
+
+The model is built with `sec`'s code generator and the C++ compiler of Visual Studio as a DLL with the C
+interface of SPECIFICATION.md §14.2, in the folder for temporary files, and is taken away at the end. A
+second, hidden process of the composer loads it and runs it, so a model that crashes or never ends does not take unsaved work
+with it. The two talk over a pipe: the values go one way, with where to run to, and the rows come back. The recording and log files that the simulation names are not written. Text
+channels have no curve, and an input that nothing drives stays at 0; the panel says so.
 
 ## What it reads from comments
 

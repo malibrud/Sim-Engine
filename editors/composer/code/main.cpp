@@ -1,7 +1,7 @@
 #pragma once
 #include "app.cpp"
 
-// composer [file.se]
+// composer [file.se | file.sim]
 //
 // The rest are for looking at the program from a script, with no visible window:
 //   --shot out.bmp   draw one settled frame to a file and exit
@@ -10,14 +10,16 @@
 //   --drag N         in the real window and loop: drag the canvas for N frames, print how far
 //                    the picture is behind the mouse, and exit
 //   --hover X,Y      rest the mouse there first, for a picture of a tooltip
+//   --run            run the simulation first, for a picture of its curves
 //   --size WxH  --theme NAME  --wires N  --grid N  --select NAME  --zoom Z  --log  --library
 int main( int argc, char **argv )
 {
+    if ( argc == 3 && !strcmp( argv[1], "--run-model" ) ) return run_model( argv[2] );
     const char *file = nullptr, *shot = nullptr, *theme = nullptr, *select = nullptr;
     int w = 1500, h = 940, bench = 0, drag = 0, wires = -1, grid = -1;
     float zoom = 0;
     V2 hover = { -1, -1 };
-    bool show = false, log = false, library = false;
+    bool show = false, log = false, library = false, run = false;
     for ( int i = 1; i < argc; ++i )
     {
         auto is = [&]( const char *name ) { return !strcmp( argv[i], name ); };
@@ -34,6 +36,7 @@ int main( int argc, char **argv )
         else if ( is( "--zoom" ) && more )   zoom = strtof( argv[++i], nullptr );
         else if ( is( "--show" ) )           show = true;
         else if ( is( "--log" ) )            log = true;
+        else if ( is( "--run" ) )            run = true;
         else if ( is( "--library" ) )        library = true;
         else if ( argv[i][0] != '-' )        file = argv[i];
         else { fprintf( stderr, "composer: unknown option %s\n", argv[i] ); return 2; }
@@ -63,6 +66,7 @@ int main( int argc, char **argv )
         double give_up = os_time() + 60;
         while ( ( a->loading || !a->doc ) && os_time() < give_up ) { os_poll( 5 ); app_frame(); }
         for ( int i = 0; i < 5; ++i ) app_frame();
+        if ( run ) for ( sim_run(); ( g_sim.run_due || g_run.busy || g_run.data ) && os_time() < give_up; ) { os_poll( 5 ); app_frame(); }
         if ( zoom > 0 )
         {
             if ( g_canvas.sel_item >= 0 ) canvas_show_item( a->doc, g_canvas.sel_item );
@@ -99,6 +103,7 @@ int main( int argc, char **argv )
         }
         if ( shot ) { snprintf( a->shot, sizeof a->shot, "%s", shot ); app_frame(); }
         for ( int i = 0; i < a->log.count; ++i ) if ( a->log[i].level ) printf( "%s\n", a->log[i].text.p );
+        sim_quit();
         return a->doc ? 0 : 1;
     }
 
@@ -115,7 +120,7 @@ int main( int argc, char **argv )
         V2 m = os_mouse();
         u64 theme_was = a->theme_time;
         watch_files();
-        bool due = os_event_count() || g_ui.animating || a->loaded || theme_was != a->theme_time || m.x != last_mouse.x || m.y != last_mouse.y || g_ui.active;
+        bool due = os_event_count() || g_ui.animating || a->loaded || g_run.checked || g_run.data || ( g_sim.data && !g_sim.data->done ) || theme_was != a->theme_time || m.x != last_mouse.x || m.y != last_mouse.y || g_ui.active;
         if ( due ) settle = 3;
         last_mouse = m;
         if ( settle <= 0 ) continue;
@@ -151,5 +156,6 @@ int main( int argc, char **argv )
         return 0;
     }
     state_save();
+    sim_quit();
     return 0;
 }

@@ -58,9 +58,32 @@ bool   os_replace_file( const char *path, const void *data, size_t n );    // al
 void   os_full_path( const char *path, char *out, int cap );               // absolute, with /
 void   os_exe_dir( char *out, int cap );
 bool   os_open_dialog( char *out, int cap );
-bool   os_save_dialog( const char *dir, const char *name, char *out, int cap );      // asks before one that is there is replaced
+bool   os_save_dialog( const char *dir, const char *name, char *out, int cap, bool sim = false );      // asks before one that is there is replaced
 void   os_clipboard_get( Arena *a, Str *out );
 void   os_open_in_editor( const char *path );
 typedef void ThreadFn( void *arg );
 void   os_thread( ThreadFn *fn, void *arg );
 void   os_fatal( const char *message );
+
+// Other programs, and models that have been built.
+#ifdef _WIN32
+#define OS_PLATFORM "windows"
+#else
+#define OS_PLATFORM "linux"
+#endif
+// Runs one in the folder `dir` with no window, handing over what it prints as it comes. Returns its
+// exit code, OS_NO_START, or OS_STOPPED once `*stop` is set, which ends it and what it started.
+// From any thread. `env`: from os_compiler, or null for the program's own.
+enum { OS_NO_START = -1000001, OS_STOPPED = -1000002 };
+typedef void OutputFn( void *user, const char *p, int n );
+// What to tell it, asked for every millisecond or so. Empty: nothing now.
+typedef Str  TellFn( void *user );
+int    os_run( const char *command, const char *dir, void *env, volatile bool *stop, OutputFn *fn, void *user, TellFn *tell = nullptr );
+int    os_input( char *out, int cap, bool wait );   // what this program is told: how many bytes, 0 for none yet, below 0 once there will be no more
+void  *os_compiler();                       // the surroundings the C++ compiler wants; null when there is none. Slow the first time
+void   os_exe_path( char *out, int cap );
+void   os_temp_dir( char *out, int cap );   // a folder of this process, made here
+void   os_temp_clean( const char *dir );    // takes it away, with the files in it
+void   os_binary_out();                     // what this program prints is not text
+void  *os_library( const char *path );      // null when it does not load
+void  *os_symbol( void *library, const char *name );

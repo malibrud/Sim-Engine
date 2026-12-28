@@ -28,6 +28,8 @@ struct Port
     int  kind;          // its type, for `ports_fit`; 0: not known
     bool given, lacks;  // of a setting on a block: the block is given a value for it, or has none and needs one
     Str  say;           // and what its row says of the value. Empty where a line says it.
+    Str  over;          // the value it has for the open simulation instead, when that gives it one,
+    Str  over_note;     // and where that comes from, for the tooltip
     int  row;           // which row of the block it is on, from the first setting's. Set by the layout.
 };
 struct Setting

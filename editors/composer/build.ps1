@@ -25,7 +25,15 @@ try {
         default { $flags += '/O2', '/MD', '/DNDEBUG' }
     }
     $libs = 'user32.lib', 'gdi32.lib', 'shell32.lib', 'comdlg32.lib', 'dwmapi.lib', 'd3d11.lib', 'dxgi.lib', 'd3dcompiler.lib'
-    & cl @flags "/Fobuild\$exe.obj" "/Fdbuild\$exe.pdb" "/Febuild\$exe.new.exe" code\all.cpp /link /INCREMENTAL:NO "/SUBSYSTEM:$system" /ENTRY:mainCRTStartup @libs
+    # sec's part again only when something of it is newer, and then beside the composer's own.
+    # /Z7 keeps the symbols in the .obj, so that the two compilers need not share a file.
+    $flags = $flags -replace '^/Zi$', '/Z7'
+    New-Item -ItemType Directory -Force "build\$exe" | Out-Null
+    $engine = "build\$exe\engine.obj"
+    $newest = Get-ChildItem ..\..\src, code\engine.cpp, build.ps1 -File | Sort-Object LastWriteTime | Select-Object -Last 1
+    $sources = @( 'code\all.cpp' )
+    if ( ( Test-Path $engine ) -and ( Get-Item $engine ).LastWriteTime -gt $newest.LastWriteTime ) { $link = @( $engine ) } else { $sources += 'code\engine.cpp'; $link = @() }
+    & cl @flags /MP "/Fobuild\$exe\" "/Febuild\$exe.new.exe" @sources @link /link /DEBUG /INCREMENTAL:NO "/PDB:build\$exe.pdb" "/SUBSYSTEM:$system" /ENTRY:mainCRTStartup @libs
     # Built under another name and swapped in, so a failed build leaves the last good one.
     if ( $LASTEXITCODE ) { Write-Host 'build: FAILED'; exit 1 }
     # Windows will not overwrite a program that is running, but it will rename one. So a copy
@@ -40,7 +48,7 @@ try {
     if ( $Target -eq 'test' ) {
         # The model and the parts with the mouse, at the same time.
         $root = ( Resolve-Path "$PSScriptRoot\..\.." ).Path
-        $parts = foreach ( $part in 'program', 'editing', 'wiring', 'blocks', 'groups', 'edge' ) {
+        $parts = foreach ( $part in 'program', 'editing', 'wiring', 'blocks', 'groups', 'edge', 'simulate' ) {
             $p = Start-Process ".\build\$exe.exe" "`"$root`"", $part -NoNewWindow -PassThru -RedirectStandardOutput "build\$part.log"
             $null = $p.Handle       # or its exit code is not kept
             @{ name = $part; process = $p }
