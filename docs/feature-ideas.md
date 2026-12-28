@@ -89,3 +89,27 @@ because trim and batch runs build on it.
     every setting a parameter, every recordable channel a local, and the FMU
     reads and writes no files. It waits until someone needs a model inside
     another tool. *README roadmap item 9.*
+
+12. **Quantity kinds and frames.** Units check dimension, and dimension cannot
+    tell apart quantities that share one: torque and energy (both N·m),
+    altitude, range and wheel radius (all m), a shaft's
+    speed and an oscillation (both rad/s), a temperature and a temperature difference. A *kind* tag on
+    top of the unit would catch those at the wire, checked in the DSL and
+    erased at the C++ boundary like units are (I3). Frames on vectors are the
+    same idea for records: a body-frame `Vec3` wired where an inertial one is
+    expected passes every unit check today, and the `se.kin` comments say so.
+    If taken up, kinds and frames should be one mechanism, a tag on a type that
+    a wire must match. The hard part is the subtyping rule: whether a `height`
+    port takes a plain `length`, and the reverse. Typed C++ bodies (typedefs or
+    single-value wrappers) were considered and set aside for the reasons in
+    §4.4. *Discussed 2026-12-27, parked: not worth doing for one case such as
+    temperature on its own.*
+
+    A smaller step for torque and energy alone: let the spelling say which. `(J)`
+    is energy and `(N*m)` is torque, and a wire between the two is refused, while
+    `(kg*m^2/s^2)` says neither and goes into both, since an inertia times an
+    angular acceleration comes out that way. It only helps where someone wrote
+    `J`, and work computed as a force times a distance comes out in `(N*m)`, so it
+    needs a way to say that this one is energy. Angle could tell them apart in
+    principle, a torque being `J/rad`, but §4.5 drops angle beside a length so that
+    lever arms work. *Discussed 2026-12-28, parked until a mix-up turns up.*

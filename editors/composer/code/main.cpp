@@ -52,6 +52,7 @@ int main( int argc, char **argv )
     if ( !r_init( os_window_handle() ) ) os_fatal( "cannot start Direct3D 11" );
     theme_load( a->theme_name, true );
     if ( file ) doc_open( file, false );
+    else doc_start();
     if ( select ) snprintf( a->keep_sel, sizeof a->keep_sel, "%s", select );
 
     if ( script )
@@ -60,7 +61,7 @@ int main( int argc, char **argv )
         g_os.fake_input = true;                 // wherever the real mouse is, it is not part of this
         g_os.fake_mouse = { -10, -10 };
         double give_up = os_time() + 60;
-        while ( ( a->loading || !a->doc ) && file && os_time() < give_up ) { os_poll( 5 ); app_frame(); }
+        while ( ( a->loading || !a->doc ) && os_time() < give_up ) { os_poll( 5 ); app_frame(); }
         for ( int i = 0; i < 5; ++i ) app_frame();
         if ( zoom > 0 )
         {

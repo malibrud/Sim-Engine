@@ -116,9 +116,9 @@ node DegUnit {
 }
 
 node OmegaHz {
-    // SE0410 — `(rad/s)` is angle/time and `(Hz)` is 1/time, so they no longer
-    // convert. This is the factor-of-2pi mix-up that §4.5 buys.
-    settings { f: double(Hz) = 1.0 (rad/s); }
+    // SE0410 — a frequency is an angle/time, a cycle being an angle, and `(1/s)`
+    // is a decay rate. `(rad/s)` would convert (§4.5).
+    settings { f: double(Hz) = 1.0 (1/s); }
     outputs  { z: double(-); }
     output() { out.z = param.f; }
 }

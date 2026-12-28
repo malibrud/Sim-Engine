@@ -1,0 +1,68 @@
+﻿error[SE0410]: incompatible units for setting `a`
+ --> tests/emit/lib/cycbad/CycBad.se:6:31
+  |
+6 |         a:    double(Hz)    = 5 (1/s);                          // a decay rate is no frequency
+  |                               ^ `(1/s)` where `(Hz)` is declared
+  = note: value is 1/s
+  = note: target is rad/s
+  = note: a frequency counts cycles, and a cycle is an angle: `(1/s)` is a decay rate, not a frequency, and a count of steps is a time over `time_step` (§4.5)
+
+error[SE0410]: incompatible units for setting `b`
+ --> tests/emit/lib/cycbad/CycBad.se:7:31
+  |
+7 |         b:    double(1/s)   = 5 (Hz);
+  |                               ^ `(Hz)` where `(1/s)` is declared
+  = note: value is rad/s
+  = note: target is 1/s
+  = note: a frequency counts cycles, and a cycle is an angle: `(1/s)` is a decay rate, not a frequency, and a count of steps is a time over `time_step` (§4.5)
+
+error[SE0422]: this conversion already has the 2π in it
+ --> tests/emit/lib/cycbad/CycBad.se:8:38
+  |
+8 |         w:    double(rad/s) = 2 * pi * param.f;                 // the 2 pi is there twice
+  |                                      ^ `(Hz)` to `(rad/s)`
+  = note: a cycle is 2π rad, and the units convert by themselves (§4.5)
+  = help: leave the π out: `param.f`, not `2 * pi * param.f`
+
+error[SE0422]: this conversion already has the 2π in it
+ --> tests/emit/lib/cycbad/CycBad.se:9:38
+  |
+9 |         w2:   double(rad/s) = 6.2832 * param.f;                 // the same as a number
+  |                                      ^ `(Hz)` to `(rad/s)`
+  = note: a cycle is 2π rad, and the units convert by themselves (§4.5)
+  = help: leave the π out: `param.f`, not `2 * pi * param.f`
+
+error[SE0422]: this conversion already has the 2π in it
+  --> tests/emit/lib/cycbad/CycBad.se:10:41
+   |
+10 |         back: double(Hz)    = 3 (rad/s) / (2 * pi);
+   |                                         ^ `(rad/s)` to `(Hz)`
+   = note: a cycle is 2π rad, and the units convert by themselves (§4.5)
+   = help: leave the π out: `param.f`, not `2 * pi * param.f`
+
+error[SE0422]: this conversion already has the 2π in it
+  --> tests/emit/lib/cycbad/CycBad.se:11:52
+   |
+11 |         s:    double(-)     = sin(2 * pi * param.f * 1 (s));
+   |                                                    ^ `(Hz*s)` to `(rad)`
+   = note: a cycle is 2π rad, and the units convert by themselves (§4.5)
+   = help: leave the π out: `param.f`, not `2 * pi * param.f`
+
+error[SE0422]: this conversion already has the 2π in it
+  --> tests/emit/lib/cycbad/CycBad.se:12:50
+   |
+12 |         sum:  double(rad/s) = 1 (rad/s) + 2 * pi * param.f;
+   |                                                  ^ `(Hz)` to `(rad/s)`
+   = note: a cycle is 2π rad, and the units convert by themselves (§4.5)
+   = help: leave the π out: `param.f`, not `2 * pi * param.f`
+
+error[SE0410]: incompatible units for setting `n`
+  --> tests/emit/lib/cycbad/CycBad.se:13:39
+   |
+13 |         n:    double(-)     = 0.5 (s) * sample_rate;            // steps are not cycles
+   |                                       ^ `(s*Hz)` where `(-)` is declared
+   = note: value is rad
+   = note: target is -
+   = note: a frequency counts cycles, and a cycle is an angle: `(1/s)` is a decay rate, not a frequency, and a count of steps is a time over `time_step` (§4.5)
+
+8 errors emitted

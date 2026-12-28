@@ -62,22 +62,29 @@ static void find_hot( const Doc *d, V2 world, bool editable )
     // The title is what the group is held by, so a wire that passes there does not get in the way.
     if ( c->hot_group >= 0 ) c->hot_wire = -1;
     // A port can be taken hold of when it can be seen: on a block, its mark; on the edge, its name too.
-    if ( !editable || c->stale || !edge_named( u ) || ( c->hot_group >= 0 && c->hot_item < 0 ) ) return;
+    if ( !editable || c->stale || !edge_named( u ) ) return;
+    if ( c->hot_item < 0 )
+        for ( ItemKind kind : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT } )
+            if ( rect_has( edge_heading( d, kind ).all, to_screen( world ) ) ) { c->hot_end = new_end( kind ); c->hot_wire = c->hot_group = -1; return; }
+    if ( c->hot_group >= 0 && c->hot_item < 0 ) return;
     if ( c->hot_item >= 0 && d->items[c->hot_item].kind != ITEM_BLOCK )
     {
         if ( can_hold( d->items[c->hot_item] ) ) c->hot_end = { c->hot_item, 0, d->items[c->hot_item].kind != ITEM_OUTPUT };
         return;
     }
     End port = port_near( d, world, hold_reach(), c->hot_item );
+    c->hot_value = c->hot_slot >= 0 && port.item < 0 && rect_has( rect_grow( value_rect( d->items[c->hot_item], c->hot_slot ), 1 ), to_screen( world ) );
+    if ( const Item *it = c->hot_item >= 0 ? &d->items[c->hot_item] : nullptr; it && it->unit_names.n && !it->missing )
+        c->hot_units = port.item < 0 && rect_has( rect_grow( units_rect( *it ), 1 ), to_screen( world ) );
     if ( port.item >= 0 && ( u >= NAMES_ONLY * g_ui.scale || d->items[port.item].kind != ITEM_BLOCK ) ) c->hot_end = port;
 }
 
-// The innermost group around a point, or -1.
+// The innermost group around a point, or -1. Not one that is being carried itself.
 static int group_at( const Doc *d, V2 world )
 {
     int in = -1;
     for ( int g = 0; g < d->groups.count; ++g )             // a group comes before those inside it
-        if ( rect_has( group_rect( d->groups[g] ), world ) ) in = g;
+        if ( ( !d->held || d->held[g] ) && rect_has( group_rect( d->groups[g] ), world ) ) in = g;
     return in;
 }
 
@@ -114,6 +121,15 @@ static void move_camera( const Box *box, const Signal& s, bool pan )
 }
 
 // ─── Dragging blocks ─────────────────────────────────────────────────────────
+// Blocks belong to the group they are let go over: the one under the mouse, not under the block,
+// so that it is plain which. Until then the boxes of the groups they are in hold still, or a box
+// would follow its block and there would be no way out. A group dragged by its title keeps its
+// blocks. With Ctrl held at the start the blocks stay and copies of them are what is carried, or a
+// copy of the whole group when it was its title.
+
+static bool canvas_moving() { return g_canvas.press == Canvas::PRESS_MOVE; }
+static bool canvas_copying() { return g_canvas.press == Canvas::PRESS_COPY; }
+static bool canvas_busy() { return canvas_moving() || canvas_copying() || canvas_wiring(); }       // something is in the hand
 
 // What is dragged comes to the top, and stays there until something else is.
 static void begin_move( Doc *d )
@@ -123,19 +139,36 @@ static void begin_move( Doc *d )
     c->moving = {};
     c->moving_from = {};
     c->moved_by = {};
-    for ( int g = 0; g < d->groups.count; ++g ) d->groups[g].raised = c->press_item < 0 && follow::group_has( d, c->press_group, g );
+    c->drop_new = false;
+    c->by_title = c->press_item < 0;
+    c->drop_group = c->drop_home = c->by_title ? -1 : d->items[c->press_item].group;
+    d->held = nullptr;
+    const bool copy = canvas_copying();
+    if ( !copy ) for ( int g = 0; g < d->groups.count; ++g ) d->groups[g].raised = c->press_item < 0 && follow::group_has( d, c->press_group, g );
     for ( int i = 0; i < d->items.count; ++i )
     {
         Item& it = d->items[i];
-        it.raised = false;
+        it.from_group = it.group;
+        if ( !copy ) it.raised = false;
         if ( it.kind != ITEM_BLOCK ) continue;
         // All of the selection when the press was on part of it, else that one block.
         bool take = c->press_item < 0 ? in_group( d, i, c->press_group ) : i == c->press_item || ( c->many.count && canvas_picked( c->press_item ) && canvas_picked( i ) );
         if ( !take ) continue;
-        it.raised = true;
+        if ( !copy ) it.raised = true;
         push( &c->move_arena, &c->moving, i );
         push( &c->move_arena, &c->moving_from, V2{ it.x, it.y } );
     }
+    if ( c->by_title || copy ) return;
+    // Of several blocks, a group they are all of goes along whole. A single one leaves its group.
+    d->held = push_array<bool>( &c->move_arena, d->groups.count );
+    for ( int g = 0; g < d->groups.count; ++g )
+    {
+        int in = 0, left = 0;
+        for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].kind == ITEM_BLOCK && in_group( d, i, g ) ) ++( d->items[i].raised ? in : left );
+        d->held[g] = !in || left || c->moving.count == 1;
+    }
+    while ( c->drop_home >= 0 && !d->held[c->drop_home] ) c->drop_home = d->groups[c->drop_home].parent;
+    c->drop_group = c->drop_home;
 }
 // Follows the mouse in whole squares. From the first one on, every block has a place of its own.
 static void keep_moving( Doc *d )
@@ -144,20 +177,25 @@ static void keep_moving( Doc *d )
     g_ui.cursor = CURSOR_MOVE;
     V2 by = to_world( g_ui.mouse ) - c->press_world;
     by = { floorf( by.x + 0.5f ), floorf( by.y + 0.5f ) };
-    if ( by.x == c->moved_by.x && by.y == c->moved_by.y ) return;
+    int over = c->by_title && !canvas_copying() ? -1 : group_at( d, to_world( g_ui.mouse ) );
+    // A copy of a group does not go into the group itself: still over that, it goes beside it.
+    if ( c->by_title && over >= 0 && follow::group_has( d, c->press_group, over ) ) over = d->groups[c->press_group].parent;
+    if ( by.x == c->moved_by.x && by.y == c->moved_by.y && over == c->drop_group ) return;
     c->moved_by = by;
+    c->drop_group = over;
+    c->drop_new = !c->by_title && over != c->drop_home;
+    if ( canvas_copying() ) return;
     for ( int i = 0; i < d->items.count; ++i ) d->items[i].placed |= d->items[i].kind == ITEM_BLOCK;
     for ( int i = 0; i < c->moving.count; ++i )
     {
         Item *it = &d->items[c->moving[i]];
         it->x = c->moving_from[i].x + by.x;
         it->y = c->moving_from[i].y + by.y;
+        if ( d->held && ( it->from_group < 0 || d->held[it->from_group] ) ) it->group = c->drop_new ? over : it->from_group;
     }
     // All of it while that is quick, or else in part until it is put down.
     doc_follow( d, d->placed && d->layout_ms > 40 );
 }
-static bool canvas_moving() { return g_canvas.press == Canvas::PRESS_MOVE; }
-static bool canvas_busy() { return canvas_moving() || canvas_wiring(); }       // something is in the hand
 // Lets go without keeping it. The caller puts moved blocks back.
 static void canvas_let_go()
 {
@@ -180,14 +218,14 @@ static void carry_wire( const Doc *d, const Signal& s, WireAsk *wired )
 {
     Canvas *c = &g_canvas;
     float u = unit_px( c->cam.zoom );
-    c->wire_drop = { -1, 0, false };
+    c->wire_drop = c->wire_not = { -1, 0, false };
     if ( !s.hover || s.dragging ) return;
     find_hot( d, to_world( g_ui.mouse ), false );
-    aim_wire( d, hold_reach() );
+    aim_wire( d, hold_reach(), false );
     if ( c->wire_drop.item >= 0 && !( d->items[c->wire_drop.item].kind == ITEM_BLOCK ? u >= NAMES_ONLY * g_ui.scale : edge_named( u ) ) ) c->wire_drop = { -1, 0, false };
-    if ( c->wire_drop.item >= 0 ) g_ui.cursor = CURSOR_HAND;
+    if ( is_end( c->wire_drop ) ) g_ui.cursor = CURSOR_HAND;
     if ( !s.clicked ) return;
-    if ( c->wire_drop.item >= 0 ) *wired = end_wire( d );
+    if ( is_end( c->wire_drop ) ) *wired = end_wire( d );
     else if ( !on_mark( d, c->wire_end ) ) return;
     c->carried = false;
     g_ui.tip_hold = true;
@@ -196,43 +234,49 @@ static void carry_wire( const Doc *d, const Signal& s, WireAsk *wired )
 
 // What a press turns into once the mouse has moved: carrying blocks, a box around some, or
 // carrying the whole drawing, or a wire from a port. Returns true when blocks were put down
-// somewhere else, and in `wired` what to do about a wire.
+// somewhere else, or copies of them, and in `wired` what to do about a wire.
 static bool follow_press( Doc *d, const Signal& s, bool editable, WireAsk *wired )
 {
     Canvas *c = &g_canvas;
     if ( s.dragging && c->press == Canvas::PRESS_NONE )
     {
         bool left = g_ui.active_button == MOUSE_LEFT, on_blocks = c->press_item >= 0 || c->press_group >= 0;
-        c->press = c->carried ? Canvas::PRESS_PAN : left && editable && c->press_end.item >= 0 ? Canvas::PRESS_WIRE : left && ( os_mods() & MOD_SHIFT ) && c->press_item < 0 ? Canvas::PRESS_BOX : left && on_blocks && editable ? Canvas::PRESS_MOVE : Canvas::PRESS_PAN;
-        if ( c->press == Canvas::PRESS_MOVE ) begin_move( d );
+        c->press = c->carried ? Canvas::PRESS_PAN : left && editable && is_end( c->press_end ) ? Canvas::PRESS_WIRE : left && ( os_mods() & MOD_SHIFT ) && c->press_item < 0 ? Canvas::PRESS_BOX : left && on_blocks && editable ? ( os_mods() & MOD_CTRL ? Canvas::PRESS_COPY : Canvas::PRESS_MOVE ) : Canvas::PRESS_PAN;
+        if ( canvas_moving() || canvas_copying() ) begin_move( d );
         if ( c->press == Canvas::PRESS_WIRE ) begin_wire( d, c->press_end );
     }
     if ( s.down )
     {
-        if ( c->press == Canvas::PRESS_MOVE ) keep_moving( d );
+        if ( canvas_moving() || canvas_copying() ) keep_moving( d );
         if ( c->press == Canvas::PRESS_WIRE )
         {
             find_hot( d, to_world( g_ui.mouse ), false );
-            aim_wire( d, max_of( 12 * g_ui.scale / unit_px( c->cam.zoom ), 0.7f ) );
+            aim_wire( d, max_of( 12 * g_ui.scale / unit_px( c->cam.zoom ), 0.7f ), true );
             g_ui.cursor = CURSOR_HAND;
         }
         return false;
     }
     if ( c->press == Canvas::PRESS_WIRE ) *wired = end_wire( d );
-    if ( canvas_moving() || c->press == Canvas::PRESS_WIRE ) { g_ui.tip_hold = true; g_ui.tip_held_at = g_ui.mouse; }
-    bool moved = c->press == Canvas::PRESS_MOVE && ( c->moved_by.x != 0 || c->moved_by.y != 0 );
+    if ( canvas_moving() || canvas_copying() || c->press == Canvas::PRESS_WIRE ) { g_ui.tip_hold = true; g_ui.tip_held_at = g_ui.mouse; }
+    c->copied = canvas_copying();
+    d->held = nullptr;                      // the boxes fit their blocks again
+    bool moved = ( canvas_moving() || canvas_copying() ) && ( c->moved_by.x != 0 || c->moved_by.y != 0 );
     if ( c->press == Canvas::PRESS_BOX ) end_box( d );
     c->press = Canvas::PRESS_NONE;
     return moved;
 }
 
-struct CanvasAsk { int open; bool moved; WireAsk wired; };      // an item to open or -1; blocks or a wire to write down
+// An item to open or -1; blocks or a wire to write down; the list on the edge to add to, by hand;
+// the setting of a block to type a value for.
+// `give`: the setting of a block to type a value for, or, when it is no setting, the block to type units for.
+struct CanvasAsk { int open; bool moved; WireAsk wired; End add, give; };
 static CanvasAsk canvas_input( Doc *d, const Box *box, bool editable )
 {
     Canvas *c = &g_canvas;
     Signal s = ui_signal( box );
-    editable = editable && d->composite && !d->unreadable;
+    editable = c->heads = editable && d->composite && !d->unreadable;
     WireAsk wired = {};
+    const End none = { NO_ITEM, 0, false };
     bool moved = follow_press( d, s, editable, &wired ), carried = c->carried;
     // The first click of a double one took hold of a port. It was the block that was meant.
     int inside = carried && s.double_clicked && c->press_end.item >= 0 && on_mark( d, c->press_end ) ? c->press_end.item : -1;
@@ -240,7 +284,8 @@ static CanvasAsk canvas_input( Doc *d, const Box *box, bool editable )
     move_camera( box, s, s.dragging && c->press == Canvas::PRESS_PAN );
     canvas_cool();
     if ( s.hover && !s.dragging && !carried ) find_hot( d, to_world( g_ui.mouse ), editable );
-    if ( c->hot_end.item >= 0 ) g_ui.cursor = CURSOR_HAND;
+    if ( is_end( c->hot_end ) ) g_ui.cursor = CURSOR_HAND;
+    if ( c->hot_value || c->hot_units ) g_ui.cursor = CURSOR_TEXT;
     if ( s.pressed )
     {
         c->press_world = to_world( g_ui.mouse );
@@ -248,12 +293,18 @@ static CanvasAsk canvas_input( Doc *d, const Box *box, bool editable )
         c->press_group = c->hot_item >= 0 ? -1 : c->hot_group;
         c->press_end   = os_mods() & ( MOD_CTRL | MOD_SHIFT ) ? End{ -1, 0, false } : c->hot_end;
     }
-    if ( carried ) return { inside, moved, wired };
+    if ( carried ) return { inside, moved, wired, none, none };
+    if ( s.clicked && is_new( c->press_end ) && same_end( c->press_end, c->hot_end ) ) return { -1, moved, wired, c->press_end, none };
     if ( s.clicked && c->press_end.item >= 0 && c->hot_end.item >= 0 && on_mark( d, c->press_end ) )
     {
         begin_wire( d, c->press_end );
         c->carried = true;
-        return { -1, moved, wired };
+        return { -1, moved, wired, none, none };
+    }
+    if ( s.clicked && ( c->hot_value || c->hot_units ) && !( os_mods() & ( MOD_CTRL | MOD_SHIFT ) ) )
+    {
+        canvas_select( c->hot_item );
+        return { -1, moved, wired, none, { c->hot_item, c->hot_units ? 0 : -1 - c->hot_slot, false } };
     }
     if ( s.clicked && ( os_mods() & ( MOD_CTRL | MOD_SHIFT ) ) )
     {
@@ -267,7 +318,7 @@ static CanvasAsk canvas_input( Doc *d, const Box *box, bool editable )
         else                         canvas_select( -1, -1, group_at( d, to_world( g_ui.mouse ) ) );
     }
     canvas_tip( d );
-    return { s.double_clicked ? c->hot_item : -1, moved, wired };
+    return { s.double_clicked ? c->hot_item : -1, moved, wired, none, none };
 }
 
 // ─── Drawing ─────────────────────────────────────────────────────────────────
@@ -297,21 +348,29 @@ static void draw_grid()
         }
 }
 
+// The group that a block in the hand would go into, when that is not the one it is in.
+static int drop_target()
+{
+    const Canvas *c = &g_canvas;
+    if ( c->ghost.n ) return c->hot_group;
+    return ( canvas_moving() && c->drop_new ) || canvas_copying() ? c->drop_group : -1;
+}
+// A title at the top of its box, readable when zoomed out, as long as it fits.
+static void draw_title( Rect r, Color color, Str s )
+{
+    const float u = unit_px( g_canvas.cam.zoom ), size = min_of( max_of( u * layout::GROUP_SIZE, 11 * g_ui.scale ), max_of( u * 1.5f, 6.f ) );
+    if ( size > 5 ) d_text_in( FONT_BOLD, size, { r.x0 + u * 0.8f, r.y0 + u * 0.2f, r.x1 - u * 0.3f, r.y0 + u * 1.7f }, color, s );
+}
 // The composite's own edge, and the groups in it.
 static void draw_frames( const Doc *d, float others )
 {
     Canvas *c = &g_canvas;
-    float u = unit_px( c->cam.zoom ), round = T().block_radius * g_ui.scale * 1.5f;
-    auto label = [&]( Rect r, Color color, Str s )      // readable when zoomed out, as long as it fits its box
-    {
-        float size = min_of( max_of( u * layout::GROUP_SIZE, 11 * g_ui.scale ), max_of( u * 1.5f, 6.f ) );
-        if ( size > 5 ) d_text_in( FONT_BOLD, size, { r.x0 + u * 0.8f, r.y0 + u * 0.2f, r.x1 - u * 0.3f, r.y0 + u * 1.7f }, color, s );
-    };
+    float round = T().block_radius * g_ui.scale * 1.5f;
     if ( d->composite )
     {
         Rect r = screen_rect( d->frame );
         d_box( r, T().frame_bg, T().frame_line, round, max_of( 1.f, floorf( T().block_border * 1.5f * g_ui.scale + 0.5f ) ) );
-        label( r, T().block_text, d->name );
+        draw_title( r, T().block_text, d->name );
     }
     for ( int raised = 0; raised < 2; ++raised )
         for ( int g = 0; g < d->groups.count; ++g )
@@ -321,8 +380,15 @@ static void draw_frames( const Doc *d, float others )
             if ( G.raised != !!raised || !rect_touch( r, c->view ) || !G.w ) continue;
             float line = max_of( 1.f, floorf( g_ui.scale ) );
             bool hand = hand_shown(), overlaps = G.overlaps && !hand;       // orange is for the wire then
+            if ( drop_target() == g )            // where what is in the hand would go
+            {
+                d_box( r, T().group_bg, T().select, round, line * 2 );
+                d_box( r, color_fade( T().select, 0.08f ), 0, round, 0 );
+                draw_title( r, T().block_text, G.label );
+                continue;
+            }
             d_box( r, T().group_bg, c->sel_group == g && !hand ? T().select : overlaps ? color_fade( T().warn, others ) : c->hot_group == g ? T().text_muted : T().group_line, round, overlaps ? line * 2 : line );
-            label( r, T().group_text, G.label );
+            draw_title( r, T().group_text, G.label );
         }
 }
 
@@ -368,7 +434,7 @@ static Lit wire_lit( const Wire& x, int index, Focus f )
 {
     const Canvas *c = &g_canvas;
     // Where the signal in the hand goes already.
-    if ( hand_shown() ) return !x.sets && c->wire_end.output && x.src == c->wire_end.item && x.src_port == c->wire_end.port ? LIT_OUT : LIT_NO;
+    if ( hand_shown() ) return c->wire_end.output && x.src == c->wire_end.item && x.src_port == c->wire_end.port ? LIT_OUT : LIT_NO;
     if ( index == f.wire ) return LIT_SELF;
     bool in = f.has[x.dst], out = f.has[x.src];
     if ( f.item < 0 ) return in && out ? LIT_INSIDE : in ? LIT_IN : out ? LIT_OUT : LIT_NO;
@@ -444,8 +510,8 @@ static void draw_dots( const Doc *d, const Array<LitWire>& lit, float width, flo
 static void draw_hand( const Doc *d, float width )
 {
     const Canvas *c = &g_canvas;
-    if ( !hand_shown() || ( c->wire_kept && c->wire_drop.item < 0 ) ) return;
-    V2 a = end_at( d, c->wire_end ), b = c->wire_drop.item >= 0 ? end_at( d, c->wire_drop ) : to_world( g_ui.mouse );
+    if ( !hand_shown() || ( c->wire_kept && !is_end( c->wire_drop ) ) ) return;
+    V2 a = end_at( d, c->wire_end ), b = is_end( c->wire_drop ) ? end_at( d, c->wire_drop ) : to_world( g_ui.mouse );
     if ( !c->wire_end.output ) swap_of( a, b );
     Array<V2> p = {};
     auto to = [&]( float x, float y ) { push( ui_arena(), &p, V2{ x, y } ); };
@@ -464,7 +530,17 @@ static void draw_hand( const Doc *d, float width )
     PathPart path = { p, { push_array<bool>( ui_arena(), p.count ), p.count }, 0 };
     Color color = c->wire_drop.item >= 0 && !hand_fits( d, c->wire_drop ) ? T().error : T().select;
     draw_wire( path, width * 1.5f, color );
-    if ( c->wire_drop.item < 0 ) draw_port( to_screen( c->wire_end.output ? b : a ), color, false, port_px() );
+    if ( !is_end( c->wire_drop ) ) draw_port( to_screen( c->wire_end.output ? b : a ), color, false, port_px() );
+    if ( !is_new( c->wire_drop ) ) return;
+    // What it would make, as it would be there: a mark on the edge and the name outside.
+    const V2 at = to_screen( end_at( d, c->wire_drop ) );
+    const Str name = port_of( d, c->wire_end ).name;
+    const float u = unit_px( c->cam.zoom ), size = edge_text( u ), gap = edge_gap( u ), w = text_width( FONT_UI, size, name ) + 2, mark = max_of( port_px(), 8 * g_ui.scale ) * 1.4f;
+    if ( c->wire_drop.item == NEW_SETTING ) draw_square( at, T().select, false, mark );
+    else draw_port( at, T().select, false, mark );
+    if ( fabsf( c->wire_drop_at.y - layout::edge_head( d, new_kind( c->wire_drop ) ).y ) < 0.1f ) return;       // the heading is there
+    const float x = c->wire_drop.item == NEW_OUTPUT ? at.x + gap : at.x - gap - w;
+    d_text_in( FONT_UI, size, { x, at.y - size, x + w, at.y + size }, T().select, name );
 }
 
 // Below the mouse, and on the side away from the names of the ports it is going to.
@@ -486,6 +562,54 @@ static void draw_hand_words( const Doc *d )
     d_text_in( FONT_UI, size, { x + pad, y + row, x + w, y + 2 * row }, words.bad ? T().error : T().select, words.where );
 }
 
+// Beside the mouse: what letting go of blocks would do, besides putting them there.
+static Str drop_words( const Doc *d )
+{
+    const Canvas *c = &g_canvas;
+    if ( !canvas_copying() && !( canvas_moving() && c->drop_new ) ) return {};
+    const char *into = c->drop_group >= 0 ? str_fmt( ui_arena(), "into %s", d->groups[c->drop_group].label.p ).p : "";
+    if ( canvas_moving() ) return c->drop_group >= 0 ? str( into ) : str_fmt( ui_arena(), "out of %s", d->groups[c->drop_home].label.p );
+    const Str what = c->by_title ? str_fmt( ui_arena(), "a copy of %s", d->groups[c->press_group].label.p ) : c->moving.count == 1 ? str_fmt( ui_arena(), "a copy of %s", d->items[c->moving[0]].name.p ) : str_fmt( ui_arena(), "%d copies", c->moving.count );
+    return *into ? str_fmt( ui_arena(), "%s, %s", what.p, into ) : what;
+}
+static void draw_drop_words( const Doc *d )
+{
+    const Canvas *c = &g_canvas;
+    const Str say = drop_words( d );
+    if ( !say.n || !rect_has( c->view, g_ui.mouse ) ) return;
+    const float size = S( T().small_size ), row = S( 19 ), pad = S( 8 ), w = text_width( FONT_UI, size, say ) + 2 * pad + 2, h = row + pad * 0.5f;
+    const float x = floorf( min_of( g_ui.mouse.x + S( 16 ), max_of( c->view.x0 + pad, c->view.x1 - pad - w ) ) );
+    float y = floorf( g_ui.mouse.y + S( 18 ) );
+    if ( y + h > c->view.y1 - pad ) y = floorf( g_ui.mouse.y - S( 18 ) - h );
+    d_box( { x, y, x + w, y + h }, T().tooltip_bg, T().panel_line, S( T().ui_radius ), max_of( 1.f, floorf( g_ui.scale ) ) );
+    d_text_in( FONT_UI, size, { x + pad, y, x + w, y + h }, T().select, say );
+}
+// The copies on their way, over everything.
+static void draw_copies( const Doc *d )
+{
+    const Canvas *c = &g_canvas;
+    if ( !canvas_copying() || ( c->moved_by.x == 0 && c->moved_by.y == 0 ) ) return;
+    for ( int g = 0; c->by_title && g < d->groups.count; ++g )
+    {
+        Rect r = group_rect( d->groups[g] );
+        if ( !d->groups[g].w || !follow::group_has( d, c->press_group, g ) ) continue;
+        r = screen_rect( { r.x0 + c->moved_by.x, r.y0 + c->moved_by.y, r.x1 + c->moved_by.x, r.y1 + c->moved_by.y } );
+        d_box( r, T().group_bg, g == c->press_group ? T().select : T().group_line, T().block_radius * g_ui.scale * 1.5f, max_of( 1.f, floorf( ( g == c->press_group ? 2 : 1 ) * g_ui.scale ) ) );
+        draw_title( r, T().block_text, d->groups[g].label );
+    }
+    for ( int i = 0; i < c->moving.count; ++i )
+    {
+        Item *it = &d->items.v[c->moving[i]];
+        const Item was = *it;
+        it->x += c->moved_by.x;
+        it->y += c->moved_by.y;
+        it->overlaps = false;
+        draw_item( d, c->moving[i], 0.85f, ATT_NONE );
+        if ( !c->by_title ) d_box( screen_rect( rect_grow( item_rect( *it ), 0.15f ) ), 0, T().select, T().block_radius * g_ui.scale * 1.3f, max_of( 1.f, floorf( 2 * g_ui.scale ) ) );
+        *it = was;
+    }
+}
+
 // What the mouse and the keys do, quietly in the lower left corner. Part of the grid: wires
 // go over it, and it makes way for blocks and groups.
 static void draw_hints( const Doc *d )
@@ -495,13 +619,17 @@ static void draw_hints( const Doc *d )
     static const Hint HINTS[] = {
         { "Wheel",        "zoom" },
         { "Drag",         "pan" },
-        { "Drag a block", "move it, or a group by its title", true },
+        { "Drag a block", "move it, into a group or out; Ctrl+drag copies it, or a group by its title", true },
         { "Drag a port",  "draw a wire, or take one off an input", true },
+        { "Drag to the edge", "make a port there an input or output", true },
+        { "+ on the edge", "add a setting, input or output: click, or drag to a block", true },
+        { "Click a value", "type over it, or over the units below a block's name", true },
         { "Click a port", "carry a wire to the next click, pan and zoom on the way", true },
         { "Click",        "select, trace its wires" },
-        { "Ctrl+click",   "select one more" },
-        { "Shift+drag",   "select with a box" },
-        { "Delete",       "take the selected wire out", true },
+        { "Ctrl+click",   "select one more, or Shift+drag a box around some" },
+        { "Space",        "add a block, or drag one from Nodes", true },
+        { "Ctrl+G",       "group the selected blocks, Ctrl+Shift+G ungroup", true },
+        { "F2, Delete",   "rename what is selected, take it out", true },
         { "Double-click", "go inside, Backspace back" },
         { "Esc",          "cancel a drag, or clear", true },
         { "Ctrl+Z",       "undo, Ctrl+Shift+Z redo", true },
@@ -537,18 +665,53 @@ static void draw_hints( const Doc *d )
     }
 }
 
+// Where a corner goes that belongs to a block held by its name.
+static V2 ghost_spot( V2 world ) { return { floorf( world.x - 0.5f ), floorf( world.y - 0.5f ) }; }
+// A block that is not there yet. What ports it has is known once it is.
+static void draw_ghost()
+{
+    const Canvas *c = &g_canvas;
+    if ( !c->ghost.n ) return;
+    float u = unit_px( c->cam.zoom );
+    V2 at = to_screen( c->ghost_at );
+    float size = max_of( u * layout::NAME_SIZE, 9 * g_ui.scale ), w = text_width( FONT_BOLD, size, c->ghost ) + u * 1.4f, h = max_of( u * 4, size * 2.4f );
+    Rect r = { floorf( at.x ), floorf( at.y ), floorf( at.x + w ), floorf( at.y + h ) };
+    float round = T().block_radius * g_ui.scale;
+    d_box( r, color_fade( T().block_header, 0.85f ), T().select, round, max_of( 1.f, floorf( 2 * g_ui.scale ) ) );
+    d_text_in( FONT_BOLD, size, { r.x0 + u * 0.7f, r.y0, r.x1, r.y0 + max_of( u * 1.85f, size * 1.2f ) }, T().block_text, c->ghost );
+    float line = r.y0 + max_of( u * 1.85f, size * 1.2f );
+    d_rect( { r.x0 + 2, floorf( line ), r.x1 - 2, floorf( line ) + max_of( 1.f, S( 1 ) ) }, pkg_color( (PkgKind)c->ghost_pkg ) );
+}
+
 static void canvas_draw( Box *b )
 {
     Canvas *c = &g_canvas;
     const Doc *d = (const Doc *)b->user;
     c->view = b->rect;
     draw_grid();
-    if ( !d || !d->items.count ) return;
+    if ( !d ) return;
+    if ( !d->items.count )
+    {
+        if ( d->composite )
+        {
+            draw_frames( d, 1 );
+            draw_edge_headings( d, 1 );
+        }
+        if ( d->composite && !d->library )
+        {
+            const Str say = str( "Press Space to add a block, or drag one here from Nodes" );
+            const float size = S( T().ui_size + 2 ), w = text_width( FONT_UI, size, say );
+            const V2 mid = rect_mid( b->rect );
+            if ( !c->ghost.n ) d_text_in( FONT_UI, size, { floorf( mid.x - w * 0.5f ), mid.y - size, mid.x + w, mid.y + size }, T().text_muted, say );
+        }
+        draw_ghost();
+        return;
+    }
     canvas_build( d );
     draw_hints( d );
 
     // While blocks are carried the rest stays lit: it is what they are being lined up with.
-    bool selected = ( c->sel_item >= 0 || c->sel_wire >= 0 || c->sel_group >= 0 || c->many.count || c->press == Canvas::PRESS_BOX || hand_shown() ) && !canvas_moving();
+    bool selected = ( c->sel_item >= 0 || c->sel_wire >= 0 || c->sel_group >= 0 || c->many.count || c->press == Canvas::PRESS_BOX || hand_shown() ) && !canvas_moving() && !canvas_copying();
     Focus focus = focus_of( d );
     c->fade = ui_toward( c->fade, selected ? 1.f : 0.f );
     float others = 1 - ( 1 - T().fade_others ) * c->fade;
@@ -569,6 +732,9 @@ static void canvas_draw( Box *b )
     for ( int raised = 0; raised < 2; ++raised )
         for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].raised == !!raised ) draw_item( d, i, attention[i] ? 1.f : others, attention[i] );
     if ( d->composite ) draw_edge_headings( d, others );
+    draw_ghost();
+    draw_copies( d );
+    draw_drop_words( d );
     draw_hand( d, width );
     draw_hand_words( d );
     if ( c->press == Canvas::PRESS_BOX ) d_box( screen_rect( box_picked() ), color_fade( T().select, 0.08f ), T().select, 0, max_of( 1.f, floorf( g_ui.scale ) ) );

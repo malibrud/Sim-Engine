@@ -100,6 +100,12 @@ static bool value_parts( Str s, Str *value, Str *unit )
     *value = { s.p, k };
     return k > 0;
 }
+// As it is typed and shown: `10 (mm)` in the text is `10 mm` in a box.
+static Str value_bare( Str s )
+{
+    Str value, unit;
+    return s.n && s.p[0] != '{' && value_parts( s, &value, &unit ) ? str_fmt( ui_arena(), "%.*s %.*s", value.n, value.p, unit.n, unit.p ) : s;
+}
 // What a member is, as toned text: its value, unit and type, or without a value its type and unit.
 static Str member_text( Str value, Str type, bool scalar )
 {
@@ -171,6 +177,7 @@ static int held_outputs( const Item& it )
 static Str end_text( const Doc *d, int item, int port, bool output )
 {
     const Item& it = d->items[item];
+    if ( port < 0 ) return str_fmt( ui_arena(), "%s.%s", it.name.p, it.slots[-1 - port].name.p );
     const Array<Port>& ports = output ? it.out : it.in;
     return it.kind == ITEM_BLOCK && ports.count > 1 ? str_fmt( ui_arena(), "%s.%s", it.name.p, ports[port].name.p ) : it.name;
 }

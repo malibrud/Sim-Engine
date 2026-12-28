@@ -41,6 +41,7 @@ static float edge_text( float u ) { return max_of( u * layout::PORT_SIZE, 11.5f 
 static float edge_gap( float u )  { return max_of( u * 0.5f, 9 * g_ui.scale ); }
 static bool  edge_named( float u ) { return u > 5 * g_ui.scale; }
 
+static Str   edge_word( ItemKind kind ) { return str( kind == ITEM_SETTING ? "SETTINGS" : kind == ITEM_INPUT ? "INPUTS" : "OUTPUTS" ); }
 static Color edge_color( ItemKind kind ) { return kind == ITEM_SETTING ? T().setting : kind == ITEM_INPUT ? T().edge_input : T().edge_output; }
 
 // A mark, and the name outside it.
@@ -71,24 +72,55 @@ static void draw_edge_item( const Doc *d, const Item& it, Rect r, const ItemLook
     else draw_port( { edge, mid }, color, open, mark );
 }
 
-// Over each list on the edge: what it is, in the color of the marks below.
+// Over each list on the edge: what it is, in the color of the marks below, and where it can be
+// added to, a + on the edge. An empty list shows only then. On the screen.
+struct EdgeHeading { Rect text, plus, all; float size; bool shown; };
+static EdgeHeading edge_heading( const Doc *d, ItemKind kind )
+{
+    const float u = unit_px( g_canvas.cam.zoom ), gap = edge_gap( u );
+    EdgeHeading h = {};
+    h.size = min_of( edge_text( u ) * 1.08f, u * 1.6f );
+    h.shown = g_canvas.heads;
+    for ( int i = 0; i < d->items.count; ++i ) h.shown |= d->items[i].kind == kind;
+    const V2 at = to_screen( layout::edge_head( d, kind ) );
+    const float w = text_width( FONT_BOLD, h.size, edge_word( kind ) ) + 2, x = floorf( at.x ), y = floorf( at.y ), half = floorf( clamp_of( u * 0.42f, 6 * g_ui.scale, 11 * g_ui.scale ) );
+    const float out = max_of( gap, half + 5 * g_ui.scale );
+    h.text = kind == ITEM_OUTPUT ? Rect{ x + out, y - h.size, x + out + w, y + h.size } : Rect{ x - out - w, y - h.size, x - out, y + h.size };
+    h.plus = { x - half, y - half, x + half + 1, y + half + 1 };
+    h.all  = rect_grow( follow::rect_join( { h.text.x0, y - h.size * 0.7f, h.text.x1, y + h.size * 0.7f }, h.plus ), 2 * g_ui.scale );
+    return h;
+}
+static void draw_plus( Rect r, Color color, bool square, bool lit )
+{
+    const float line = max_of( 1.f, floorf( 1.4f * g_ui.scale ) ), arm = floorf( rect_w( r ) * 0.24f );
+    const V2 mid = { floorf( ( r.x0 + r.x1 ) * 0.5f ), floorf( ( r.y0 + r.y1 ) * 0.5f ) };
+    d_box( r, lit ? color : T().canvas_bg, color, square ? 2 * g_ui.scale : rect_w( r ) * 0.5f, line );
+    const Color ink = lit ? T().canvas_bg : color;
+    const float a = floorf( line * 0.5f ), b = line - a;
+    d_rect( { mid.x - arm, mid.y - a, mid.x + arm + 1, mid.y + b }, ink );
+    d_rect( { mid.x - a, mid.y - arm, mid.x + b, mid.y + arm + 1 }, ink );
+}
 static void draw_edge_headings( const Doc *d, float fade )
 {
-    float u = unit_px( g_canvas.cam.zoom ), size = min_of( edge_text( u ) * 1.08f, u * 1.6f ), gap = edge_gap( u );
-    if ( !edge_named( u ) ) return;
-    struct { ItemKind kind; const char *name; } lists[] = { { ITEM_SETTING, "SETTINGS" }, { ITEM_INPUT, "INPUTS" }, { ITEM_OUTPUT, "OUTPUTS" } };
-    for ( auto& list : lists )
+    if ( !edge_named( unit_px( g_canvas.cam.zoom ) ) ) return;
+    for ( ItemKind kind : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT } )
     {
-        const Item *top = nullptr;
-        for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].kind == list.kind && ( !top || d->items[i].y < top->y ) ) top = &d->items[i];
-        if ( !top ) continue;
-        bool out = list.kind == ITEM_OUTPUT;
-        Rect r = screen_rect( item_rect( *top ) );
-        float w = text_width( FONT_BOLD, size, str( list.name ) ) + 2, x = out ? r.x0 + gap : r.x1 - gap - w, mid = r.y0 - u * 1.2f;
-        d_text_in( FONT_BOLD, size, { x, mid - size, x + w, mid + size }, color_fade( edge_color( list.kind ), fade ), str( list.name ), out ? ALIGN_LEFT : ALIGN_RIGHT );
+        const EdgeHeading h = edge_heading( d, kind );
+        if ( !h.shown ) continue;
+        const End e = new_end( kind );
+        const bool held = hand_shown() && ( same_end( e, g_canvas.wire_end ) || same_end( e, g_canvas.wire_drop ) ), lit = held || same_end( e, g_canvas.hot_end );
+        const Color color = held ? T().select : edge_color( kind );
+        d_text_in( FONT_BOLD, h.size, h.text, color_fade( color, held ? 1 : fade ), edge_word( kind ), kind == ITEM_OUTPUT ? ALIGN_LEFT : ALIGN_RIGHT );
+        if ( g_canvas.heads ) draw_plus( h.plus, color_mix( T().canvas_bg, color, lit ? 1 : max_of( fade, 0.5f ) ), kind == ITEM_SETTING, lit );
     }
 }
 
+// Where a block's units are, on the screen.
+static Rect units_rect( const Item& it )
+{
+    const float x = it.x + 0.95f + text_width( FONT_UI, layout::TYPE_SIZE, it.type );
+    return screen_rect( { x, it.y + 0.95f, x + text_width( FONT_UI, layout::TYPE_SIZE, it.units ), it.y + 1.75f } );
+}
 // The name, the type and its units, over the line in the package's color.
 static void draw_block_header( const Item& it, Rect r, Rect in, float round, const ItemLook& k )
 {
@@ -103,9 +135,16 @@ static void draw_block_header( const Item& it, Rect r, Rect in, float round, con
     d_text_in( FONT_UI, u * layout::TYPE_SIZE, type, tint, it.type );
     if ( !it.units.n ) return;
     type.x0 += text_width( FONT_UI, u * layout::TYPE_SIZE, it.type ) + u * 0.25f;
-    d_text_in( FONT_UI, u * layout::TYPE_SIZE, type, k.dim( T().type_text ), it.units );
+    if ( k.hot && g_canvas.hot_units ) d_box( rect_grow( units_rect( it ), u * 0.1f ), T().field_bg, T().accent, u * 0.15f, max_of( 1.f, floorf( g_ui.scale ) ) );
+    d_text_in( FONT_UI, u * layout::TYPE_SIZE, type, k.dim( it.units_due ? T().warn : T().type_text ), it.units );
 }
 
+// Where the value of a setting is on a block, on the screen.
+static Rect value_rect( const Item& it, int slot )
+{
+    const float y = it.y + 2 + slot;
+    return screen_rect( { it.x + layout::value_from( it.slots[slot] ), y + 0.1f, it.x + it.w - 0.4f, y + 0.9f } );
+}
 // Settings, inputs beside outputs, states, with a line between one kind and the next. Each member
 // is on the row the layout gave it.
 static void draw_block_rows( const Doc *d, const Item& it, Rect r, Rect in, const ItemLook& k )
@@ -133,8 +172,24 @@ static void draw_block_rows( const Doc *d, const Item& it, Rect r, Rect in, cons
     {
         bool lit = k.hot && c->hot_slot == i;
         for ( int n = 0; it.whole && k.hot && c->hot_slot >= 0 && n < d->uses.count; ++n ) lit |= d->uses[n].from == c->hot_slot && d->uses[n].to == i;
-        name( i, it.slots[i].name, lit );
-        draw_square( { r.x0, middle( (float)i ) }, k.dim( T().setting ), false, k.port );
+        // Filled when it is given a value here, and not when it goes by its default or has none.
+        const Port& p = it.slots[i];
+        const End end = { k.index, -1 - i, false };
+        const Call call = it.whole ? CALL_NONE : port_call( d, end );
+        if ( tagged( call, end ) )
+        {
+            const float half = u * 0.44f, mid = middle( (float)i );
+            draw_tag( d, end, call, { r.x0 - half, mid - half, r.x0 + pad + text_width( FONT_UI, u * layout::PORT_SIZE, p.name ) + u * 0.4f, mid + half } );
+        }
+        if ( call ) lit = call == CALL_HERE && !tagged( call, end );
+        Color color = call > CALL_NO ? T().select : k.dim( p.lacks && !call ? T().warn : T().setting );
+        if ( call == CALL_NO ) color = color_fade( color, T().fade_others );
+        name( i, p.name, lit, 0, ALIGN_LEFT, call );
+        const Rect at = value_rect( it, i );
+        if ( k.hot && c->hot_value && c->hot_slot == i ) d_box( rect_grow( at, u * 0.1f ), T().field_bg, T().accent, u * 0.15f, max_of( 1.f, floorf( g_ui.scale ) ) );
+        const Color tone = p.lacks ? T().warn : p.given ? T().text_value : color_mix( T().block_bg, T().text_value, 0.5f );
+        if ( p.say.n ) d_text_in( FONT_UI, u * layout::VALUE_SIZE, at, call == CALL_NO ? color_fade( k.dim( tone ), T().fade_others ) : k.dim( tone ), p.say, ALIGN_RIGHT );
+        draw_square( { r.x0, middle( (float)i ) }, color, !p.given && !it.whole, call == CALL_HERE || same_end( end, c->hot_end ) ? k.port * 1.4f : k.port );
     }
     for ( int side = 0; side < 2; ++side )
     {

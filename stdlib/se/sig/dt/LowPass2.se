@@ -40,10 +40,10 @@ node LowPass2 {
     }
 
     // Prewarped so the designed break lands exactly at wn under the bilinear
-    // map. Prewarping is deliberately NOT a derived setting: K*tan(wn/K) is
-    // dimensionally T^-1 while wn is angle*T^-1, so the standard formula does
-    // not type-check once angle is a base dimension (§4.5). It is honest
-    // arithmetic on erased units, so it belongs here.
+    // map. Prewarping is deliberately NOT a derived setting: in K*tan(wn/K),
+    // K = 2 fs counts samples a second, and a setting would read the `(Hz)` of
+    // fs as cycles and convert by a 2*pi that does not belong (§4.5). It is
+    // honest arithmetic on erased units (§4.4), so it belongs here.
     init() {
         const double K  = 2.0 * param.fs;
         const double wa = K * std::tan(param.wn / K);

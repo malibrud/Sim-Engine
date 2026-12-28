@@ -7,7 +7,7 @@ enum Key
 {
     KEY_NONE, KEY_ESC, KEY_ENTER, KEY_TAB, KEY_BACKSPACE, KEY_DELETE,
     KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_HOME, KEY_END, KEY_PAGEUP, KEY_PAGEDOWN,
-    KEY_F5, KEY_A = 'A', KEY_Z = 'Z', KEY_0 = '0', KEY_9 = '9',
+    KEY_F2, KEY_F5, KEY_A = 'A', KEY_Z = 'Z', KEY_0 = '0', KEY_9 = '9',
 };
 enum { MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT };
 enum { MOD_CTRL = 1, MOD_SHIFT = 2, MOD_ALT = 4 };
@@ -58,6 +58,7 @@ bool   os_replace_file( const char *path, const void *data, size_t n );    // al
 void   os_full_path( const char *path, char *out, int cap );               // absolute, with /
 void   os_exe_dir( char *out, int cap );
 bool   os_open_dialog( char *out, int cap );
+bool   os_save_dialog( const char *dir, const char *name, char *out, int cap );      // asks before one that is there is replaced
 void   os_clipboard_get( Arena *a, Str *out );
 void   os_open_in_editor( const char *path );
 typedef void ThreadFn( void *arg );

@@ -92,6 +92,7 @@ struct UI
     double tip_rest, tip_seen;  // when the mouse came to rest; when a tooltip was last up
     V2     tip_at;
     int    caret;
+    bool   all;                 // all of the field in focus is selected: typing replaces it
 };
 static UI g_ui;
 
@@ -261,6 +262,7 @@ static bool ui_begin( int w, int h, float scale, float dt )
             g_ui.moved = false;
             g_ui.pressed = true;
             g_ui.focus = 0;
+            g_ui.all = false;
         }
         if ( e->kind == EV_MOUSE_UP && e->key == g_ui.active_button ) released = true;
         if ( e->kind == EV_DOUBLE_CLICK ) g_ui.double_clicked = true;
@@ -578,9 +580,12 @@ static bool ui_field( const char *id, char *buf, int cap, const char *hint )
                 os_clipboard_get( ui_arena(), &clip );
                 for ( int k = 0; k < clip.n && count < 1023; ++k ) if ( clip.p[k] >= 32 && clip.p[k] < 127 ) add[count++] = clip.p[k];
             }
+            const bool all = g_ui.all;
+            if ( all && count > 0 ) { buf[0] = 0; n = g_ui.caret = 0; }
             count = min_of( count, cap - 1 - n );
             if ( count > 0 )
             {
+                g_ui.all = false;
                 memmove( buf + g_ui.caret + count, buf + g_ui.caret, n - g_ui.caret + 1 );
                 memcpy( buf + g_ui.caret, add, count );
                 g_ui.caret += count;
@@ -588,6 +593,9 @@ static bool ui_field( const char *id, char *buf, int cap, const char *hint )
                 changed = true;
             }
             if ( e->kind != EV_KEY ) continue;
+            if ( e->key == 'A' && ( e->mods & MOD_CTRL ) ) { g_ui.all = n > 0; g_ui.caret = n; }
+            if ( all && ( e->key == KEY_BACKSPACE || e->key == KEY_DELETE ) ) { buf[0] = 0; n = g_ui.caret = 0; changed = true; g_ui.all = false; continue; }
+            if ( e->key == KEY_LEFT || e->key == KEY_RIGHT || e->key == KEY_HOME || e->key == KEY_END ) g_ui.all = false;
             int cut = -1;
             if ( e->key == KEY_LEFT )  g_ui.caret = max_of( g_ui.caret - 1, 0 );
             if ( e->key == KEY_RIGHT ) g_ui.caret = min_of( g_ui.caret + 1, n );
@@ -600,11 +608,17 @@ static bool ui_field( const char *id, char *buf, int cap, const char *hint )
         }
     b->text = n ? str_copy( ui_arena(), buf, n ) : str( hint );
     b->color = n ? T().text : T().text_muted;
-    b->user = focus ? (void *)( intptr_t )( g_ui.caret + 1 ) : nullptr;
+    b->user = focus ? (void *)( intptr_t )( g_ui.all && n ? -1 : g_ui.caret + 1 ) : nullptr;
     b->draw = []( Box *f )
     {
         if ( !f->user ) return;
         int caret = (int)(intptr_t)f->user - 1;
+        if ( caret < 0 )
+        {
+            float w = text_width( f->font, f->font_size, f->text );
+            d_rect( { f->rect.x0 + f->pad - 1, f->rect.y0 + S( 4 ), f->rect.x0 + f->pad + w + 1, f->rect.y1 - S( 4 ) }, color_fade( T().accent, 0.4f ) );
+            return;
+        }
         float x = f->rect.x0 + f->pad + ( f->color == T().text ? text_width( f->font, f->font_size, { f->text.p, min_of( caret, f->text.n ) } ) : 0 );
         d_rect( { floorf( x ), f->rect.y0 + S( 5 ), floorf( x ) + max_of( 1.f, S( 1 ) ), f->rect.y1 - S( 5 ) }, T().accent );
     };

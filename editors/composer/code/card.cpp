@@ -112,7 +112,7 @@ static void card_header( Card *c, const Item& it )
         at += chip + S( 7 );
     }
     c->text( FONT_UI, c->tiny, at, right, h, tint, n.name );
-    c->text( FONT_UI, c->tiny, at + text_width( FONT_UI, c->tiny, n.name ) + S( 6 ), right, h, T().type_text, it.units );
+    c->text( FONT_UI, c->tiny, at + text_width( FONT_UI, c->tiny, n.name ) + S( 6 ), right, h, it.units_due ? T().warn : T().type_text, it.units );
     c->y = y0 + head + 2 * c->line + S( 8 );
 }
 static void card_about( Card *c, const Item& it )

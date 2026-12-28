@@ -16,6 +16,7 @@ const float TRACK = 0.5f;           // space between parallel wires in a gap
 const int   GROUP_TOP = 2, GROUP_BOTTOM = 1;
 const float KINDS_GAP = 5;          // between the last setting on the left edge and the first input: a break, then a heading
 const float STATE_MARK = 0.9f;      // the room a state's mark takes before its name
+const float VALUE_SIZE = 0.56f, VALUE_MOST = 5;      // the text of a setting's value, and the most room it gets
 const int   LOOSE = -2, WIRED = -1; // bands: settings without a line, then the rest, then everything else
 
 enum NodeKind { N_ITEM, N_GROUP, N_IN, N_OUT, N_BEND };
@@ -69,6 +70,9 @@ static float item_port_y( const Item *it, int port, bool output )
     return it->kind != ITEM_BLOCK ? 0.5f : port < 0 ? 1.5f - port : 2.5f + ( output ? it->out : it->in )[port].row;
 }
 
+// Where the value of a setting begins on its row, which ends 0.7 before the block does.
+static float value_from( const Port& slot ) { return 0.7f + text_width( FONT_UI, PORT_SIZE, slot.name ) + ( slot.say.n ? 0.7f : 0.2f ); }
+
 static void item_size( Item *it )
 {
     if ( it->kind != ITEM_BLOCK )
@@ -99,7 +103,8 @@ static void item_size( Item *it )
         for ( int i = 0; i < it->out.count; ++i ) if ( it->out[i].row == top + r ) w += text_width( FONT_UI, PORT_SIZE, it->out[i].name );
         body = max_of( body, w );
     }
-    for ( int i = 0; i < it->slots.count; ++i ) body = max_of( body, 1.6f + text_width( FONT_UI, PORT_SIZE, it->slots[i].name ) );
+    for ( int i = 0; i < it->slots.count; ++i )
+        body = max_of( body, value_from( it->slots[i] ) + ( it->slots[i].say.n ? min_of( text_width( FONT_UI, VALUE_SIZE, it->slots[i].say ) + 0.1f, VALUE_MOST ) : 0 ) + 0.7f );
     it->w = ceilf( max_of( max_of( head, type ), max_of( body, 4.f ) ) );
     it->h = 2.f + max_of( top + rows, 1 );
 }
@@ -839,6 +844,40 @@ static void solve( Work *W, int level )
 }
 }  // namespace layout
 
+// ─── The headings on the edge ────────────────────────────────────────────────
+
+namespace layout
+{
+// Where the heading of a list crosses the composite's edge: over the first of the list, or where
+// the first would be when there is none.
+static V2 edge_head( const Doc *d, ItemKind kind )
+{
+    auto list = [&]( ItemKind k, float *top, float *bottom )
+    {
+        *top = 1e9f; *bottom = -1e9f;
+        for ( int i = 0; i < d->items.count; ++i )
+            if ( d->items[i].kind == k ) { *top = min_of( *top, d->items[i].y ); *bottom = max_of( *bottom, d->items[i].y + d->items[i].h ); }
+        return *top < 1e9f;
+    };
+    const float OVER = 1.2f, APART = 2;
+    float top, bottom;
+    const float x = kind == ITEM_OUTPUT ? d->frame.x1 : d->frame.x0;
+    if ( list( kind, &top, &bottom ) ) return { x, top - OVER };
+    if ( kind == ITEM_SETTING ) return { x, list( ITEM_INPUT, &top, &bottom ) ? top - OVER - APART : d->frame.y0 + 2 };
+    if ( kind == ITEM_INPUT )   return { x, list( ITEM_SETTING, &top, &bottom ) ? bottom + APART : d->frame.y0 + 2 + APART };
+    return { x, d->frame.y0 + 2 };
+}
+// The edge goes around the headings of the empty lists too, since something can be added there.
+static void room_for_heads( Doc *d )
+{
+    if ( d->library || !d->composite ) return;
+    d->frame.y0 = min_of( d->frame.y0, floorf( edge_head( d, ITEM_SETTING ).y - 1.5f ) );
+    d->frame.y1 = max_of( d->frame.y1, ceilf( edge_head( d, ITEM_INPUT ).y + 1 ) );
+    d->bounds.y0 = min_of( d->bounds.y0, d->frame.y0 );
+    d->bounds.y1 = max_of( d->bounds.y1, d->frame.y1 );
+}
+}  // namespace layout
+
 static void doc_layout_auto( Doc *d )
 {
     using namespace layout;
@@ -944,6 +983,7 @@ static void doc_layout_auto( Doc *d )
         }
         d->frame  = f;
         d->bounds = { min_of( all.x0, f.x0 ), f.y0, max_of( all.x1, f.x1 ), f.y1 };
+        room_for_heads( d );
     }
     arena_free( &W.a );
 }

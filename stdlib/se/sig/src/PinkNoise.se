@@ -91,7 +91,7 @@ node PinkNoise {
     // apart and summing is what averages to the -3 dB/octave that 1/f power
     // means. The ripple between corners is the approximation error.
     //
-    // The 2*pi is on erased units, for `LowPass2`'s reason -- see `Sine.se`.
+    // The 2*pi is on erased units (§4.4): in this body `fc` and `fs` are plain numbers.
     init() {
         const double fs = 1.0 / sim.step();
         const double lo = std::log(param.f_lo);

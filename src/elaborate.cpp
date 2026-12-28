@@ -106,9 +106,25 @@ namespace {
 std::vector<Attachment> unit_notes(const Unit& a, const Unit& b, const std::string& a_is,
                                    const std::string& b_is) {
     std::vector<Attachment> v{note(a_is + a.dim_str()), note(b_is + b.dim_str())};
-    if (differs_only_in_angle(a, b))
+    if (!differs_only_in_angle(a, b)) return v;
+    if (turns(a).zero() && turns(b).zero())
         v.push_back(note("angle cancels only against a positive power of length (\xc2\xa7""4.5)"));
+    else
+        v.push_back(note("a frequency counts cycles, and a cycle is an angle: `(1/s)` is a "
+                         "decay rate, not a frequency, and a count of steps is a time "
+                         "over `time_step` (\xc2\xa7""4.5)"));
     return v;
+}
+
+// §4.5 — `(Hz)` into `(rad/s)` is multiplied by 2π by itself, so the formula
+// everyone knows by heart, `2 * pi * param.f`, would have it twice.
+bool pi_twice(Diagnostics& diag, const Value& v, const Unit& to, const Source& src, Loc loc) {
+    if (!v.has_pi || v.bare || turns(v.unit) == turns(to)) return false;
+    diag.error("SE0422", src, loc, "this conversion already has the 2\xcf\x80 in it",
+               "`(" + v.unit.str() + ")` to `(" + to.str() + ")`",
+               {note("a cycle is 2\xcf\x80 rad, and the units convert by themselves (\xc2\xa7""4.5)"),
+                help("leave the \xcf\x80 out: `param.f`, not `2 * pi * param.f`")});
+    return true;
 }
 
 // §15.5 — a double as a C++ literal that reads back bit-identical. The settings
@@ -231,6 +247,9 @@ bool Elaborator::eval(const ast::Expr* e, const Source& src, const Env& env, Val
             out.bare = (e->unit == nullptr);
             out.code = ec_num(e->number);
             out.constant = true;
+            // `6.283185` and `3.14` are there for the same reason as `pi`.
+            for (const double turn : {3.14159265358979323846, 6.28318530717958647693})
+                out.has_pi |= out.bare && std::fabs(e->number / turn - 1.0) < 1e-3;
             UnitEval ue(src, diag_);
             return ue.eval(e->unit.get(), out.unit);
         }
@@ -261,6 +280,7 @@ bool Elaborator::eval(const ast::Expr* e, const Source& src, const Env& env, Val
             // or an lvalue a configuration override can move (§6.2b).
             out = it->second;
             out.bare = false;
+            out.has_pi = false;
             return true;
         }
 
@@ -268,6 +288,7 @@ bool Elaborator::eval(const ast::Expr* e, const Source& src, const Env& env, Val
             if (e->text == "pi") {
                 out = Value{3.14159265358979323846, unit_one(), true};
                 out.code = ec_num(out.v);
+                out.has_pi = true;
                 return true;
             }
             if (e->text == "e") {
@@ -406,6 +427,7 @@ bool Elaborator::eval(const ast::Expr* e, const Source& src, const Env& env, Val
                 out.bare = a.bare && b.bare;
                 out.code = ec_bin(a.code, e->op == '*' ? "*" : "/", b.code);
                 out.constant = a.constant && b.constant;
+                out.has_pi = a.has_pi || b.has_pi;
                 break;
             }
 
@@ -421,7 +443,9 @@ bool Elaborator::eval(const ast::Expr* e, const Source& src, const Env& env, Val
                             unit_notes(a.unit, b.unit, "left is ", "right is "));
                 return false;
             }
+            if (pi_twice(diag_, b, a.unit, src, e->rhs->loc)) return false;
             const double rhs = convert(b.v, b.unit, a.unit);
+            out.has_pi = a.has_pi || b.has_pi;
             out.v = (e->op == '+') ? a.v + rhs : a.v - rhs;
             out.unit = a.unit;
             out.bare = a.bare && b.bare;
@@ -500,7 +524,9 @@ bool Elaborator::eval_call(const ast::Expr* e, const Source& src, const Env& env
     // a bare ratio. A bare value is still accepted and read as radians — `pi/4`
     // is the canonical argument and carries no unit of its own.
     auto want_angle = [&](std::size_t i) {
-        if (a[i].bare || compatible(a[i].unit, unit_rad())) return true;
+        if (a[i].bare) return true;
+        if (compatible(a[i].unit, unit_rad()))
+            return !pi_twice(diag_, a[i], unit_rad(), src, e->args[i]->loc);
         diag_.error("SE0412", src, e->args[i]->loc,
                     "`" + f + "` requires an angle",
                     "`(" + a[i].unit.str() + ")`",
@@ -521,6 +547,7 @@ bool Elaborator::eval_call(const ast::Expr* e, const Source& src, const Env& env
                          note("right is " + a[1].unit.dim_str())});
             return false;
         }
+        if (pi_twice(diag_, a[1], a[0].unit, src, e->args[1]->loc)) return false;
         a[1].v = convert(a[1].v, a[1].unit, a[0].unit);
         a[1].code = ec_convert(a[1].code, a[1].unit, a[0].unit);
         a[1].unit = a[0].unit;
@@ -832,6 +859,7 @@ bool Elaborator::coerce(const Value& v, const Type& target, const Source& src, L
                         unit_notes(v.unit, target.unit, "value is ", "target is "));
             return false;
         }
+        if (pi_twice(diag_, v, target.unit, src, loc)) return false;
         out = convert(v.v, v.unit, target.unit);
         if (out_code) *out_code = ec_convert(v.code, v.unit, target.unit);
     }
@@ -882,7 +910,10 @@ bool Elaborator::extent_of(const ast::Expr* e, Loc loc, const Source& src, const
             diag_.error("SE0432", src, loc,
                         "the extent of `" + what + "` must be dimensionless",
                         "`(" + v.unit.str() + ")` is " + v.unit.dim_str(),
-                        {note("an extent counts slots; it is not a quantity (§6.4a)")});
+                        turns(v.unit).zero()
+                            ? std::vector<Attachment>{note("an extent counts slots; it is not a quantity (§6.4a)")}
+                            : std::vector<Attachment>{note("an extent counts slots; it is not a quantity (§6.4a)"),
+                                                      help("for the steps in a time, divide it by `time_step`")});
             failed_ = true;
             return false;
         }

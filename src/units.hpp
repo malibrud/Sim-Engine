@@ -70,8 +70,8 @@ struct Unit {
     double scale = 1.0;
     double offset = 0.0;
     bool has_offset = false;
-    // Any factor is an angle unit other than `rad`/`sr` — `deg`, `rev`, `rpm`,
-    // or a prefixed form. Tracked structurally rather than inferred from the
+    // Any factor is an angle unit other than `rad`/`sr` — `deg`, `rev`, `cycle`,
+    // `rpm`, or a prefixed form; not `Hz`, which may be declared. Tracked structurally rather than inferred from the
     // scale, which cannot be separated from the non-angle factors' scales.
     // §4.5 permits these as literal suffixes and display units only; a declared
     // unit carrying one is `SE0415`.
@@ -95,12 +95,16 @@ struct Unit {
 };
 
 // Equal dimensions, except that angle is ignored where length is a positive
-// power (§4.5): `rad*m` is compatible with `m`, `rad/s` is not with `Hz`.
+// power (§4.5): `rad*m` is compatible with `m`, `rad/s` is not with `1/s`.
 bool compatible(const Unit& a, const Unit& b);
 // The two disagree in the angle exponent alone — the case worth a note on
 // `SE0410` saying where angle does and does not cancel. False whenever
 // `compatible` is true.
 bool differs_only_in_angle(const Unit& a, const Unit& b);
+
+// How many whole turns are among the factors: 1 for `Hz`, `rpm` and `rev/s`, 0
+// for `rad/s`. Going between two units that differ in it multiplies by 2π.
+Rat turns(const Unit& u);
 
 // Both directions of the affine map. `to_si` then `from_si` is how a value
 // crosses between two compatible units.

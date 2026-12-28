@@ -90,6 +90,8 @@ static void box_groups( Doc *d )
     for ( int g = d->groups.count - 1; g >= 0; --g )        // a group comes after the one it is in
     {
         Group *G = &d->groups[g];
+        // Not while a block is dragged out of it, or there would be no way out.
+        if ( d->held && d->held[g] ) { if ( G->w && G->parent >= 0 ) box[G->parent] = rect_join( box[G->parent], { G->x, G->y, G->x + G->w, G->y + G->h } ); continue; }
         if ( box[g].x1 < box[g].x0 ) { G->x = G->y = G->w = G->h = 0; continue; }       // nothing in it: not drawn
         Rect r = { box[g].x0 - 2, box[g].y0 - GROUP_TOP, box[g].x1 + 2, box[g].y1 + GROUP_BOTTOM };
         G->x = r.x0; G->y = r.y0; G->w = rect_w( r ); G->h = rect_h( r );
@@ -139,7 +141,7 @@ static Rect blocks_bounds( const Doc *d )
     Rect all = NOWHERE;
     for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].kind == ITEM_BLOCK || d->items[i].kind == ITEM_VALUE ) all = rect_join( all, item_box( d->items[i] ) );
     for ( int g = 0; g < d->groups.count; ++g ) if ( d->groups[g].w ) { const Group& G = d->groups[g]; all = rect_join( all, { G.x, G.y, G.x + G.w, G.y + G.h } ); }
-    return all.x1 < all.x0 ? Rect{ 0, 0, 0, 0 } : all;
+    return all.x1 < all.x0 ? Rect{ -9, -4, 9, 4 } : all;         // with none yet, room for the first
 }
 static void place_edge( Doc *d )
 {
@@ -497,11 +499,14 @@ static bool blocks_clash( const Doc *d, int i, int j )
 static Rect box_of( const Group& g ) { return { g.x, g.y, g.x + g.w, g.y + g.h }; }
 static bool groups_clash( const Doc *d, int g, int h )
 {
+    if ( d->held && d->held[g] != d->held[h] ) return false;
     return d->groups[g].w && d->groups[h].w && !group_has( d, g, h ) && !group_has( d, h, g ) && boxes_clash( box_of( d->groups[g] ), box_of( d->groups[h] ) );
 }
 static bool block_strays( const Doc *d, int i, int g )      // into a group it is not in
 {
     const Item& it = d->items[i];
+    // On its way out, the box will give way. And a group carried whole is in the one it is held over.
+    if ( d->held && d->held[g] && ( group_has( d, g, it.from_group ) || ( it.group >= 0 && !d->held[it.group] ) ) ) return false;
     return it.kind == ITEM_BLOCK && d->groups[g].w && !group_has( d, g, it.group ) && boxes_clash( item_box( it ), box_of( d->groups[g] ) );
 }
 static void mark_overlaps( Doc *d )
@@ -549,6 +554,7 @@ void doc_follow( Doc *d, bool quick )
     if ( quick ) { d->frame.y0 = min_of( d->frame.y0, frame.y0 ); d->frame.y1 = max_of( d->frame.y1, frame.y1 ); }
     d->bounds = d->frame;
     for ( int i = 0; i < d->items.count; ++i ) { Rect r = follow::item_box( d->items[i] ); d->bounds.x0 = min_of( d->bounds.x0, r.x0 ); d->bounds.x1 = max_of( d->bounds.x1, r.x1 ); }
+    layout::room_for_heads( d );
     mark_overlaps( d );
     d->placed = true;
     ++d->drawn;
@@ -557,8 +563,13 @@ void doc_follow( Doc *d, bool quick )
 
 void doc_layout( Doc *d )
 {
-    bool placed = false;
-    for ( int i = 0; i < d->items.count; ++i ) placed |= d->items[i].placed;
+    bool placed = false, inside = false;
+    for ( int i = 0; i < d->items.count; ++i )
+    {
+        placed |= d->items[i].placed;
+        inside |= d->items[i].kind == ITEM_BLOCK || d->items[i].kind == ITEM_VALUE;
+    }
+    placed |= !inside;                      // nothing to arrange
     if ( !placed || !d->composite ) { doc_layout_auto( d ); return; }
     for ( int i = 0; i < d->items.count; ++i ) layout::item_size( &d->items[i] );
     doc_follow( d );

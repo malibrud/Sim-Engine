@@ -1,7 +1,8 @@
 # Composer
 
 A native tool for `.se` composites: it draws them, and is on the way to authoring them. It is a
-prototype. So far it changes where the blocks are and the wires between them.
+prototype. So far it adds, names, moves, wires, groups and deletes blocks, and the composite's
+own inputs, outputs and settings.
 
 ```powershell
 .\build.ps1                                                     # build\composer.exe
@@ -12,18 +13,25 @@ prototype. So far it changes where the blocks are and the wires between them.
 | | |
 |---|---|
 | Drag, wheel, Shift+wheel | pan, zoom at the mouse, pan sideways |
-| Drag a block, or a group by its title | move it, in whole grid squares; Esc puts it back |
+| Drag a block, or a group by its title | move it, in whole grid squares; Esc puts it back. A block let go over a group joins it |
+| Ctrl+drag a block or a group's title | copy it, or all that are selected; let go of Ctrl before Esc, which with it is Windows' own |
 | Click, Esc | select a block, wire or group, clear |
 | Ctrl+click, Shift+drag | add a block to the selection, select those in a box |
 | Ctrl+Z, Ctrl+Shift+Z, Ctrl+S | undo, redo (Ctrl+Y too), save |
-| Double-click | go inside a block |
+| Double-click | go inside a block, or open a node in the Nodes list |
+| Click in Nodes | read about a node in Details, without leaving the drawing |
 | Backspace, Alt+Left | go back |
 | F, Z | fit everything, go to the selection |
 | Drag from a port | draw a wire, or take the one on an input somewhere else |
-| Click a port | the same, carried to the next click, with pan and zoom on the way |
-| Delete | take the selected wire out |
+| Drag from a block's port to the edge | make an input or output of the composite, wired to it |
+| + on the edge | add an input, output or setting: click and type it in, or drag to a block's port |
+| Click a port | the same as a drag from it, carried to the next click, with pan and zoom on the way |
+| Drag from Nodes, Space | add a block: from the list, or by part of its name, at the mouse |
+| Ctrl+G, Ctrl+Shift+G | put a group around the selected blocks, take the selected group away |
+| F2 | rename the selected block, group, input, output or setting |
+| Delete | take out what is selected: blocks, a wire, an input, output or setting; of a group only the box |
 | W, G, T, H | wire style, grid, theme, the list of keys in the corner |
-| Ctrl+O, Ctrl+F | open, filter the node list |
+| Ctrl+N, Ctrl+O, Ctrl+F | new, open, filter the node list |
 
 The open `.se` file and the theme reload when they are saved. Every color, size and speed is
 in `themes/*.theme`. The button in a panel's title moves it to the next side of the window.
@@ -51,7 +59,7 @@ is Sean Barrett's (MIT or public domain).
 
 ## Moving blocks
 
-The first drag, or the first change to a wire, writes a `layout` section (SPECIFICATION.md §6.9.4)
+The first drag, or the first change to a block or a wire, writes a `layout` section (SPECIFICATION.md §6.9.4)
 with a line for every block, so from then on only what is dragged moves. *Reset layout* takes the section out again. The
 composite's own ports and settings (each kind one tight list under a heading), and the boxes of
 the groups, follow the blocks. Wires are routed again as a block moves, around blocks and around
@@ -65,6 +73,115 @@ Nothing reaches the disk before a save, and a save changes only the lines an edi
 file keeps its unsaved changes and its history while others are open. If a file changes on disk
 while there are unsaved changes to it, a bar asks which to keep, and undo goes back to the other.
 The standard library is read-only.
+
+## Starting a new composite
+
+*New* opens an empty one called `Untitled` at once. It belongs to the project that was open, so that
+project's nodes can be used in it from the start; with none open, or a library node, there is only
+the library. Started without a file, the program opens with one. It has no file until it is saved. The first save asks for a name and a folder: the
+node takes the file's name, and its package comes from the folder, counted from where the package
+paths of the files beside it begin, or from the top of the project. The history is kept.
+
+A save that would leave something unusable is refused, with the reason: a name the language does
+not allow, or a folder from which the blocks in it can't be found.
+
+## Adding, naming and deleting blocks
+
+A click on a node in the Nodes list shows in Details what it does, with its settings, ports and
+states, and the drawing stays as it is. A double-click opens it.
+
+Drag a node from the Nodes list onto the drawing, or press Space over it, type part of a name and
+press Enter. The block goes where the mouse is, and into the group that is there. It is named
+after its type, `sum`, then `sum2`, and the name can be typed over right away: Enter or a click
+elsewhere keeps what was typed, Esc keeps the first one. F2 does the same later. A new name goes
+into the block's wires and its line in `layout` too.
+
+In the text the block is a line of its own below the last one, in its group or outside all of
+them, and a `use` is added if nothing there covers its package. Delete takes a block out with its
+settings, its wires and its place, and a comment beside it; one above it stays. Each of these is
+one undo step. A composite can't be put into itself, or into anything it has inside it.
+
+Most library nodes work in any unit, which is said where they are used: `math.Sum (m)`. A new block
+does not say it yet and *needs units*, in orange. Its first wire settles them: they are worked out
+from the port at the other end, through other blocks that need them too, and written in the same
+step. They stay when that wire goes. The text has room for all of a block's units or none, so one
+that needs two shows `(m, ?)` until both are known. To type them, or change them, click them below
+the block's name; Details has a field for them too. A plain number the block was given stays as it is
+and is in the new unit from then on. Wires that no longer fit turn red, and a value in a unit of its
+own that no longer fits is said at the top. Opening a file never writes any.
+
+## Groups
+
+A group is a box with a title around some of the blocks. It is for the reader only: nothing about
+the simulation or its names changes. Select the blocks, by Ctrl+click or a box with Shift+drag, and
+press Ctrl+G or *Group* in Details. The title can be typed right away, and later with F2.
+
+The new group is made inside the innermost one that has all of the blocks, and takes them out of
+any further in. A group with every block of it selected goes in whole, and with a group selected
+instead of blocks, the new one goes around it. Two groups side by side can't have the same title.
+
+Ctrl+Shift+G, Delete or *Ungroup* takes the box away. Its blocks stay where they are and are then
+what is selected. Each of these is one undo step.
+
+To put a block into a group, drag it there. To take it out, drag it out. What counts is where the
+mouse is when it is let go: over a group, which lights up, or over none. The box a block is in holds
+still while it is dragged, and if it is let go with the mouse still inside, the box grows or shrinks
+to fit. The new place and the new group are one undo step. Several selected blocks go together, and
+a group that has all of its blocks among them goes whole. A group left with no blocks goes away. A
+group dragged by its title keeps its blocks and stays in the group it is in.
+
+In the text the `node` lines move into the braces of the `group`, with the comments right above and
+beside them, to where the first of them was. The wires stay where they are written. When a group
+goes, a comment about it stays as a paragraph of its own.
+
+## Copying blocks and groups
+
+Hold Ctrl and drag a block: it stays, and a copy goes where the mouse lets go, into the group there
+if there is one. The copy has the same units and settings and a new name (`sum2`), and nothing is
+wired to it. Several selected blocks are copied together, with the wires between them but not the
+groups around them. A comment about the block stays with the original.
+
+Hold Ctrl and drag a group by its title to copy all of it: the box, the groups in it, the blocks, the
+comments inside and the wires between the blocks. The copy keeps the title unless a group beside it
+has the same one, and is `Front 2` then. It goes into the group under the mouse, or, while the mouse
+is still over the original, beside that.
+
+## Inputs, outputs and settings
+
+Each list on the composite's edge has a heading with a **+** on the edge itself, also while the list
+is empty. There are three ways to add to one, each of them one undo step:
+
+- Click the +, and type a name and a unit or type: `m/s^2`, `-` for no unit, `math.Vec3(m)`. A
+  setting can have a default too. The package gets a `use` if it has none yet.
+- Drag from the + to a block's port. The new one takes the port's name and type and is wired to it.
+- Drag from a block's port to the edge, or past it: the left for an input, the right for an output,
+  and the + of the settings for a setting. Where the block still needs units, the box asks for the
+  type, and that settles the block as well.
+
+One that came from a port can be named right away, as a new block can. Details has its unit or type,
+and a setting's default. A type that nothing here has is refused, but one that no longer fits a wire
+is not: the wire turns red. A new name goes wherever the old one was in this file. Deleting takes
+the wires along, but a setting that a block or another setting gets its value from stays, with the
+reason. Other files that use the composite are not changed: a port renamed here is not found there.
+
+## Settings of a block
+
+Each block has a row for every one of its settings, above its inputs. The square is filled when the
+block is given a value for it, hollow when it goes by its default, and orange when it has neither
+and needs one. A wire from one of the composite's settings to such a row sets it. It is drawn
+dashed, and in the text it is not a wire but a value in the braces after the block:
+`node noise: src.WhiteNoise (m) { sigma = param.amp; };`. It is taken off, moved and deleted like any
+wire, and the first one can settle the block's units. Only a setting can set a setting, so nothing
+else goes there. Dragging from the row to the left edge makes a new setting of the composite, with
+the value the block had.
+
+The value is at the right of the row, dim when it is the default, "computed" when the block works it
+out from others, and "?" when it needs one. Click it to type another: Enter or a click elsewhere
+keeps it, Tab keeps it and goes on to the next setting, Esc does not. Left empty, the setting goes by
+its default again. A number is in the setting's own unit, which the box says, or can have one of its
+own, `5 deg` or `10 Hz` for one in rad/s: the text gets the parentheses it needs, `5 (deg)`. Only in a formula are they
+typed, `2 * 5 (deg)`. A value that the setting can't have is refused, and the box says what is wrong with
+it. Typed as `param.amp`, it is a wire.
 
 ## Wiring
 
@@ -86,8 +203,7 @@ too. The wheel also zooms while a wire is dragged.
 
 In the text a new wire is a line of its own, below the last wire into the same block, or else the
 last one out of the block it comes from. One that moves or goes changes its own line where
-nothing else hangs on it, and a chain is split where a link is taken out of the middle. Dashed
-lines, a setting that takes its value from another, are still changed in the text only.
+nothing else hangs on it, and a chain is split where a link is taken out of the middle.
 
 ## What it reads from comments
 

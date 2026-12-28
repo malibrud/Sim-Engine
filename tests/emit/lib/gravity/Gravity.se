@@ -1,0 +1,39 @@
+// `g` is standard gravity and `gram` the gram, and `mph` and `kph` are speeds (Appendix A).
+package gravity;
+
+node Gravity {
+    settings {
+        a:     double(m/s^2) = 0.5 (g);         // 4.903325
+        lat:   double(g)     = 2.4516625 (m/s^2);   // a quarter of a g
+        small: double(m/s^2) = 250 (mg);        // the same quarter
+        m:     double(kg)    = 2500 (gram);
+        v:     double(m/s)   = 50 (mph);        // 22.352
+        w:     double(kph)   = 10 (m/s);        // 36
+    }
+
+    outputs {
+        y_a:     double(m/s^2);
+        y_lat:   double(m/s^2);
+        y_small: double(m/s^2);
+        y_m:     double(kg);
+        y_v:     double(m/s);
+        y_w:     double(km/h);
+    }
+
+    structure {
+        param.a     --> self.y_a;
+        node pass : Pass;                       // a model has to have a leaf
+        param.lat   --> pass.u;                 // g into m/s^2, converted
+        pass.y      --> self.y_lat;
+        param.small --> self.y_small;
+        param.m     --> self.y_m;
+        param.v     --> self.y_v;
+        param.w     --> self.y_w;
+    }
+}
+
+node Pass {
+    inputs  { u: double(m/s^2); }
+    outputs { y: double(m/s^2); }
+    output(u) { out.y = in.u; }
+}

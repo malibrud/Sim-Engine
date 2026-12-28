@@ -25,6 +25,13 @@ struct WirePath
 };
 struct Dot { V2 at; int net; int group; bool setting; };        // group: whose edge it sits on, or -1 for a branch
 struct End { int item, port; bool output; };        // of a wire: a port. No item: nowhere
+// An end that is not there yet: an input, output or setting that the wire would make.
+enum { NO_ITEM = -1, NEW_SETTING = -2, NEW_INPUT = -3, NEW_OUTPUT = -4 };
+static bool is_new( End e ) { return e.item <= NEW_SETTING; }
+static bool is_end( End e ) { return e.item != NO_ITEM; }
+static ItemKind new_kind( End e ) { return e.item == NEW_SETTING ? ITEM_SETTING : e.item == NEW_INPUT ? ITEM_INPUT : ITEM_OUTPUT; }
+static End new_end( ItemKind kind ) { return { kind == ITEM_SETTING ? NEW_SETTING : kind == ITEM_INPUT ? NEW_INPUT : NEW_OUTPUT, 0, kind != ITEM_OUTPUT }; }
+static const char *kind_word( ItemKind kind ) { return kind == ITEM_SETTING ? "setting" : kind == ITEM_INPUT ? "input" : kind == ITEM_OUTPUT ? "output" : "block"; }
 struct Canvas
 {
     const Doc *built_for;                   // `paths` and `dots` belong to this doc and style
@@ -44,6 +51,8 @@ struct Canvas
     bool   hints = true;                    // the keys and mouse, listed in the corner
     float  hints_seen;                      // 0..1: they go when a block or a group is there
     int    hot_item, hot_port, hot_wire, hot_group;     // -1: none; a port is index*2, +1 for an output
+    bool   hot_value;                                   // on the value of that setting, which can be typed over
+    bool   hot_units;                                   // on the units below its name, the same
     int    hot_slot, hot_state;                         // the row of a setting or a state
     End    hot_end;                                     // the port a drag from here would draw a wire from
     int    sel_item, sel_wire, sel_group;               // one of them at most
@@ -55,17 +64,28 @@ struct Canvas
     int    press_item, press_group;         // the block it was on, or the title of the group, or -1
     End    press_end;                       // or the port
     V2     press_world;
-    enum { PRESS_NONE, PRESS_PAN, PRESS_MOVE, PRESS_BOX, PRESS_WIRE, PRESS_SPENT } press;
+    enum { PRESS_NONE, PRESS_PAN, PRESS_MOVE, PRESS_COPY, PRESS_BOX, PRESS_WIRE, PRESS_SPENT } press;
     Arena  move_arena;
     Array<int> moving;                      // the blocks being dragged,
     Array<V2>  moving_from;                 // where they were,
     V2     moved_by;                        // and how far they are from there: whole squares
+    bool   by_title;                        // it is the group `press_group` that is dragged, and its blocks stay in it
+    int    drop_group;                      // the group they are over, or -1,
+    int    drop_home;                       // and the one the block under the mouse came from
+    bool   drop_new;                        // they are not the same, so letting go changes what is in them
+    bool   copied;                          // copies were just put down
     bool   carried;                         // a wire is in the hand with no button down, until the next click on a port
     End    wire_end;                        // what the wire in the hand is held by at its other end,
     End    wire_drop;                       // and where it would go now
+    End    wire_not;                        // a setting it is over and can't go to, not being one itself
+    V2     wire_drop_at;                    // where that is, when it is new
     bool   wire_clear;                      // it is over empty canvas
+    bool   heads;                           // the lists on the edge can be added to
     int    wire_lifted;                     // the one it was taken from, or -1 for a new one
     bool   wire_kept;                       // let go, and shown there until the drawing has it
+    Str    ghost;                           // the type of a block on its way here from the list, or empty
+    int    ghost_pkg;
+    V2     ghost_at;                        // where its corner would go
 };
 static Canvas g_canvas;
 
@@ -79,6 +99,20 @@ static Rect screen_rect( Rect r )           // on whole pixels, so that edges ar
 }
 static Rect item_rect( const Item& i )   { return { i.x, i.y, i.x + i.w, i.y + i.h }; }
 static Rect group_rect( const Group& g ) { return { g.x, g.y, g.x + g.w, g.y + g.h }; }
+
+// Says which group it is in the next drawing too: the titles around it and its own. Two groups in
+// different places may have the same one.
+static Str group_key( Arena *to, const Doc *d, int group )
+{
+    Str key = d->groups[group].label;
+    for ( int g = d->groups[group].parent; g >= 0; g = d->groups[g].parent ) key = str_fmt( ui_arena(), "%s\n%s", d->groups[g].label.p, key.p );
+    return str_copy( to, key.p, key.n );
+}
+static int group_by_key( const Doc *d, const char *key )
+{
+    for ( int g = 0; g < d->groups.count; ++g ) if ( !strcmp( group_key( ui_arena(), d, g ).p, key ) ) return g;
+    return -1;
+}
 
 static void canvas_select( int item, int wire = -1, int group = -1 )
 {
@@ -110,6 +144,7 @@ static void canvas_cool()
 {
     Canvas *c = &g_canvas;
     c->hot_item = c->hot_port = c->hot_wire = c->hot_group = c->hot_slot = c->hot_state = -1;
+    c->hot_value = c->hot_units = false;
     c->hot_end = { -1, 0, false };
 }
 static void canvas_reset()
@@ -141,5 +176,5 @@ static void canvas_show_item( const Doc *d, int item )
 static void canvas_show_group( const Doc *d, int group )
 {
     canvas_select( -1, -1, group );
-    canvas_frame_rect( group_rect( d->groups[group] ), 1.5f, false );
+    if ( d->groups[group].w ) canvas_frame_rect( group_rect( d->groups[group] ), 1.5f, false );     // one with nothing in it is not drawn
 }

@@ -42,8 +42,9 @@ struct SymbolDef {
 // Appendix A. Dimensions are written out rather than derived so the table
 // reads as a table; every row was checked against the SI brochure.
 //
-// The `rad` column is what §4.5 buys: `Hz` is T⁻¹ while `rad/s` is angle·T⁻¹,
-// so the ω-versus-f factor-of-2π mix-up is now a hard error. `lm`/`lx` carry
+// The `rad` column is what §4.5 buys. `Hz` is a cycle a second and a cycle is 2π
+// rad, so ω and f convert into each other, and neither is a decay rate in `1/s`
+// or an activity in `Bq`. `lm`/`lx` carry
 // angle² because they are defined through `sr`; without that, `(lm)` and
 // `(cd*sr)` would be incompatible, which would be a bug in this table rather
 // than a feature.
@@ -61,7 +62,10 @@ const SymbolDef kSymbols[] = {
 
     // Derived
     {"sr",   { 0,  0,  0,  0,  0,  0,  0,  2}, 1.0, 0.0, false},
-    {"Hz",   { 0,  0, -1,  0,  0,  0,  0,  0}, 1.0, 0.0, false},
+    // `cycle/s` by the name everyone uses. The one unit with a cycle in it that
+    // may be declared (§4.5): a body that reads it gets cycles a second, which
+    // is what the name says, and nothing takes the sine of a frequency.
+    {"Hz",   { 0,  0, -1,  0,  0,  0,  0,  1}, 2.0 * kPi, 0.0, false},
     {"N",    { 1,  1, -2,  0,  0,  0,  0,  0}, 1.0, 0.0, false},
     {"Pa",   {-1,  1, -2,  0,  0,  0,  0,  0}, 1.0, 0.0, false},
     {"J",    { 2,  1, -2,  0,  0,  0,  0,  0}, 1.0, 0.0, false},
@@ -82,9 +86,14 @@ const SymbolDef kSymbols[] = {
     {"kat",  { 0,  0, -1,  0,  0,  1,  0,  0}, 1.0, 0.0, false},
 
     // Accepted non-SI
-    {"g",    { 0,  1,  0,  0,  0,  0,  0,  0}, 1e-3, 0.0, false},
+    // Standard gravity, by its definition, and so `mg` a thousandth of it.
+    // The gram has its name in full: a mass is `kg` here, and an acceleration
+    // written `0.5 (g)` is what an engineer means by the letter.
+    {"g",    { 1,  0, -2,  0,  0,  0,  0,  0}, 9.80665, 0.0, false},
+    {"gram", { 0,  1,  0,  0,  0,  0,  0,  0}, 1e-3, 0.0, false},
     {"deg",  { 0,  0,  0,  0,  0,  0,  0,  1}, kPi / 180.0, 0.0, true},
     {"rev",  { 0,  0,  0,  0,  0,  0,  0,  1}, 2.0 * kPi, 0.0, true},
+    {"cycle",{ 0,  0,  0,  0,  0,  0,  0,  1}, 2.0 * kPi, 0.0, true},
     {"min",  { 0,  0,  1,  0,  0,  0,  0,  0}, 60.0, 0.0, false},
     {"h",    { 0,  0,  1,  0,  0,  0,  0,  0}, 3600.0, 0.0, false},
     {"d",    { 0,  0,  1,  0,  0,  0,  0,  0}, 86400.0, 0.0, false},
@@ -92,7 +101,7 @@ const SymbolDef kSymbols[] = {
     {"t",    { 0,  1,  0,  0,  0,  0,  0,  0}, 1000.0, 0.0, false},
     {"bar",  {-1,  1, -2,  0,  0,  0,  0,  0}, 1e5, 0.0, false},
     {"atm",  {-1,  1, -2,  0,  0,  0,  0,  0}, 101325.0, 0.0, false},
-    // One revolution per minute: angle per time, like `rad/s` and unlike `Hz`.
+    // One revolution per minute: angle per time, like `rad/s` and `Hz`.
     {"rpm",  { 0,  0, -1,  0,  0,  0,  0,  1}, 2.0 * kPi / 60.0, 0.0, true},
     {"%",    { 0,  0,  0,  0,  0,  0,  0,  0}, 0.01, 0.0, false},
     {"degC", { 0,  0,  0,  0,  1,  0,  0,  0}, 1.0, 273.15, false},
@@ -100,6 +109,9 @@ const SymbolDef kSymbols[] = {
     {"in",   { 1,  0,  0,  0,  0,  0,  0,  0}, 0.0254, 0.0, false},
     {"ft",   { 1,  0,  0,  0,  0,  0,  0,  0}, 0.3048, 0.0, false},
     {"mi",   { 1,  0,  0,  0,  0,  0,  0,  0}, 1609.344, 0.0, false},
+    // Speeds by the names on a dial: `(mi/h)` and `(km/h)`, in one word.
+    {"mph",  { 1,  0, -1,  0,  0,  0,  0,  0}, 0.44704, 0.0, false},
+    {"kph",  { 1,  0, -1,  0,  0,  0,  0,  0}, 1000.0 / 3600.0, 0.0, false},
     {"lb",   { 0,  1,  0,  0,  0,  0,  0,  0}, 0.45359237, 0.0, false},
     {"hp",   { 2,  1, -3,  0,  0,  0,  0,  0}, 745.6998715822702, 0.0, false},
     {"psi",  {-1,  1, -2,  0,  0,  0,  0,  0}, 6894.757293168361, 0.0, false},
@@ -249,7 +261,7 @@ bool compatible(const Unit& a, const Unit& b) {
     // arc length over radius, so `rad*m` is a length and `rad^2*m/s^2` is an
     // acceleration. Only the comparison forgets the angle; the exponent vector
     // keeps it, so `(rad*m)/m` is still `rad` and the manifest still says so.
-    // With no length (`rad/s` against `Hz`) or a negative one (`rad/m` against
+    // With no length (`rad/s` against `1/s`) or a negative one (`rad/m` against
     // `1/m`) the angle still counts, and `rad` against `-` stays an error.
     if (a.dim[0].n > 0) return true;
     return a.dim[kAngle] == b.dim[kAngle];
@@ -261,6 +273,19 @@ bool differs_only_in_angle(const Unit& a, const Unit& b) {
     for (int i = 0; i < kAngle; ++i)
         if (a.dim[i] != b.dim[i]) return false;
     return a.dim[0].n <= 0 && a.dim[kAngle] != b.dim[kAngle];
+}
+
+Rat turns(const Unit& u) {
+    Rat n = rat(0);
+    for (const UnitFactor& f : u.display) {
+        if (f.is_param) continue;
+        for (const char* sym : {"Hz", "cycle", "rev", "rpm"}) {
+            const std::string_view s = f.sym, end = sym;
+            if (s.size() >= end.size() && s.substr(s.size() - end.size()) == end)
+                n = rat_add(n, f.exp);
+        }
+    }
+    return n;
 }
 
 double to_si(double v, const Unit& u) { return v * u.scale + u.offset; }
@@ -384,7 +409,8 @@ bool lookup_unit_symbol(std::string_view sym, Unit& out) {
         }
     }
     // Longest prefix plus an exact unit. `kg` never reaches here (exact match
-    // above), which is what makes `mg` a milligram (§ Appendix A).
+    // above), which is what keeps it a mass while `mg` is a thousandth of
+    // standard gravity (§ Appendix A).
     for (const PrefixDef& p : kPrefixes) {
         const std::size_t n = std::char_traits<char>::length(p.sym);
         if (sym.size() <= n || sym.compare(0, n, p.sym) != 0) continue;

@@ -191,7 +191,8 @@ bool Resolver::find_in_roots(const std::string& rel, std::string& path,
     std::vector<std::string> hits;
     for (const std::string& root : roots_) {
         const std::string p = join_path(root, rel);
-        if (file_exists(p)) hits.push_back(p);
+        std::string text;       // one being written may have no file yet
+        if (file_exists(p) || (working_copy_ && working_copy_(p, text))) hits.push_back(p);
     }
     if (hits.empty()) return false;
     if (hits.size() > 1) {

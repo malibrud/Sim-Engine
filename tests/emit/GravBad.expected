@@ -1,0 +1,17 @@
+﻿error[SE0410]: incompatible units for setting `m`
+ --> tests/emit/lib/gravbad/GravBad.se:6:28
+  |
+6 |         m: double(kg)    = 5 (g);
+  |                            ^ `(g)` where `(kg)` is declared
+  = note: value is m/s^2
+  = note: target is kg
+
+error[SE0410]: incompatible units for setting `a`
+ --> tests/emit/lib/gravbad/GravBad.se:7:28
+  |
+7 |         a: double(m/s^2) = 5 (gram);
+  |                            ^ `(gram)` where `(m/s^2)` is declared
+  = note: value is kg
+  = note: target is m/s^2
+
+2 errors emitted

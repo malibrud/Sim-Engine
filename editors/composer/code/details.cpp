@@ -190,7 +190,10 @@ static void heading( Str name, Str under, float width )
     ui_label( under, T().text_muted )->size[0] = px( width );
 }
 
-struct DetailsAsk { Str open; };        // a file the reader asked to see
+// A file to see, an item (its number and 1) to name anew, the blocks selected to be a group or the
+// group selected to be none or to get another title, new units for the block selected, or a
+// new type or default for what is selected on the edge.
+struct DetailsAsk { Str open; int rename; bool group, ungroup, title; bool typed; Str units; bool typed_type, typed_value; Str type, value; };
 // A block, or the open node itself when `item` is -1.
 // Why there is an orange line around a block or a group.
 static void overlap_rows( const Doc *d, int item, int group, float width )
@@ -200,7 +203,64 @@ static void overlap_rows( const Doc *d, int item, int group, float width )
     for ( int g = 0; item >= 0 && g < d->groups.count; ++g )  if ( follow::block_strays( d, item, g ) ) say( "Sits on the group %s, but is not part of it.", d->groups[g].label );
     for ( int g = 0; group >= 0 && g < d->groups.count; ++g ) if ( follow::groups_clash( d, group, g ) ) say( "Overlaps the group %s.", d->groups[g].label );
 }
-static DetailsAsk block_details( const Doc *d, const Item& it, int item, float width )
+// The units a block is given, which can be typed. They count when Enter is pressed or the field is
+// left, and are there as before after Esc.
+struct TextField { u64 of; char text[256], was[256]; bool focus, bad; };
+static TextField g_units, g_type, g_value;
+static char g_value_why[400];       // what is wrong with the one in g_value
+static u64 field_owner( const Doc *d, const Item& it ) { return hash_bytes( it.name.p, it.name.n, hash_bytes( d->path.p, d->path.n, it.kind + 1 ) ); }
+// `now`: what the text has. Returns true when something else is to be written.
+static bool text_field( TextField *f, const char *id, u64 of, const char *said, Str label, const char *hint, float width )
+{
+    const u64 key = ui_key( id );
+    char now[256] = "";
+    snprintf( now, sizeof now, "%s", said );
+    if ( f->of != of || ( strcmp( f->was, now ) && g_ui.focus != key ) || ( !f->bad && !f->focus && g_ui.focus != key ) )
+    {
+        *f = { of };
+        memcpy( f->text, now, sizeof now );
+        memcpy( f->was, now, sizeof now );
+    }
+    bool done = false;
+    for ( int i = 0; g_ui.focus == key && i < os_event_count(); ++i )
+    {
+        OS_Event *e = os_event( i );
+        if ( e->kind != EV_KEY ) continue;
+        if ( e->key == KEY_ENTER ) { done = true; g_ui.focus = 0; }
+        if ( e->key == KEY_ESC ) { memcpy( f->text, f->was, sizeof f->text ); f->bad = f->focus = false; g_ui.focus = 0; }
+    }
+    ui_push( ui_box( 0, px( width ), sum_size() ) );
+    if ( label.n ) { ui_label( label, T().text_muted ); ui_space( S( 8 ) ); }
+    if ( ui_field( id, f->text, sizeof f->text, hint ) ) f->bad = false;
+    ui_pop();
+    if ( f->focus && g_ui.focus != key ) done = done || strcmp( f->text, f->was );
+    f->focus = g_ui.focus == key;
+    return done;
+}
+// What to say to units that are none.
+static Str units_bad( const Item& it, const char *typed )
+{
+    for ( const char *angle : { "deg", "rpm", "rev" } )
+        if ( strstr( typed, angle ) ) return str_fmt( ui_arena(), "A block works in rad. A value can still be typed in %s, like 5 %s.", angle, angle );
+    int want = 1;
+    for ( int i = 0; i < it.unit_names.n; ++i ) want += it.unit_names.p[i] == ',';
+    return want == 1 ? str( "That is not a unit. They look like m/s^2, or - for none." ) : str_fmt( ui_arena(), "It takes %d units with commas between: %s. They look like m/s^2, or - for none.", want, it.unit_names.p );
+}
+// What the text has for them, or the wires settled.
+static Str units_now( const Item& it ) { return it.units.n > 2 && it.units.p[0] == '(' ? str_copy( ui_arena(), it.units.p + 1, it.units.n - 2 ) : str( "" ); }
+static bool units_field( const Doc *d, const Item& it, float width )
+{
+    TextField *f = &g_units;
+    const char *now = units_now( it ).p;
+    section_title( "UNITS" );
+    const bool done = text_field( f, "units", field_owner( d, it ), now, it.unit_names, it.unit_names.n > 2 ? "like m, 1/s" : "like m/s^2, or - for none", width );
+    if ( f->bad ) ui_prose( units_bad( it, f->text ), width, T().warn );
+    else if ( it.units_due && !strchr( now, '?' ) && now[0] ) ui_prose( str( "Worked out from its wires, but not in the text yet. Enter puts it there." ), width, T().warn );
+    else if ( it.units_due ) ui_prose( str( now[0] ? "The ? is still to be settled, by a wire or here." : "Settled by the first wire that says what they are, or here." ), width, T().warn );
+    return done;
+}
+// `listed`: it was picked in the list of nodes, and is not what the drawing shows.
+static DetailsAsk block_details( const Doc *d, const Item& it, int item, bool editable, bool listed, float width )
 {
     DetailsAsk ask = {};
     if ( it.missing ) { heading( it.name, str_fmt( ui_arena(), "there is no node called %s", it.type.p ), width ); return ask; }
@@ -214,9 +274,12 @@ static DetailsAsk block_details( const Doc *d, const Item& it, int item, float w
     };
     ui_gap( S( 8 ) );
     ui_push( ui_box( 0, sum_size(), sum_size(), ui_key( "open row" ) ) );
+    if ( listed && ui_button( "Open", "Or double-click it in the list" ) ) ask.open = it.path;
     if ( !it.whole && ui_button( it.composite ? "Look inside" : "View node", "Or double-click the block" ) ) ask.open = it.path;
-    if ( ui_button( "Edit source", it.path.p ) ) os_open_in_editor( it.path.p );
+    if ( ( item >= 0 || !d->untitled ) && ui_button( "Edit source", it.path.p ) ) os_open_in_editor( it.path.p );
+    if ( item >= 0 && editable && ui_button( "Rename", "F2" ) ) ask.rename = item + 1;
     ui_pop();
+    if ( item >= 0 && editable && it.unit_names.n && units_field( d, it, width ) ) { ask.typed = true; ask.units = str( g_units.text ); }
 
     // What a node is for comes first. The rest of its comment can be long, so it goes last, and
     // the members are where they can be found.
@@ -236,24 +299,47 @@ static DetailsAsk block_details( const Doc *d, const Item& it, int item, float w
     if ( notes.n ) { section_title( "NOTES" ); ui_prose( notes, width, T().text ); }
     return ask;
 }
+static const char *TYPE_HINT  = "like m/s^2, - for no unit, or math.Vec3(m)";
+static const char *TYPE_BAD   = "There is no such unit or type here. A unit looks like m/s^2, or - for none, and a type like math.Vec3(m).";
+static const char *VALUE_HINT = "none: set where it is used";
 // An input, output or setting of the open composite, or a literal.
-static void edge_details( const Doc *d, int item, float width )
+static DetailsAsk edge_details( const Doc *d, int item, bool editable, float width )
 {
+    DetailsAsk ask = {};
     const Item& it = d->items[item];
     const char *what = it.kind == ITEM_INPUT ? "input" : it.kind == ITEM_OUTPUT ? "output" : "setting";
     heading( it.name, it.kind == ITEM_VALUE ? str( "constant" ) : str_fmt( ui_arena(), "%s of %s", what, d->name.p ), width );
     if ( it.doc.n ) { ui_gap( S( 8 ) ); ui_prose( it.doc, width, T().text ); }
-    if ( const Setting *known = it.kind == ITEM_SETTING ? setting_named( d->settings, it.name ) : nullptr )
+    editable = editable && it.kind != ITEM_VALUE && it.text_type.n;
+    if ( editable )
+    {
+        ui_gap( S( 8 ) );
+        ui_push( ui_box( 0, sum_size(), sum_size(), ui_key( "open row" ) ) );
+        if ( ui_button( "Rename", "F2" ) ) ask.rename = item + 1;
+        ui_pop();
+        section_title( "UNIT OR TYPE" );
+        if ( text_field( &g_type, "type", field_owner( d, it ), it.text_type.p, {}, TYPE_HINT, width ) ) { ask.typed_type = true; ask.type = str( g_type.text ); }
+        if ( g_type.bad ) ui_prose( str( TYPE_BAD ), width, T().warn );
+    }
+    const Setting *known = it.kind == ITEM_SETTING ? setting_named( d->settings, it.name ) : nullptr;
+    const bool fits = known && known->value.n < (int)sizeof g_value.text - 1;
+    if ( editable && fits )
+    {
+        section_title( "DEFAULT" );
+        if ( text_field( &g_value, "value", field_owner( d, it ), known->value.n ? value_bare( known->value ).p : "", {}, VALUE_HINT, width ) ) { ask.typed_value = true; ask.value = str( g_value.text ); }
+        if ( g_value.bad ) ui_prose( str( g_value_why ), width, T().warn );
+    }
+    if ( known && !( editable && fits ) )
     {
         Setting s = *known;
         s.brief = {};           // it is in the comment above
         section_title( "VALUE" );
         setting_row( d->self, s, width );
     }
-    else if ( it.kind != ITEM_VALUE )
+    else if ( !known && it.kind != ITEM_VALUE )
     {
-        section_title( "TYPE" );
-        detail_row( { MARK_PORT, it.kind == ITEM_OUTPUT && !it.in[0].wires, it.name, member_text( {}, it.type, it.scalar ), {}, {} }, width );
+        if ( !editable ) section_title( "TYPE" );
+        if ( !editable ) detail_row( { MARK_PORT, it.kind == ITEM_OUTPUT && !it.in[0].wires, it.name, member_text( {}, it.type, it.scalar ), {}, {} }, width );
         for ( int p = 0; it.kind == ITEM_OUTPUT && p < d->self.out.count; ++p )
             if ( str_eq( d->self.out[p].name, it.name ) ) kind_row( d->self.out[p], width );
     }
@@ -271,11 +357,22 @@ static void edge_details( const Doc *d, int item, float width )
         ++count;
     }
     if ( !count ) ui_label( str( it.kind == ITEM_OUTPUT ? "needs a source" : "nothing uses it" ), T().warn, S( GUTTER ) );
+    return ask;
 }
-static void group_details( const Doc *d, int group, float width )
+static DetailsAsk group_details( const Doc *d, int group, bool editable, float width )
 {
+    DetailsAsk ask = {};
     const Group& g = d->groups[group];
     heading( g.label, str_fmt( ui_arena(), "group in %s", g.parent < 0 ? d->name.p : d->groups[g.parent].label.p ), width );
+    if ( editable )
+    {
+        ui_gap( S( 8 ) );
+        ui_push( ui_box( 0, sum_size(), sum_size(), ui_key( "group row" ) ) );
+        if ( g.w && ui_button( "Rename", "F2" ) ) ask.title = true;
+        ui_space( S( 4 ) );
+        if ( ui_button( "Ungroup", "Ctrl+Shift+G or Delete: the box goes, its blocks stay" ) ) ask.ungroup = true;
+        ui_pop();
+    }
     ui_gap( S( 6 ) );
     if ( g.overlaps ) { overlap_rows( d, -1, group, width ); ui_gap( S( 6 ) ); }
     if ( g.doc.n ) ui_prose( g.doc, width, T().text );
@@ -292,17 +389,27 @@ static void group_details( const Doc *d, int group, float width )
         Str say = it.role_about.n ? it.role_about : it.brief;
         if ( say.n ) indented_prose( say, width, note_color() );
     }
+    return ask;
 }
-static void many_details( const Doc *d, float width )
+static DetailsAsk many_details( const Doc *d, bool editable, float width )
 {
+    DetailsAsk ask = {};
     const Array<int>& many = g_canvas.many;
     heading( str_fmt( ui_arena(), "%d blocks", many.count ), str( "Drag one and they all go" ), width );
+    if ( editable )
+    {
+        ui_gap( S( 8 ) );
+        ui_push( ui_box( 0, sum_size(), sum_size(), ui_key( "group row" ) ) );
+        if ( ui_button( "Group", "Ctrl+G: a box with a title around them" ) ) ask.group = true;
+        ui_pop();
+    }
     section_title( "SELECTED" );
     for ( int i = 0; i < many.count; ++i )
     {
         const Item& it = d->items[many[i]];
         link_row( d, ( 2ull << 32 ) + many[i], str_fmt( ui_arena(), "%s: %s", it.name.p, it.type.p ), T().text, many[i], -1, width );
     }
+    return ask;
 }
 static void wire_details( const Doc *d, int wire, float width )
 {
@@ -315,7 +422,7 @@ static void wire_details( const Doc *d, int wire, float width )
     if ( w.bad_units ) detail_row( { MARK_NONE, false, str( "doesn't fit" ), member_text( {}, q.type, q.scalar ), {}, {} }, width );
 }
 
-static DetailsAsk details_panel( const Doc *d, float width )
+static DetailsAsk details_panel( const Doc *d, bool editable, bool listed, float width )
 {
     DetailsAsk ask = {};
     int item = g_canvas.sel_item, wire = g_canvas.sel_wire, group = g_canvas.sel_group;
@@ -324,12 +431,12 @@ static DetailsAsk details_panel( const Doc *d, float width )
     ui_push( b );
     width -= 2 * b->pad + S( 4 );
     if ( !d )            ui_label( str( "Nothing open." ), T().text_muted );
-    else if ( g_canvas.many.count ) many_details( d, width );
-    else if ( item >= 0 && d->items[item].kind != ITEM_BLOCK ) edge_details( d, item, width );
-    else if ( item >= 0 && d->composite ) ask = block_details( d, d->items[item], item, width );
+    else if ( g_canvas.many.count ) ask = many_details( d, editable, width );
+    else if ( item >= 0 && d->items[item].kind != ITEM_BLOCK ) ask = edge_details( d, item, editable, width );
+    else if ( item >= 0 && d->composite ) ask = block_details( d, d->items[item], item, editable, false, width );
     else if ( wire >= 0 )        wire_details( d, wire, width );
-    else if ( group >= 0 )       group_details( d, group, width );
-    else if ( d->self.name.n )   ask = block_details( d, d->self, -1, width );
+    else if ( group >= 0 )       ask = group_details( d, group, editable, width );
+    else if ( d->self.name.n )   ask = block_details( d, d->self, -1, false, listed, width );
     else heading( d->name, str( "does not parse yet" ), width );
     ui_gap( S( 20 ) );
     ui_pop();

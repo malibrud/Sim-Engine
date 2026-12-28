@@ -82,11 +82,11 @@ error[SE0410]: incompatible units across a wire
 error[SE0410]: incompatible units for setting `f`
    --> tests/emit/lib/checks/Checks.se:121:32
     |
-121 |     settings { f: double(Hz) = 1.0 (rad/s); }
-    |                                ^^^ `(rad/s)` where `(Hz)` is declared
-    = note: value is rad/s
-    = note: target is 1/s
-    = note: angle cancels only against a positive power of length (§4.5)
+121 |     settings { f: double(Hz) = 1.0 (1/s); }
+    |                                ^^^ `(1/s)` where `(Hz)` is declared
+    = note: value is 1/s
+    = note: target is rad/s
+    = note: a frequency counts cycles, and a cycle is an angle: `(1/s)` is a decay rate, not a frequency, and a count of steps is a time over `time_step` (§4.5)
 
 error[SE0430]: input `d.u` is not connected
   --> tests/emit/lib/checks/Checks.se:98:16

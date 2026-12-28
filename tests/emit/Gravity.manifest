@@ -1,0 +1,52 @@
+﻿# ----------------------------------------------------------------------------
+#  GENERATED — DO NOT EDIT.
+#  Unit manifest for: Gravity.hpp
+#  sim: Gravity   root: gravity.Gravity   base step: 0.001 s
+#
+#  Units are checked by the DSL compiler at every declarative site and then
+#  ERASED — the generated C++ is plain `double` throughout. This file is where
+#  the erased information goes. It is a real generator output, not
+#  documentation: it is the contract for anyone writing an external solver,
+#  feeding the root boundary, or overriding a setting from outside the model.
+#
+#  Every value named here is IN THE UNIT SHOWN. `-` means dimensionless.
+# ----------------------------------------------------------------------------
+
+[state.continuous]        # slot | model path | unit  -- the solver's ABI
+          (none)
+
+[state.discrete]          # Sim::Impl::dis; offsets from Sim::Impl::discrete_map()
+          (none)
+
+[signals]                 # Sim::Impl::sig; offsets from Sim::Impl::signal_map()
+          pass.y                  m/s^2       double
+
+[boundary.in]             # root inputs the host must drive, through Sim::inputs()
+          (none)
+
+[boundary.out]            # root outputs the host may read
+          y_a                     m/s^2
+          pass.y                  m/s^2
+          y_small                 m/s^2
+          y_m                     kg
+          y_v                     m/s
+          y_w                     km/h
+
+[settings]                # configurable; value is the elaborated default
+          a                       m/s^2       = 4.903325
+          lat                     g           = 0.25
+          small                   m/s^2       = 2.4516625
+          m                       kg          = 2.5
+          v                       m/s         = 22.352
+          w                       kph         = 36.0
+
+[types]
+
+[recorded]                # columns of gravity.csv
+          time                    s
+          y_a                     m/s^2
+          y_lat                   m/s^2
+          y_small                 m/s^2
+          y_m                     kg
+          y_v                     m/s
+          y_w                     km/h

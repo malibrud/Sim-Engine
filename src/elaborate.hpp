@@ -49,6 +49,10 @@ struct Value {
     // settings became runtime values.
     bool constant = true;
 
+    // §4.5 — a π was multiplied or divided in, as the constant or as a number.
+    // With a conversion from cycles to radians on top it is there twice.
+    bool has_pi = false;
+
     // §7.2a — the enum this value is an enumerator of, or null for a number.
     // `v` then holds the enumerator's integer and `code` an expression of the
     // enum's C++ type, which no arithmetic may touch (SE0404).

@@ -19,11 +19,15 @@ struct Port
     Str  name, type, doc;      // `brief`, here and below: one sentence, for a tooltip
     Str  brief;
     bool scalar;        // here and below: `type` is only a unit, not the name of a type
+    bool open;          // its unit is still to be settled, by a wire or by hand: `type` has the node's name for it
     int  wires;         // how many wires touch it
     bool held;          // an output that comes from states alone, so no input reaches it within a pass
+    Str  whole_type;    // for the text: `se.math.Vec3(m)`, `double(m)`. Empty while it is open, or not known
     Str  direct;        // an output's other kind: the inputs it depends on directly, "x, w"
     bool partial;       // and there are others it does not
     int  kind;          // its type, for `ports_fit`; 0: not known
+    bool given, lacks;  // of a setting on a block: the block is given a value for it, or has none and needs one
+    Str  say;           // and what its row says of the value. Empty where a line says it.
     int  row;           // which row of the block it is on, from the first setting's. Set by the layout.
 };
 struct Setting
@@ -39,11 +43,15 @@ struct Item
     Str  name;          // "tiltCalc", "ain", "grav", "0.0 (m)"
     Str  type;          // "TiltCalc", or the port's type
     Str  full_type;     // "washout.TiltCalc"
-    Str  units;         // "(m/s^2)"
+    Str  text_type;     // one on the edge: its type as it can be typed, `m/s^2` or `math.Vec3(m)`
+    Str  units;         // "(m/s^2)", with "?" for one nothing has settled, or "needs units"
+    Str  unit_names;    // what the node calls them: "U, Gain"
+    bool units_due;     // the text does not say them yet
     Str  doc, brief;
     Str  path;          // the defining file, for opening it
     int  line;          // where it is written in this composite
     int  group;         // index, or -1
+    int  from_group;    // and before it was dragged, while the document has `held`
     PkgKind pkg;
     bool composite, missing, scalar;
     bool whole;         // the open node itself: nothing is wired to it, and a setting may well be unset
@@ -52,7 +60,7 @@ struct Item
     bool raised;        // dragged last, so drawn over the others
     bool overlaps;      // on another block, or in the box of a group it is not in
     Array<Port>    in, out;
-    Array<Port>    slots;       // the settings with a row on the block: those a setting of the composite reaches, or all of a leaf's
+    Array<Port>    slots;       // its settings again, each with a row on the block, and any it is given that it does not have
     Array<Setting> settings;
     Array<State>   states;
     Str  role;                  // what this composite says about its use of the block, whole
@@ -90,6 +98,8 @@ struct Doc
 {
     Arena arena;
     Str   path, name, package;
+    Str   root;             // the folder its package path begins in
+    bool  untitled;         // it has no file yet
     bool  composite;
     bool  unreadable;       // the text does not parse; `log` says where
     bool  library;          // part of the standard library, which the composer does not change
@@ -105,7 +115,9 @@ struct Doc
     Array<Group>   groups;
     Array<Setting> settings;
     Array<CatalogEntry> catalog;
+    bool *held;             // by group, while blocks are dragged: whether its box stays as it is
     int   net_count;
+    int   units_due;        // how many blocks have units the text does not say
     int   kinds;            // how many types its ports have between them,
     bool *fits;             // and which goes into which: [from * kinds + to]
     Rect  frame;            // the composite's own edge, where its settings, inputs and outputs sit
@@ -122,7 +134,21 @@ inline Port& wire_end( const Doc *d, const Wire& w ) { const Item& to = d->items
 
 // `copies`: the files whose text is not to be read from the disk, with what to read instead.
 struct WorkText { Str path, text; };
-Doc *doc_load( const char *path, const char *stdlib, Array<WorkText> copies = {} );
+// How many errors the front end finds with these texts, whatever they are.
+int doc_errors( const char *path, const char *stdlib, Array<WorkText> copies );
+// The units that wires settle, of the blocks whose units the text at `path` does not say. Only those
+// with all of them settled, since the text has room for all or none.
+struct Settled { Str block, units; };
+void doc_settled( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Array<Settled> *out );
+// Whether a setting's value is one its type can have: of a block, or of the open node itself when
+// `block` is empty. The front end only says so once a whole simulation is put together.
+Str  doc_value_wrong( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Str block, Str setting );
+// Whether the composite at `path`, one of `copies`, has itself somewhere inside, which nothing can build.
+// The types of its blocks that no root has, each once. False when the composite itself does not resolve.
+bool doc_missing( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Array<Str> *out );
+bool doc_in_itself( const char *path, const char *stdlib, Array<WorkText> copies );
+// `about`: only what the node is, in `self`. No drawing and no catalog, so it is quick.
+Doc *doc_load( const char *path, const char *stdlib, Array<WorkText> copies = {}, bool about = false );
 void doc_free( Doc *d );
 void doc_layout( Doc *d );
 // After moving blocks: everything else. `quick`: a wire that still fits stays, one that does not

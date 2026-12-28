@@ -1,0 +1,64 @@
+﻿# ----------------------------------------------------------------------------
+#  GENERATED — DO NOT EDIT.
+#  Unit manifest for: Cycles.hpp
+#  sim: Cycles   root: cycles.Cycles   base step: 0.001 s
+#
+#  Units are checked by the DSL compiler at every declarative site and then
+#  ERASED — the generated C++ is plain `double` throughout. This file is where
+#  the erased information goes. It is a real generator output, not
+#  documentation: it is the contract for anyone writing an external solver,
+#  feeding the root boundary, or overriding a setting from outside the model.
+#
+#  Every value named here is IN THE UNIT SHOWN. `-` means dimensionless.
+# ----------------------------------------------------------------------------
+
+[state.continuous]        # slot | model path | unit  -- the solver's ABI
+          (none)
+
+[state.discrete]          # Sim::Impl::dis; offsets from Sim::Impl::discrete_map()
+          (none)
+
+[signals]                 # Sim::Impl::sig; offsets from Sim::Impl::signal_map()
+          pass.y                  rad/s       double
+          back.y                  Hz          double
+
+[boundary.in]             # root inputs the host must drive, through Sim::inputs()
+          (none)
+
+[boundary.out]            # root outputs the host may read
+          y_wn                    rad/s
+          y_f                     Hz
+          y_kf                    Hz
+          y_n                     Hz
+          y_up                    rad/s
+          y_s                     -
+          y_r                     rad/s
+          y_rim                   m/s
+          pass.y                  rad/s
+          back.y                  Hz
+
+[settings]                # configurable; value is the elaborated default
+          wn                      rad/s       = 62.83185307179586
+          f                       Hz          = 10.0
+          kf                      Hz          = 1500.0
+          n                       Hz          = 10.0
+          up                      rad/s       = 125.66370614359172   <- (2.0 * f) * 6.2831853071795862
+          s                       -           = 1.0   <- std::sin((f * 0.025000000000000001) * 6.2831853071795862)
+          r                       rad/s       = 3.141592653589793
+          rim                     m/s         = 31.41592653589793   <- (f * 0.5) * 6.2831853071795862
+          t                       s           = 1.5707963267948966
+
+[types]
+
+[recorded]                # columns of cycles.csv
+          time                    s
+          y_wn                    rad/s
+          y_f                     Hz
+          y_kf                    Hz
+          y_n                     Hz
+          y_up                    rad/s
+          y_s                     -
+          y_r                     rad/s
+          y_rim                   m/s
+          y_w                     rad/s
+          y_b                     Hz

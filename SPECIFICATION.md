@@ -521,7 +521,7 @@ and so is `Vec3(m)` into `Vec3(m/s)`, reported once against the offending
 argument rather than once per field it reaches.
 
 The two roles still differ in what they accept, which is the last column: a
-declared unit may not name `deg`, `rev` or `rpm` (§4.5), while a literal suffix
+declared unit may not name `deg`, `rev`, `cycle` or `rpm` (§4.5), while a literal suffix
 may.
 
 ### 4.2 Dimensions and equivalence
@@ -600,7 +600,8 @@ With it:
 |---|---|
 | `rad` | 1·angle |
 | `deg` | (π/180)·angle |
-| `rev` | 2π·angle |
+| `rev`, `cycle` | 2π·angle |
+| `Hz` | 2π·angle·T⁻¹ |
 | `rpm` | (2π/60)·angle·T⁻¹ |
 | `sr` | angle² |
 
@@ -614,8 +615,25 @@ In §4.1's terms the restriction lands on the **argument** role alone; the liter
 suffix and display roles keep the full unit language, which is exactly what makes
 that line spellable.
 
-**The larger win.** `(rad/s)` is angle·T⁻¹ while `(Hz)` stays T⁻¹, so they are no
-longer compatible and the ω-versus-*f* factor-of-2π mix-up becomes a hard error.
+**Cycles.** `Hz` is one cycle a second, and a cycle, like a revolution, is 2π rad.
+So `(Hz)`, `(rad/s)` and `(rpm)` are compatible and convert like any other units: a
+corner declared `(rad/s)` takes `10 (Hz)` and holds 62.83, and a wire from one to
+the other carries the factor. The ω-versus-*f* mix-up cannot happen where units are
+checked, because the 2π is never the author's to remember. `(1/s)` stays T⁻¹. It is
+a decay rate or a count of events a second, and against `(Hz)` it is `SE0410`.
+
+- **`Hz` may be declared**, the only unit with a cycle in it that may. Canonical
+  radian storage is there because a body takes the sine of an angle, and nothing
+  takes the sine of a frequency. A body that reads a `(Hz)` port or setting has
+  cycles a second, as the name says, and multiplies by 2π itself (§4.4).
+- **A 2π written out as well is `SE0422`.** `w: double(rad/s) = 2 * pi * param.f`
+  is how the formula is known by heart, and with `f` in `(Hz)` it would have the
+  2π twice. Where a value goes from cycles to radians or back, a factor of `pi`,
+  or a number within a thousandth of π or 2π, is an error: write `param.f`. This
+  looks at one expression. A 2π that comes in through another setting is not seen.
+- **Samples are not cycles.** `sample_rate` is in `(Hz)` (§10.4), as sample rates
+  are quoted, so `param.T * sample_rate` is an angle and not a count. The number
+  of steps in a time is `param.T / time_step`.
 
 **Absorption into length.** Where a unit's **length exponent is positive**, its
 angle exponent — of either sign — is ignored when deciding compatibility:
@@ -637,7 +655,7 @@ written as dedicated leaves.
 
 The rule is deliberately narrow, and everything §4.5 exists to catch survives it:
 
-- **No length, no absorption.** `(rad/s)` against `(Hz)` is still `SE0410`.
+- **No length, no absorption.** `(rad/s)` against `(1/s)` is still `SE0410`.
 - **Negative length, no absorption.** `(rad/m)` against `(1/m)` is still `SE0410`
   — a wavenumber or a curvature has the same 2π hazard as a frequency.
 - **One-way.** An angle is absorbed into a length, never into `(-)`: `(rad)`
@@ -3449,7 +3467,8 @@ A discrete filter cannot compute its coefficients without its own sample period 
 
 - **Both spellings ship** because coefficient design wants a rate while anything
   expressed as a period wants the reciprocal. Both derive from one number, so
-  `sample_rate * time_step` is exactly 1 and they cannot drift apart.
+  `sample_rate * time_step` is exactly 1 cycle of the sample clock (§4.5) and
+  they cannot drift apart.
 
 These are **configuration-time constants in the §7 expression language**, and
 that is what keeps them distinct from §10.5's `sim.step()`. `sample_rate` is
@@ -5877,6 +5896,7 @@ of thing wearing the same name.
 | `SE0417` | 3 | Duplicate unit parameter |
 | `SE0418` | — | *Retired.* A composite may not declare unit parameters — lifted by §6.2a. The number stays burned; codes are stable. |
 | `SE0419` | 4 | Wrong number of unit arguments at an instantiation |
+| `SE0422` | 4 | A π in a formula whose units already convert between cycles and radians |
 | `SE0423` | 4 | Wrong number of values in a positional brace list |
 | `SE0424` | 4 | Unknown field name in a brace list |
 | `SE0425` | 4 | A field is given twice in a brace list |
@@ -6163,19 +6183,27 @@ milli-something) and `Pa` is the pascal (never peta-`a`).
 **Derived:** `rad` `sr` `Hz` `N` `Pa` `J` `W` `C` `V` `F` `ohm` `S` `Wb` `T` `H`
 `lm` `lx` `Bq` `Gy` `Sv` `kat`
 
-**Accepted non-SI:** `g` `deg` `rev` `min` `h` `d` `L` `t` `bar` `atm` `rpm` `%`
-`degC` `degF` `in` `ft` `mi` `lb` `hp` `psi`
+**Accepted non-SI:** `g` `gram` `deg` `rev` `cycle` `min` `h` `d` `L` `t` `bar` `atm` `rpm`
+`%` `degC` `degF` `in` `ft` `mi` `mph` `kph` `lb` `hp` `psi`
 
 **Angle symbols** — `rad` and `sr` carry the angle dimension (§4.5); `deg`, `rev`,
-and `rpm` carry it with a non-unity scale and are therefore accepted only as
-literal suffixes and display units, never as a declared unit (`SE0415`).
+`cycle` and `rpm` carry it with a non-unity scale and are therefore accepted only as
+literal suffixes and display units, never as a declared unit (`SE0415`). `Hz` is
+`cycle/s` in one word and may be declared.
 
 **Prefixes:** `y` `z` `a` `f` `p` `n` `u` `m` `c` `d` `da` `h` `k` `M` `G` `T`
 `P` `E` `Z` `Y`
 
 The dimensionless unit is spelled `(-)`; `(1)` is equivalent. `(%)` is
-dimensionless with scale 1/100. Note that `kg` is the base unit but the prefix
-attaches to `g`, so `(mg)` is a milligram, as expected.
+dimensionless with scale 1/100.
+
+`(mph)` and `(kph)` are `(mi/h)` and `(km/h)` in one word.
+
+**`g` is standard gravity**, 9.80665 m/s², not the gram: `0.5 (g)` is an
+acceleration, and `(mg)` is a thousandth of one, as on an accelerometer's data
+sheet. The gram is spelled `gram` and takes prefixes, `(mgram)`. `kg` is a symbol
+of its own, the base unit of mass, and is matched exactly, so it is never a
+thousand `g`; `(kg)` against `(g)` is `SE0410`.
 
 An unknown symbol is `SE0414`, and the diagnostic must suggest near matches —
 `(sec)` should point at `(s)`.

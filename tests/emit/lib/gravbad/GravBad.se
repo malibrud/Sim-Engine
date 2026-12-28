@@ -1,0 +1,11 @@
+// SE0410: `g` is standard gravity, so it is no mass, and a `gram` no acceleration.
+package gravbad;
+
+node GravBad {
+    settings {
+        m: double(kg)    = 5 (g);
+        a: double(m/s^2) = 5 (gram);
+    }
+    outputs { y: double(kg); }
+    output() { out.y = param.m * param.a; }
+}

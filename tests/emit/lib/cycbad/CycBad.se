@@ -1,0 +1,18 @@
+package cycbad;
+
+node CycBad {
+    settings {
+        f:    double(Hz)    = 10;
+        a:    double(Hz)    = 5 (1/s);                          // a decay rate is no frequency
+        b:    double(1/s)   = 5 (Hz);
+        w:    double(rad/s) = 2 * pi * param.f;                 // the 2 pi is there twice
+        w2:   double(rad/s) = 6.2832 * param.f;                 // the same as a number
+        back: double(Hz)    = 3 (rad/s) / (2 * pi);
+        s:    double(-)     = sin(2 * pi * param.f * 1 (s));
+        sum:  double(rad/s) = 1 (rad/s) + 2 * pi * param.f;
+        n:    double(-)     = 0.5 (s) * sample_rate;            // steps are not cycles
+    }
+
+    outputs { y: double(-); }
+    output() { out.y = param.n; }
+}

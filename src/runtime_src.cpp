@@ -1168,8 +1168,8 @@ struct Unit {
 };
 
 // An exact symbol first, then the longest prefix on an exact symbol, so `min`
-// is the minute, `Pa` the pascal and `mg` a milligram. A prefixed offset unit
-// (`mdegC`) is not a unit at all.
+// is the minute, `Pa` the pascal, `kg` a mass and `mg` a thousandth of standard
+// gravity. A prefixed offset unit (`mdegC`) is not a unit at all.
 inline bool unit_symbol(const std::string& s, Unit& out) {
 @UNIT_TABLE@
     auto take = [&](const UnitSymbol& d, double prefix) {
@@ -1342,7 +1342,7 @@ private:
 
 // Section 4.2 with section 4.5's angle rule, exactly as `sec` applies it: the
 // angle exponent is ignored where the VALUE's length exponent is positive
-// (`rad*m` is a length), and counts everywhere else (`rad/s` is not `Hz`).
+// (`rad*m` is a length), and counts everywhere else (`rad/s` is not `1/s`).
 inline bool unit_compatible(const Unit& value, const Unit& target) {
     auto same = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
     for (int k = 0; k < 7; ++k)

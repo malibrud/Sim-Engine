@@ -5,18 +5,20 @@
 #include "edit.cpp"
 #include "os.h"
 
-enum EditKind { EDIT_MOVE, EDIT_WIRE, EDIT_RESET_LAYOUT, EDIT_OUTSIDE, EDIT_KEEP_MINE, EDIT_USE_FILE };
+enum EditKind { EDIT_MOVE, EDIT_MODEL, EDIT_RESET_LAYOUT, EDIT_OUTSIDE, EDIT_KEEP_MINE, EDIT_USE_FILE };
 struct Edit                     // one step of a history: what was done, and the text without it
 {
     EditKind kind;
     Array<Move> moves;          // EDIT_MOVE: what was asked for, so that it could be done to another text
     Str text;
-    Str what;                   // EDIT_WIRE: in words, after "undo"
+    Str what;                   // EDIT_MODEL: in words, after "undo"
 };
 struct WorkFile
 {
     Str   path;
     Arena arena;                // every text of the history, for as long as the program runs
+    bool  untitled;             // there is no file yet. `path` is where it would be in the project it was made in
+    Str   beside;               // and the folder to offer when it gets one
     bool  bom;                  // the file begins with a byte order mark, which `text` leaves out
     Str   text;                 // the working copy
     Str   saved;                // what the file held when it was last read or written
@@ -59,6 +61,18 @@ static WorkFile *file_open( const char *path )
     return g_files = f;
 }
 
+// One with no file, which is as good as saved until something is changed.
+static WorkFile *file_new( const char *path, const char *beside, Str text )
+{
+    WorkFile *f = (WorkFile *)calloc( 1, sizeof( WorkFile ) );
+    f->untitled = true;
+    f->path   = str_copy( &f->arena, path, (int)strlen( path ) );
+    f->beside = str_copy( &f->arena, beside, (int)strlen( beside ) );
+    f->text   = f->saved = str_copy( &f->arena, text.p, text.n );
+    f->next = g_files;
+    return g_files = f;
+}
+
 static void file_change( WorkFile *f, EditKind kind, Str text, Array<Move> moves = {}, Str what = {} )
 {
     push( &f->arena, &f->undo, Edit{ kind, moves, f->text, what } );
@@ -79,6 +93,7 @@ static bool file_step( WorkFile *f, bool back )
 // Looks at the disk. True when `text` changed or there is something to settle.
 static bool file_check( WorkFile *f, bool force = false )
 {
+    if ( f->untitled ) return false;
     u64 stamp = os_file_stamp( f->path.p );
     if ( !stamp || ( stamp == f->stamp && !force ) ) return false;
     Str disk;
@@ -130,4 +145,25 @@ static SaveResult file_save( WorkFile *f )
     f->saved = f->text;
     f->stamp = os_file_stamp( f->path.p );
     return SAVE_OK;
+}
+// Writes an untitled one to its first file, and from then on it is that file's working copy. Its
+// history gets the name too, or undo would lead back to a node that is not called what its file is.
+static bool file_settle_name( WorkFile *f, const char *path, Str from, Str to, Str package )
+{
+    Str text;
+    Array<Str> steps = {};
+    bool all = edit_title( &f->arena, f->text, from, to, package, &text );
+    if ( !all ) return false;
+    for ( Array<Edit> *list : { &f->undo, &f->redo } )
+        for ( int i = 0; i < list->count; ++i ) { Str s = {}; all = all && edit_title( &f->arena, ( *list )[i].text, from, to, package, &s ); push( &f->arena, &steps, s ); }
+    if ( !os_replace_file( path, text.p, (size_t)text.n ) ) return false;
+    int at = 0;
+    for ( Array<Edit> *list : { &f->undo, &f->redo } )
+        if ( !all ) list->count = 0;
+        else for ( int i = 0; i < list->count; ++i ) ( *list )[i].text = steps[at++];
+    f->text = f->saved = text;
+    f->path = str_copy( &f->arena, path, (int)strlen( path ) );
+    f->stamp = os_file_stamp( path );
+    f->untitled = false;
+    return true;
 }

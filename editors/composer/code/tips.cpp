@@ -50,11 +50,14 @@ static void slot_tip( const Doc *d, int item, int slot )
         if ( str_eq( s.name, p.name ) ) tip_line( TONE_PLAIN, member_text( s.real.n && strstr( s.real.p, "param." ) ? Str{} : s.real, p.type, p.scalar ) );
     }
     tip_line( TONE_PLAIN, p.brief );
+    if ( p.lacks ) tip_line( TONE_WARN, str( "needs a value" ) );
+    else if ( !p.given && !it.whole ) tip_line( TONE_QUIET, str( "its default" ) );
     for ( int w = 0; w < d->wires.count; ++w )
     {
         const Wire& x = d->wires[w];
         if ( x.sets && x.dst == item && x.dst_port == slot ) tip_line( TONE_QUIET, str_fmt( ui_arena(), "set by %s%s", d->items[x.src].name.p, x.field.n ? x.field.p : "" ) );
     }
+    if ( g_canvas.hot_value ) tip_line( TONE_QUIET, str( "Click to type a value" ) );
     for ( int i = 0; it.whole && i < d->uses.count; ++i )
         if ( d->uses[i].from == slot ) tip_line( TONE_QUIET, str_fmt( ui_arena(), "sets %s", it.slots[d->uses[i].to].name.p ) );
 }
@@ -120,12 +123,23 @@ static void group_tip( const Group& g )
 static void canvas_tip( const Doc *d )
 {
     const Canvas *c = &g_canvas;
-    if ( c->hot_item >= 0 )
+    if ( is_new( c->hot_end ) )
+    {
+        const ItemKind kind = new_kind( c->hot_end );
+        tip_line( TONE_PLAIN, str_fmt( ui_arena(), "Click to add %s %s", kind == ITEM_SETTING ? "a" : "an", kind_word( kind ) ) );
+        tip_line( TONE_QUIET, str_fmt( ui_arena(), "Or drag from here to %s, and it takes the name and type", kind == ITEM_OUTPUT ? "a block's output" : kind == ITEM_SETTING ? "a block's setting or input" : "a block's input" ) );
+    }
+    else if ( c->hot_item >= 0 )
     {
         const Item& it = d->items[c->hot_item];
         V2 lo = to_screen( { it.x, it.y } ), hi = to_screen( { it.x + it.w, it.y + it.h } );
         g_ui.tip_by = { lo.x, lo.y, hi.x, hi.y };
-        if ( c->hot_slot >= 0 )           slot_tip( d, c->hot_item, c->hot_slot );
+        if ( c->hot_units )
+        {
+            tip_line( TONE_PLAIN, str_fmt( ui_arena(), "The unit%s it works in, %s", it.unit_names.n > 2 ? "s" : "", it.unit_names.p ) );
+            tip_line( TONE_QUIET, str( it.units_due ? "Click to type, or let its first wire settle it" : "Click to type another" ) );
+        }
+        else if ( c->hot_slot >= 0 )      slot_tip( d, c->hot_item, c->hot_slot );
         else if ( c->hot_state >= 0 )     state_tip( it.states[c->hot_state] );
         else if ( c->hot_port >= 0 )      port_tip( d, c->hot_item, c->hot_port / 2, c->hot_port & 1 );
         else if ( it.kind == ITEM_BLOCK ) block_tip( it );

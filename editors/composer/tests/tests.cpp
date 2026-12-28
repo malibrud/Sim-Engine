@@ -509,6 +509,59 @@ static void same_time( const char *path )
     CloseHandle( f );
 }
 
+// Units left out of the text, and what the wires say they are.
+static void test_units()
+{
+    static char path[1100];
+    snprintf( path, sizeof path, "%s/Units.se", g_tmp );       // read from the working copy, but it has to be there
+    write_text( path, "package tmp;\n" );
+    Arena a = {};
+    Array<WorkText> copy = {};
+    auto open = [&]( const char *body )
+    {
+        copy.count = 0;
+        push( &a, &copy, WorkText{ str( path ), str_fmt( &a, "package tmp;\nuse se.math;\nuse se.sig.ct;\nuse se.kin;\nnode Units {\n    units { Q; }\n    settings { g: double(1/s) = 1; }\n    inputs { u: double(m); a3: math.Vec3(m/s^2); w: double(Q); }\n    outputs { y: double(m*s); z: double(m); }\n    structure {\n%s    }\n}\n", body ) } );
+        return doc_load( path, g_lib, copy );
+    };
+    auto say = [&]( const char *body, const char *block, const char *units, bool settled )
+    {
+        Doc *d = open( body );
+        int i = item( d, block );
+        CHECK( i >= 0 && !strcmp( d->items[i].units.p ? d->items[i].units.p : "", units ), "%s is %s, not %s, in\n%s%s", block, i >= 0 && d->items[i].units.n ? d->items[i].units.p : "nothing", units, body, d->log.p );
+        for ( int w = 0; w < d->wires.count; ++w ) CHECK( !d->wires[w].bad_units, "line %d does not fit in\n%s", d->wires[w].line, body );
+        Array<Settled> s = {};
+        doc_settled( &a, path, g_lib, copy, &s );
+        bool found = false;
+        for ( int k = 0; k < s.count; ++k ) found |= !strcmp( s[k].block.p, block );
+        CHECK( found == settled, "%s is %ssettled in\n%s", block, found ? "" : "not ", body );
+        doc_free( d );
+    };
+    say( "node a: math.Sum;\n", "a", "needs units", false );
+    say( "node a: math.Sum;\nself.u --> a.b;\n", "a", "(m)", true );
+    say( "node a: math.Sum;\na --> self.z;\n", "a", "(m)", true );
+    say( "node a: math.Sum;\nparam.g --> a.a;\n", "a", "(1/s)", true );
+    say( "node a: math.Sum;\nself.w --> a.a;\n", "a", "(Q)", true );
+    say( "node a: ct.Integrator;\na --> self.y;\n", "a", "(m)", true );                           // from (U*s)
+    say( "node a: ct.Integrator;\na --> self.z;\n", "a", "(m/s)", true );
+    say( "node a: math.Sum3;\nself.a3 --> a.a;\n", "a", "(m/s^2)", true );                          // through a record
+    say( "node a: math.Scale;\nself.u --> a;\n", "a", "(m, ?)", false );                            // one of two
+    say( "node a: math.Scale;\nself.u --> a;\na --> self.y;\n", "a", "(m, s)", true );
+    say( "node a: math.Sum;\nnode b: ct.Integrator;\nnode c: math.Sum;\na --> b;\nb --> c.a;\nself.u --> a.a;\n", "c", "(s*m)", true );      // from one to the next
+    say( "node a: math.Sum;\nnode b: math.Sum;\na --> b.a;\n", "b", "needs units", false );
+    say( "node a: math.Sum (m);\nself.u --> a.a;\n", "a", "(m)", false );                           // the text says
+    // Settled by the first, so the second does not fit.
+    Doc *d = open( "node a: math.Sum;\nself.u --> a.a;\nself.w --> a.b;\n" );
+    CHECK( d->wires.count == 2 && !d->wires[0].bad_units && d->wires[1].bad_units && d->units_due == 1, "a second that disagrees" );
+    doc_free( d );
+    d = open( "node a: math.Sum;\n" );
+    const Item& it = d->items[item( d, "a" )];
+    CHECK( it.units_due && it.in[0].open && ports_fit( d, d->items[item( d, "u" )].out[0], it.in[0] ) && ports_fit( d, d->items[item( d, "w" )].out[0], it.in[0] ), "open: anything of its kind fits" );
+    CHECK( !ports_fit( d, d->items[item( d, "a3" )].out[0], it.in[0] ), "but not a vector" );
+    CHECK( !strcmp( it.unit_names.p, "U" ) && !strcmp( it.in[0].type.p, "U" ), "under the node's name for it: %s", it.in[0].type.p );
+    doc_free( d );
+    arena_free( &a );
+}
+
 // A wire more, one less, one that goes elsewhere: in the text.
 static void test_wire_edits()
 {
@@ -605,6 +658,334 @@ static Str text_on_disk( const char *path )
     Str s = {};
     os_read_file( &keep, path, &s );
     return s;
+}
+// Blocks: one more, another name, fewer, and what their units are.
+static void test_block_edits()
+{
+    Arena a = {};
+    Str out = {}, made = {};
+    auto file = [&]( const char *top, const char *body ) { return str_fmt( &a, "package tmp;\n%snode A {\n    structure {\n%s    }\n}\n", top, body ); };
+    auto add = [&]( Str text, const char *package, const char *type, int group = -1, std::initializer_list<const char *> avoid = {} )
+    {
+        Array<Str> no = {};
+        for ( const char *s : avoid ) push( &a, &no, str( s ) );
+        out = made = {};
+        return edit_add( &a, text, str( "A" ), str( package ), str( type ), group, no, &made, &out );
+    };
+    auto is = [&]( bool done, Str want, const char *when ) { CHECK( done && str_eq( out, want ), "%s: %s\n%s", when, done ? "got" : "refused", out.n ? out.p : "" ); };
+
+    const char *use = "use se.math;\n\n";
+    is( add( file( use, "        node a: math.Sum (m);   // the first\n                                // and more of it\n\n        a --> self.y;\n" ), "se.math", "Sum" ),
+        file( use, "        node a: math.Sum (m);   // the first\n                                // and more of it\n        node sum: math.Sum;\n\n        a --> self.y;\n" ), "below the last" );
+    is( add( file( use, "        node sum: math.Sum (m) {\n            k = 1;   // } not here\n        };\n        node sum2: math.Sum;\n" ), "se.math", "Sum" ),
+        file( use, "        node sum: math.Sum (m) {\n            k = 1;   // } not here\n        };\n        node sum2: math.Sum;\n        node sum3: math.Sum;\n" ), "a name that is free" );
+    is( add( file( use, "        node a: X;\n" ), "se.math", "Sum", -1, { "sum" } ), file( use, "        node a: X;\n        node sum2: math.Sum;\n" ), "nor one of the others" );
+    is( add( file( "", "" ), "tmp", "TiltCalc" ), file( "", "        node tiltCalc: TiltCalc;\n" ), "the first, of its own package" );
+    is( add( str( "package tmp;\nnode A { structure {} }\n" ), "tmp", "X" ), str( "package tmp;\nnode A { structure {\n    node x: X;\n} }\n" ), "in empty braces" );
+    is( add( str( "package tmp;\nnode A { structure { node a: X; } }\n" ), "tmp", "X" ), str( "package tmp;\nnode A { structure { node a: X; node x: X; } }\n" ), "on one line" );
+    is( add( file( "", "        self.u --> self.y;\n" ), "tmp", "X" ), file( "", "        node x: X;\n\n        self.u --> self.y;\n" ), "above the wires" );
+    // What it is called here, and the `use` it takes.
+    is( add( file( "\n", "        node a: X;\n" ), "se.sig.ct", "Integrator" ), file( "\nuse se.sig.ct;\n\n", "        node a: X;\n        node integrator: ct.Integrator;\n" ), "a first use" );
+    is( add( file( use, "        node a: X;\n" ), "se.kin", "QuatToRot" ), file( "use se.math;\nuse se.kin;\n\n", "        node a: X;\n        node quatToRot: kin.QuatToRot;\n" ), "one more use" );
+    is( add( file( "use se.sig;\n\n", "        node a: X;\n" ), "se.sig.ct", "Integrator" ), file( "use se.sig;\n\n", "        node a: X;\n        node integrator: sig.ct.Integrator;\n" ), "through the one above it" );
+    is( add( file( "use se.math.Sum;\n\n", "        node a: X;\n" ), "se.math", "Sum" ), file( "use se.math.Sum;\n\n", "        node a: X;\n        node sum: Sum;\n" ), "by itself" );
+    is( add( file( "use my.math;\n\n", "        node a: X;\n" ), "se.math", "Sum" ), file( "use my.math;\n\n", "        node a: X;\n        node sum: se.math.Sum;\n" ), "in full, where the short name is another's" );
+    // In a group, whether or not there is one there already.
+    const char *groups = "        group \"G\" {\n            node a: X;\n            group \"H\" {\n            }\n        }\n        node b: X;\n";
+    is( add( file( "", groups ), "tmp", "X", 0 ), file( "", "        group \"G\" {\n            node a: X;\n            node x: X;\n            group \"H\" {\n            }\n        }\n        node b: X;\n" ), "in a group" );
+    is( add( file( "", groups ), "tmp", "X", 1 ), file( "", "        group \"G\" {\n            node a: X;\n            group \"H\" {\n                node x: X;\n            }\n        }\n        node b: X;\n" ), "in an empty group" );
+    CHECK( add( file( "", "        node a: X;\n" ), "tmp", "Self" ) && str_eq( made, str( "self2" ) ), "not a reserved word: %s", made.p );
+    CHECK( add( file( "", "        node a: X;\n" ), "tmp", "PIDLoop" ) && str_eq( made, str( "pidLoop" ) ), "capitals: %s", made.p );
+    CHECK( !add( str( "package tmp;\nnode A { inputs { u: double(m); } }\n" ), "tmp", "X" ), "not into a leaf" );
+
+    // Another name.
+    const Str chain = file( "", "        node a: X;\n        node ab: X;   // a\n        node b: X;\n        self.a --> a --> ab --> b;\n        a --> ab.a;\n        a.a --> b.a, a.q;\n    }\n    layout {\n        a  at 0, 0;\n        ab at 5, 0;\n" );
+    is( edit_rename( &a, chain, str( "A" ), str( "a" ), str( "first" ), &out ),
+        file( "", "        node first: X;\n        node ab: X;   // a\n        node b: X;\n        self.a --> first --> ab --> b;\n        first --> ab.a;\n        first.a --> b.a, first.q;\n    }\n    layout {\n        first  at 0, 0;\n        ab at 5, 0;\n" ), "renamed" );
+    for ( const char *bad : { "b", "a b", "", "2a", "param", "self", "node", "a.b", "a;" } ) CHECK( !edit_rename( &a, chain, str( "A" ), str( "a" ), str( bad ), &out ), "\"%s\" is no name for it", bad );
+
+    // Fewer.
+    auto remove = [&]( Str text, std::initializer_list<const char *> names )
+    {
+        Array<Str> list = {};
+        for ( const char *s : names ) push( &a, &list, str( s ) );
+        return edit_remove( &a, text, str( "A" ), list, &out );
+    };
+    is( remove( chain, { "ab" } ), file( "", "        node a: X;\n        node b: X;\n        self.a --> a;\n        a.a --> b.a, a.q;\n    }\n    layout {\n        a  at 0, 0;\n" ), "one, out of a chain" );
+    is( remove( chain, { "a", "ab" } ), file( "", "        node b: X;\n" ), "two, and nothing left to place" );
+    is( remove( file( "", "        // about them\n        @diagram(collapsed) node a: X (m) {\n            k = 1;\n        };  // a\n        node b: X;\n        0.5 (m) --> a.x;\n" ), { "a" } ), file( "", "        // about them\n        node b: X;\n" ), "with what it holds" );
+    CHECK( !remove( chain, { "zz" } ), "one that is not there" );
+
+    // Units.
+    auto units = [&]( Str text, const char *say, int count ) { return edit_units( &a, text, str( "A" ), str( "a" ), str( say ), count, &out ); };
+    is( units( file( "", "        node a: X{ k = 1; };\n" ), "m/s^2, -", 2 ), file( "", "        node a: X (m/s^2, -){ k = 1; };\n" ), "said" );
+    is( units( file( "", "        node a: q.X (1/(kg*m)) {};\n" ), "N", 1 ), file( "", "        node a: q.X (N) {};\n" ), "said again" );
+    for ( const char *bad : { "", "m, m", "furlong", "m)", "m;", "m//" } ) CHECK( !units( file( "", "        node a: X;\n" ), bad, 1 ), "\"%s\" is no unit", bad );
+    arena_free( &a );
+
+    // Every block of every composite: another name and back, the same type again and away, and out.
+    Doc *all = open_repo( "examples/washout/Classical.se" );
+    int tried = 0;
+    for ( int i = 0; i < all->catalog.count; ++i )
+    {
+        if ( !all->catalog[i].composite ) continue;
+        Arena b = {};
+        Str text = {};
+        CHECK( os_read_file( &b, all->catalog[i].path.p, &text ), "%s", all->catalog[i].path.p );
+        Doc *d = doc_load( all->catalog[i].path.p, g_lib );
+        for ( int k = 0; k < d->items.count; ++k )
+        {
+            const Item& it = d->items[k];
+            if ( it.kind != ITEM_BLOCK ) continue;
+            Str more = {}, less = {}, called = {};
+            CHECK( edit_rename( &b, text, d->name, it.name, str( "zebra" ), &more ) && edit_rename( &b, more, d->name, str( "zebra" ), it.name, &less ) && str_eq( less, text ), "%s.%s: renamed", d->name.p, it.name.p );
+            NodeName n = node_name( it.full_type );
+            CHECK( edit_add( &b, text, d->name, n.package, n.name, it.group, {}, &called, &more ), "%s.%s: one more", d->name.p, it.name.p );
+            Array<Str> gone = {};
+            push( &b, &gone, called );
+            CHECK( edit_remove( &b, more, d->name, gone, &less ) && str_eq( less, text ), "%s.%s: and away", d->name.p, called.p );
+            gone[0] = it.name;
+            CHECK( edit_remove( &b, text, d->name, gone, &less ), "%s.%s: out", d->name.p, it.name.p );
+            ++tried;
+        }
+        doc_free( d );
+        arena_free( &b );
+    }
+    CHECK( tried > 80, "%d blocks", tried );
+    doc_free( all );
+}
+
+// Groups: around some blocks, away again, and another title.
+static void test_group_edits()
+{
+    Arena a = {};
+    Str out = {};
+    auto file = [&]( const char *body ) { return str_fmt( &a, "package tmp;\nnode A {\n    structure {\n%s    }\n}\n", body ); };
+    auto names = [&]( std::initializer_list<const char *> list ) { Array<Str> v = {}; for ( const char *s : list ) push( &a, &v, str( s ) ); return v; };
+    auto group = [&]( const char *body, std::initializer_list<const char *> blocks, const char *label = "T" ) { out = {}; return edit_group( &a, file( body ), str( "A" ), names( blocks ), str( label ), &out ); };
+    auto ungroup = [&]( const char *body, int g ) { out = {}; return edit_ungroup( &a, file( body ), str( "A" ), g, &out ); };
+    auto title = [&]( const char *body, int g, const char *label ) { out = {}; return edit_group_title( &a, file( body ), str( "A" ), g, str( label ), &out ); };
+    auto is = [&]( bool done, const char *want, const char *when ) { CHECK( done && str_eq( out, file( want ) ), "%s: %s\n%s", when, done ? "got" : "refused", out.n ? out.p : "" ); };
+
+    const char *three = "        node a: X;\n        node b: X;\n        node c: X;\n\n        a --> b --> c;\n";
+    is( group( three, { "a", "b" } ), "        group \"T\" {\n            node a: X;\n            node b: X;\n        }\n\n        node c: X;\n\n        a --> b --> c;\n", "the first two" );
+    is( group( three, { "c", "a" } ), "        group \"T\" {\n            node a: X;\n            node c: X;\n        }\n\n        node b: X;\n\n        a --> b --> c;\n", "with one between" );
+    is( group( three, { "c" } ), "        node a: X;\n        node b: X;\n\n        group \"T\" {\n            node c: X;\n        }\n\n        a --> b --> c;\n", "the last" );
+    is( group( three, { "a", "b", "c" }, "\"In\", \\ out" ), "        group \"\\\"In\\\", \\\\ out\" {\n            node a: X;\n            node b: X;\n            node c: X;\n        }\n\n        a --> b --> c;\n", "all, and a title with marks in it" );
+    is( group( "        node a: X;   // it is\n                     // the first\n        // About b.\n        // More.\n        @diagram(collapsed) node b: X (m) {\n            k = 1;   // } no\n        };\n\n        node c: X;\n        node d: X;\n", { "b", "c" } ),
+        "        node a: X;   // it is\n                     // the first\n\n        group \"T\" {\n            // About b.\n            // More.\n            @diagram(collapsed) node b: X (m) {\n                k = 1;   // } no\n            };\n\n            node c: X;\n        }\n\n        node d: X;\n", "comments go with what they are about" );
+    is( group( "        node a: X; node b: X; node c: X;\n", { "b" } ), "        node a: X; \n\n        group \"T\" {\n            node b: X;\n        }\n\n        node c: X;\n", "several on a line" );
+    CHECK( edit_group( &a, str( "package tmp;\r\nnode A {\r\n\tstructure {\r\n\t\tnode a: X;\r\n\t\tnode b: X;\r\n\t}\r\n}\r\n" ), str( "A" ), names( { "b" } ), str( "T" ), &out )
+        && str_eq( out, str( "package tmp;\r\nnode A {\r\n\tstructure {\r\n\t\tnode a: X;\r\n\r\n\t\tgroup \"T\" {\r\n\t\t\tnode b: X;\r\n\t\t}\r\n\t}\r\n}\r\n" ) ), "tabs and line ends:\n%s", out.p );
+
+    // Among groups there are already.
+    const char *two = "        group \"G\" {\n            node a: X;\n            node b: X;\n        }\n\n        // The other.\n        group \"H\" {\n            node c: X;\n            node d: X;\n            c --> d;\n        }\n\n        node e: X;\n";
+    is( group( two, { "a" } ), "        group \"G\" {\n            group \"T\" {\n                node a: X;\n            }\n\n            node b: X;\n        }\n\n        // The other.\n        group \"H\" {\n            node c: X;\n            node d: X;\n            c --> d;\n        }\n\n        node e: X;\n", "inside the one it is in" );
+    is( group( two, { "a", "e" } ), "        group \"G\" {\n            node b: X;\n        }\n\n        // The other.\n        group \"H\" {\n            node c: X;\n            node d: X;\n            c --> d;\n        }\n\n        group \"T\" {\n            node a: X;\n            node e: X;\n        }\n", "out of one" );
+    is( group( two, { "a", "c" } ), "        group \"G\" {\n            node b: X;\n        }\n\n        group \"T\" {\n            node a: X;\n            node c: X;\n        }\n\n        // The other.\n        group \"H\" {\n            node d: X;\n            c --> d;\n        }\n\n        node e: X;\n", "out of two" );
+    is( group( two, { "c", "d", "e" } ), "        group \"G\" {\n            node a: X;\n            node b: X;\n        }\n\n        group \"T\" {\n            // The other.\n            group \"H\" {\n                node c: X;\n                node d: X;\n                c --> d;\n            }\n\n            node e: X;\n        }\n", "a whole group goes in whole" );
+    CHECK( !group( three, {} ) && !group( three, { "zz" } ) && !group( three, { "a" }, " " ) && !group( three, { "a" }, "x\ny" ), "nothing, one that is not there, no title" );
+    CHECK( !group( two, { "e" }, "G" ), "a title that is taken beside it" );
+
+    // Away again.
+    is( ungroup( "        group \"T\" {\n            node a: X;\n            node b: X {\n                k = 1;\n            };\n        }\n\n        node c: X;\n", 0 ), "        node a: X;\n        node b: X {\n            k = 1;\n        };\n\n        node c: X;\n", "ungrouped" );
+    is( ungroup( "        node z: X;\n\n        /// What it is for.\n        @diagram(collapsed) group \"T\" {   // and beside it\n\n            // About a.\n            node a: X;\n\n        }   // T\n        node c: X;\n", 0 ),
+        "        node z: X;\n\n        // What it is for.\n        // and beside it\n\n        // About a.\n        node a: X;\n        node c: X;\n", "its comment stays, about no block" );
+    is( ungroup( "        group \"T\" { node a: X; a --> self.y; }\n        node c: X;\n", 0 ), "        node a: X; a --> self.y;\n        node c: X;\n", "on one line" );
+    is( ungroup( "        node c: X;\n\n        group \"T\" {\n        }\n\n        node d: X;\n", 0 ), "        node c: X;\n\n        node d: X;\n", "an empty one" );
+    is( ungroup( "        group \"T\" {\n            group \"U\" {\n                node a: X;\n            }\n            node b: X;\n        }\n", 0 ), "        group \"U\" {\n            node a: X;\n        }\n        node b: X;\n", "with one in it" );
+    is( ungroup( "        group \"T\" {\n            group \"U\" {\n                node a: X;\n            }\n            node b: X;\n        }\n", 1 ), "        group \"T\" {\n            node a: X;\n            node b: X;\n        }\n", "the one in it" );
+    CHECK( !ungroup( "        group \"T\" {\n            group \"U\" { node a: X; }\n        }\n        group \"U\" { node b: X; }\n", 0 ), "two of one title side by side" );
+    CHECK( !ungroup( three, 0 ), "no group" );
+
+    is( title( two, 1, "New, \"one\"" ), "        group \"G\" {\n            node a: X;\n            node b: X;\n        }\n\n        // The other.\n        group \"New, \\\"one\\\"\" {\n            node c: X;\n            node d: X;\n            c --> d;\n        }\n\n        node e: X;\n", "another title" );
+    CHECK( !title( two, 1, "G" ) && !title( two, 1, "" ) && !title( two, 2, "K" ), "taken, none, no such group" );
+    arena_free( &a );
+
+    // From one group to another, and out.
+    auto regroup = [&]( const char *body, std::initializer_list<const char *> blocks, int g ) { out = {}; return edit_regroup( &a, file( body ), str( "A" ), names( blocks ), g, &out ); };
+    const char *H = "        // The other.\n        group \"H\" {\n            node c: X;\n            node d: X;\n            c --> d;\n        }\n\n        node e: X;\n";
+    is( regroup( two, { "e" }, 0 ), "        group \"G\" {\n            node a: X;\n            node b: X;\n            node e: X;\n        }\n\n        // The other.\n        group \"H\" {\n            node c: X;\n            node d: X;\n            c --> d;\n        }\n", "joins" );
+    is( regroup( two, { "a" }, 1 ), "        group \"G\" {\n            node b: X;\n        }\n\n        // The other.\n        group \"H\" {\n            node c: X;\n            node d: X;\n            node a: X;\n            c --> d;\n        }\n\n        node e: X;\n", "from one to the other" );
+    is( regroup( two, { "a" }, -1 ), str_fmt( &a, "        group \"G\" {\n            node b: X;\n        }\n\n%s        node a: X;\n", H ).p, "leaves" );
+    is( regroup( two, { "a" }, 0 ), two, "there already" );
+    is( regroup( "        group \"G\" {\n            // About a.\n            node a: X (m) {   // set\n                k = 1;\n            };\n            node b: X;\n        }\n        node c: X;\n", { "a" }, -1 ),
+        "        group \"G\" {\n            node b: X;\n        }\n        node c: X;\n        // About a.\n        node a: X (m) {   // set\n            k = 1;\n        };\n", "with its comments and settings" );
+    is( regroup( "        // For what.\n        group \"G\" {\n            node a: X;\n        }\n\n        node c: X;\n", { "a" }, -1 ), "        // For what.\n\n        node c: X;\n        node a: X;\n", "the last one out, and the box is gone" );
+    CHECK( regroup( two, { "a", "b" }, 1 ) && strstr( out.p, "            group \"G\" {\n                node a: X;\n                node b: X;\n            }\n" ), "a whole group goes in whole:\n%s", out.p );
+    CHECK( !regroup( two, { "a", "b" }, 0 ) && !regroup( two, { "zz" }, 0 ) && !regroup( two, { "a" }, 2 ) && !regroup( two, {}, 0 ), "into itself, no such block, no such group, none" );
+
+    // Copies.
+    Array<Str> made = {};
+    auto copy = [&]( const char *body, std::initializer_list<const char *> blocks, int g ) { out = {}; made = {}; return edit_copy( &a, file( body ), str( "A" ), names( blocks ), g, names( { "c4" } ), &made, &out ); };
+    is( copy( "        // About c.\n        node c: X (m) {   // set\n            k = 1;\n        };\n        node c2: X;\n\n        c --> c2;\n", { "c" }, -1 ),
+        "        // About c.\n        node c: X (m) {   // set\n            k = 1;\n        };\n        node c2: X;\n        node c3: X (m) {   // set\n            k = 1;\n        };\n\n        c --> c2;\n", "a copy" );
+    CHECK( made.count == 1 && !strcmp( made[0].p, "c3" ), "and its name" );
+    CHECK( copy( two, { "c" }, 0 ) && strstr( out.p, "            node b: X;\n            node c2: X;\n        }\n" ), "into another group:\n%s", out.p );
+    CHECK( copy( "        node c3: X;\n", { "c3" }, -1 ) && !strcmp( made[0].p, "c5" ), "past a name that is taken outside: %s", made[0].p );
+    CHECK( copy( three, { "b", "c" }, -1 ) && made.count == 2 && strstr( out.p, "b2 --> c2;" ) && !strstr( out.p, "a --> b2" ), "the wire between two:\n%s", out.p );
+    // Whole groups.
+    Str called = {};
+    auto copy_group = [&]( const char *body, int g, std::initializer_list<const char *> blocks, int into ) { out = {}; made = {}; return edit_copy_group( &a, file( body ), str( "A" ), g, names( blocks ), into, names( { "c4" } ), &made, &called, &out ); };
+    is( copy_group( two, 1, { "c", "d" }, -1 ), "        group \"G\" {\n            node a: X;\n            node b: X;\n        }\n\n        // The other.\n        group \"H\" {\n            node c: X;\n            node d: X;\n            c --> d;\n        }\n\n        group \"H 2\" {\n            node c2: X;\n            node d2: X;\n            c2 --> d2;\n        }\n\n        node e: X;\n", "a group, below the original" );
+    CHECK( made.count == 2 && !strcmp( made[0].p, "c2" ) && !strcmp( called.p, "H 2" ), "and its names" );
+    CHECK( copy_group( two, 1, { "c", "d" }, 0 ) && !strcmp( called.p, "H" ) && strstr( out.p, "            node b: X;\n\n            group \"H\" {\n                node c2: X;\n                node d2: X;\n                c2 --> d2;\n            }\n        }\n" ), "into another, where its title is free:\n%s", out.p );
+    is( copy_group( "        group \"T 2\" {\n            // About a.\n            @diagram(collapsed) node a: X (m) { k = 1; };   // a, as such\n            group \"In\" {\n                node b: X;\n            }\n\n            self.u --> a --> b --> e, b.y;\n            e --> a.v;   // back\n        }\n\n        node e: X;\n\n        b --> a.w, self.y;\n", 0, { "a", "b" }, -1 ),
+        "        group \"T 2\" {\n            // About a.\n            @diagram(collapsed) node a: X (m) { k = 1; };   // a, as such\n            group \"In\" {\n                node b: X;\n            }\n\n            self.u --> a --> b --> e, b.y;\n            e --> a.v;   // back\n        }\n\n        group \"T 3\" {\n            // About a.\n            @diagram(collapsed) node a2: X (m) { k = 1; };   // a, as such\n            group \"In\" {\n                node b2: X;\n            }\n\n            a2 --> b2 --> b2.y;\n            b2 --> a2.w;\n        }\n\n        node e: X;\n\n        b --> a.w, self.y;\n", "with a group, comments, and wires to the outside in it" );
+    CHECK( copy_group( "        group \"T\" { node a: X; node b: X; a --> b; b --> c; }\n        node c: X;\n", 0, { "a", "b" }, -1 ) && strstr( out.p, "group \"T 2\" { node a2: X; node b2: X; a2 --> b2; }" ), "on one line:\n%s", out.p );
+    CHECK( !copy_group( two, 1, { "c" }, -1 ) && !copy_group( two, 1, { "c", "d" }, 1 ) && !copy_group( two, 2, { "e" }, -1 ), "not all of it, into itself, no such group" );
+    CHECK( !copy( three, { "zz" }, -1 ) && !copy( three, {}, -1 ) && !copy( three, { "a" }, 0 ), "no such block, none, no such group" );
+
+    // Every composite there is: any blocks into a group, and it is gone again.
+    Doc *all = open_repo( "examples/washout/Classical.se" );
+    unsigned seed = 7;
+    auto rnd = [&]( unsigned n ) { seed = seed * 1103515245 + 12345; return ( seed >> 16 ) % n; };
+    int tried = 0;
+    for ( int i = 0; i < all->catalog.count; ++i )
+    {
+        if ( !all->catalog[i].composite ) continue;
+        Arena b = {};
+        Str text = {};
+        CHECK( os_read_file( &b, all->catalog[i].path.p, &text ), "%s", all->catalog[i].path.p );
+        Doc *d = doc_load( all->catalog[i].path.p, g_lib );
+        for ( int k = 0; k < 40; ++k )
+        {
+            Array<Str> some = {};
+            const unsigned one_in = 1 + rnd( 5 );
+            for ( int j = 0; j < d->items.count; ++j ) if ( d->items[j].kind == ITEM_BLOCK && !rnd( one_in ) ) push( &b, &some, d->items[j].name );
+            if ( !some.count ) continue;
+            Str more = {}, less = {};
+            CHECK( edit_group( &b, text, d->name, some, str( "zebra" ), &more ), "%s: %d blocks from %s on into a group", d->name.p, some.count, some[0].p );
+            if ( !more.n ) continue;
+            edit::Parsed q = edit::parse( edit::text_of( more ), edit::text_of( d->name ) );
+            int g = 0;
+            while ( q.node->structure.groups[g].label != "zebra" ) ++g;
+            CHECK( edit_ungroup( &b, more, d->name, g, &less ), "%s: and out", d->name.p );
+            const int to = (int)rnd( d->groups.count + 1 ) - 1;
+            Array<Str> copies = {};
+            CHECK( edit_copy( &b, text, d->name, some, to, {}, &copies, &less ) && copies.count == some.count, "%s: %d blocks from %s on copied into %d", d->name.p, some.count, some[0].p, to );
+            const Array<Str> one = { some.v, 1 };
+            CHECK( edit_regroup( &b, text, d->name, one, to, &less ), "%s: %s into %d", d->name.p, some[0].p, to );
+            CHECK( edit_regroup( &b, more, d->name, one, -1, &less ), "%s: %s out of the new one", d->name.p, some[0].p );
+            bool whole = false;         // all of the group they are to go into: refused, and rightly
+            for ( int h = to; h >= 0; h = d->groups[h].parent )
+            {
+                int left = 0, in = 0;
+                for ( int j = 0; j < d->items.count; ++j )
+                {
+                    if ( d->items[j].kind != ITEM_BLOCK || !in_group( d, j, h ) ) continue;
+                    bool has = false;
+                    for ( int s = 0; s < some.count; ++s ) has |= str_eq( some[s], d->items[j].name );
+                    ++( has ? in : left );
+                }
+                whole |= in && !left;
+            }
+            CHECK( edit_regroup( &b, text, d->name, some, to, &less ) != ( whole && some.count > 1 ), "%s: %d blocks from %s on into %d", d->name.p, some.count, some[0].p, to );
+            ++tried;
+        }
+        for ( int g = 0; g < d->groups.count; ++g )
+        {
+            Str more = {}, less = {};
+            CHECK( edit_group_title( &b, text, d->name, g, str( "zebra" ), &more ) && edit_group_title( &b, more, d->name, g, d->groups[g].label, &less ) && str_eq( less, text ), "%s: %s renamed", d->name.p, d->groups[g].label.p );
+            CHECK( edit_ungroup( &b, text, d->name, g, &less ), "%s: %s away", d->name.p, d->groups[g].label.p );
+            Array<Str> in = {};
+            for ( int j = 0; j < d->items.count; ++j ) if ( d->items[j].kind == ITEM_BLOCK && in_group( d, j, g ) ) push( &b, &in, d->items[j].name );
+            for ( int to = -1; to < d->groups.count; ++to )
+            {
+                Array<Str> copies = {};
+                Str label = {};
+                CHECK( edit_copy_group( &b, text, d->name, g, in, to, {}, &copies, &label, &less ) == ( to < 0 || !follow::group_has( d, g, to ) ), "%s: %s copied into %d", d->name.p, d->groups[g].label.p, to );
+            }
+        }
+        doc_free( d );
+        arena_free( &b );
+    }
+    CHECK( tried > 100, "%d groups", tried );
+    doc_free( all );
+}
+
+// Inputs, outputs and settings in the text.
+static void test_member_edits()
+{
+    Arena a = {};
+    Str out = {};
+    Array<Str> packages = {};
+    for ( const char *s : { "se.kin", "se.math", "tmp" } ) push( &a, &packages, str( s ) );
+    auto is = [&]( bool done, const char *want, const char *when ) { CHECK( done && str_eq( out, str( want ) ), "%s: %s\n%s", when, done ? "got" : "refused", out.n ? out.p : "" ); };
+    auto add = [&]( const char *text, ItemKind kind, const char *name, const char *type, const char *value = "", const char *far_end = "", Array<int> gone = {} ) { out = {}; return edit_member_add( &a, str( text ), str( "A" ), kind, str( name ), str( type ), str( value ), packages, str( far_end ), gone, &out ); };
+    auto rename = [&]( const char *text, ItemKind kind, const char *from, const char *to ) { out = {}; return edit_member_rename( &a, str( text ), str( "A" ), kind, str( from ), str( to ), &out ); };
+    auto remove = [&]( const char *text, ItemKind kind, const char *name ) { out = {}; return edit_member_remove( &a, str( text ), str( "A" ), kind, str( name ), &out ); };
+    auto set = [&]( const char *text, ItemKind kind, const char *name, const char *type, const char *value )
+    {
+        out = {};
+        const Str t = str( type ? type : "" ), v = str( value ? value : "" );
+        return edit_member_set( &a, str( text ), str( "A" ), kind, str( name ), type ? &t : nullptr, value ? &v : nullptr, packages, &out );
+    };
+
+    const char *none = "package tmp;\n\nnode A {\n    structure {\n    }\n}\n";
+    is( add( none, ITEM_INPUT, "u", "m/s" ), "package tmp;\n\nnode A {\n    inputs {\n        u: double(m/s);\n    }\n\n    structure {\n    }\n}\n", "the first" );
+    const char *one = "package tmp;\n\nnode A {\n    inputs {\n        u: double(m/s);\n    }\n\n    structure {\n    }\n}\n";
+    is( add( one, ITEM_OUTPUT, "y", "bool" ), "package tmp;\n\nnode A {\n    inputs {\n        u: double(m/s);\n    }\n\n    outputs {\n        y: bool;\n    }\n\n    structure {\n    }\n}\n", "below the inputs" );
+    is( add( one, ITEM_SETTING, "k", "-", "2.5" ), "package tmp;\n\nnode A {\n    settings {\n        k: double(-) = 2.5;\n    }\n\n    inputs {\n        u: double(m/s);\n    }\n\n    structure {\n    }\n}\n", "above them" );
+    is( add( one, ITEM_INPUT, "v", "math.Vec3(m)" ), "package tmp;\n\nuse se.math;\n\nnode A {\n    inputs {\n        u: double(m/s);\n        v: math.Vec3(m);\n    }\n\n    structure {\n    }\n}\n", "a type from a package not used yet" );
+    is( add( "package tmp;\nuse se.math;\nnode A {\n    inputs  {\n        ain:  math.Vec3(m);   // one --\n                              //   and more\n    }\n    structure {\n        self --> x;\n    }\n}\n", ITEM_INPUT, "q", "se.math.Vec3(m)" ),
+        "package tmp;\nuse se.math;\nnode A {\n    inputs  {\n        ain:  math.Vec3(m);   // one --\n                              //   and more\n        q:    math.Vec3(m);\n    }\n    structure {\n        self.ain --> x;\n    }\n}\n", "lined up, below its comment, and a bare self says which" );
+    is( add( "package tmp;\nnode A { inputs { u: double(m); } structure { node x: X; } }\n", ITEM_INPUT, "v", "s", "", "x.a" ), "package tmp;\nnode A { inputs { u: double(m); v: double(s); } structure { node x: X; self.v --> x.a; } }\n", "on one line, with its wire" );
+    is( add( "package tmp;\nnode A { structure { node x: X; } }\n", ITEM_OUTPUT, "y", "tmp.T", "", "x" ), "package tmp;\nnode A { outputs { y: T; } structure { node x: X; x --> self.y; } }\n", "an output, of the file's own package" );
+    {
+        Array<int> gone = {};
+        push( &a, &gone, 0 );
+        is( add( "package tmp;\nnode A {\n    inputs { u: double(m); }\n    structure {\n        node x: X;\n\n        self.u --> x.a;\n    }\n}\n", ITEM_SETTING, "k", "m", "", "x.a", gone ),
+            "package tmp;\nnode A {\n    settings {\n        k: double(m);\n    }\n\n    inputs { u: double(m); }\n    structure {\n        node x: X;\n\n        param.k --> x.a;\n    }\n}\n", "in place of another wire" );
+    }
+    for ( const char *bad : { "", "m; y: double(m)", "m) ; //", "{", "m = 3", "\"m\"" } ) CHECK( !add( one, ITEM_INPUT, "v", bad ), "the type %s", bad );
+    for ( const char *bad : { "", "u", "9a", "a b", "structure", "param" } ) CHECK( !add( one, ITEM_INPUT, bad, "m" ), "the name %s", bad );
+    CHECK( !add( one, ITEM_SETTING, "k", "m", "1; j: double(m) = 2" ), "one at a time" );
+
+    const char *all = "package tmp;\nnode A {\n    settings {\n        g: double(m) = 9.8;   // pull, param.g\n        half: double(m) = param.g / 2;\n    }\n    inputs { u: double(m); }\n    outputs {\n        y: double(m);\n    }\n    structure {\n        node x: X { k = 2 * param.g; };\n        self.u --> x --> self.y;\n        param.g --> x.b;\n    }\n}\n";
+    is( rename( all, ITEM_SETTING, "g", "grav" ), "package tmp;\nnode A {\n    settings {\n        grav: double(m) = 9.8;   // pull, param.g\n        half: double(m) = param.grav / 2;\n    }\n    inputs { u: double(m); }\n    outputs {\n        y: double(m);\n    }\n    structure {\n        node x: X { k = 2 * param.grav; };\n        self.u --> x --> self.y;\n        param.grav --> x.b;\n    }\n}\n", "a setting, wherever it is used" );
+    CHECK( rename( all, ITEM_INPUT, "u", "speed" ) && strstr( out.p, "inputs { speed: double(m); }" ) && strstr( out.p, "self.speed --> x --> self.y;" ), "an input:\n%s", out.p );
+    CHECK( rename( all, ITEM_OUTPUT, "y", "pos" ) && strstr( out.p, "self.u --> x --> self.pos;" ), "an output:\n%s", out.p );
+    CHECK( !rename( all, ITEM_SETTING, "g", "half" ) && !rename( all, ITEM_SETTING, "g", "in" ) && !rename( all, ITEM_INPUT, "g", "h" ), "not these" );
+
+    CHECK( !remove( all, ITEM_SETTING, "g" ), "a block is set from it" );
+    is( remove( all, ITEM_SETTING, "half" ), "package tmp;\nnode A {\n    settings {\n        g: double(m) = 9.8;   // pull, param.g\n    }\n    inputs { u: double(m); }\n    outputs {\n        y: double(m);\n    }\n    structure {\n        node x: X { k = 2 * param.g; };\n        self.u --> x --> self.y;\n        param.g --> x.b;\n    }\n}\n", "one that nothing uses" );
+    is( remove( all, ITEM_OUTPUT, "y" ), "package tmp;\nnode A {\n    settings {\n        g: double(m) = 9.8;   // pull, param.g\n        half: double(m) = param.g / 2;\n    }\n    inputs { u: double(m); }\n    structure {\n        node x: X { k = 2 * param.g; };\n        self.u --> x;\n        param.g --> x.b;\n    }\n}\n", "the last output, with its wire and the section" );
+    CHECK( remove( all, ITEM_INPUT, "u" ) && !strstr( out.p, "inputs" ) && strstr( out.p, "        x --> self.y;" ), "the head of a chain:\n%s", out.p );
+
+    CHECK( set( all, ITEM_SETTING, "g", "m/s^2", nullptr ) && strstr( out.p, "g: double(m/s^2) = 9.8;   // pull" ), "a unit:\n%s", out.p );
+    CHECK( set( all, ITEM_SETTING, "g", nullptr, "1.5" ) && strstr( out.p, "g: double(m) = 1.5;   // pull" ), "a default:\n%s", out.p );
+    CHECK( set( all, ITEM_SETTING, "g", nullptr, "" ) && strstr( out.p, "g: double(m);   // pull" ), "none:\n%s", out.p );
+    CHECK( set( out.p, ITEM_SETTING, "g", nullptr, "{ 0, 1 }" ) && strstr( out.p, "g: double(m) = { 0, 1 };   // pull" ), "and one again:\n%s", out.p );
+    CHECK( set( all, ITEM_INPUT, "u", "math.Vec3(m)", nullptr ) && strstr( out.p, "use se.math;" ) && strstr( out.p, "inputs { u: math.Vec3(m); }" ), "a type:\n%s", out.p );
+    CHECK( !set( all, ITEM_INPUT, "u", nullptr, "1" ) && !set( all, ITEM_INPUT, "u", "", nullptr ) && !set( all, ITEM_SETTING, "g", nullptr, "1; x: double(m)" ), "not these" );
+    arena_free( &a );
+}
+// What a block's settings are given, in the text.
+static void test_give_edits()
+{
+    Arena a = {};
+    Str out = {};
+    auto give = [&]( const char *text, const char *setting, const char *value ) { out = {}; return edit_give( &a, str( text ), str( "A" ), str( "x" ), str( setting ), str( value ), &out ); };
+    auto is = [&]( const char *text, const char *setting, const char *value, const char *want, const char *when )
+    {
+        const bool done = give( text, setting, value );
+        CHECK( done && str_eq( out, str( want ) ), "%s: %s\n%s", when, done ? "got" : "refused", out.n ? out.p : "" );
+    };
+    #define IN_A( s ) "package tmp;\nnode A {\n    structure {\n" s "    }\n}\n"
+    is( IN_A( "        node x: X (m);   // it\n" ), "k", "param.g", IN_A( "        node x: X (m) { k = param.g; };   // it\n" ), "the first" );
+    is( IN_A( "        node x: X;\n" ), "k", "2.5", IN_A( "        node x: X { k = 2.5; };\n" ), "no units" );
+    is( IN_A( "        node x: X { k = 1; };\n" ), "j", "param.g.z", IN_A( "        node x: X { k = 1; j = param.g.z; };\n" ), "on the same line" );
+    is( IN_A( "        node x: X { k = 1; };\n" ), "k", "param.g", IN_A( "        node x: X { k = param.g; };\n" ), "in place of one" );
+    is( IN_A( "        node x: X {\n            gain  = 1;   // one\n        };\n" ), "k", "2", IN_A( "        node x: X {\n            gain  = 1;   // one\n            k     = 2;\n        };\n" ), "on a line of its own" );
+    is( IN_A( "        node x: X { k = 1; j = 2; };\n" ), "j", "", IN_A( "        node x: X { k = 1; };\n" ), "one less" );
+    is( IN_A( "        node x: X (m) { k = 2 * param.g; };\n" ), "k", "", IN_A( "        node x: X (m);\n" ), "the last one" );
+    is( IN_A( "        node x: X {\n            k = 1;\n        };\n        node y: X { k = 3; };\n" ), "k", "", IN_A( "        node x: X;\n        node y: X { k = 3; };\n" ), "the last one, on lines" );
+    is( IN_A( "        node x: X { k = 1; };\n" ), "k", "{ 0, 0, 1 }", IN_A( "        node x: X { k = { 0, 0, 1 }; };\n" ), "braces in it" );
+    CHECK( give( IN_A( "        node x: X {\n            // Why it is one.\n            k = 1;\n        };\n" ), "k", "" ) && strstr( out.p, "// Why it is one." ), "a comment stays:\n%s", out.p );
+    for ( const char *bad : { "1; j = 2", "}", "1 // so", "" } ) CHECK( !give( IN_A( "        node x: X;\n" ), "k", bad ), "the value %s", bad );
+    #undef IN_A
+    arena_free( &a );
 }
 static void test_files()
 {
@@ -771,15 +1152,27 @@ static V2 box_at( u64 key )
 
 static void test_editing();
 static void test_wiring();
+static void test_blocks();
+static void test_groups();
+static void test_drops();
+static void test_new();
+static void test_edge();
+static void test_slots();
+static void test_values();
 static void picture( const char *name );
+// What every test with the mouse needs.
+static void open_window()
+{
+    if ( g_os.fake_input ) return;
+    g_os.fake_input = true;
+    g_os.fake_mouse = { -10, -10 };
+    g_app.vsync = false;
+    CHECK( os_window_open( "test", 1500, 900, false, app_frame ) && r_init( os_window_handle() ), "window" );
+    theme_load( "dark", true );
+}
 static void test_program()
 {
     App *a = &g_app;
-    g_os.fake_input = true;
-    g_os.fake_mouse = { -10, -10 };
-    a->vsync = false;
-    CHECK( os_window_open( "test", 1500, 900, false, app_frame ) && r_init( os_window_handle() ), "window" );
-    theme_load( "dark", true );
     char path[1200];
     snprintf( path, sizeof path, "%s/examples/washout/Classical.se", g_repo );
     doc_open( path, false );
@@ -1044,6 +1437,1285 @@ static void drag_to( V2 from, V2 to )
     move( from );
     button( EV_MOUSE_DOWN, MOUSE_LEFT );
     for ( int i = 1; i <= 8; ++i ) { g_os.fake_mouse = from + ( to - from ) * ( i / 8.f ); app_frame(); }
+}
+// Blocks by hand: from the list, by name, renamed, given units by a wire or in Details, deleted.
+// From nothing to a file.
+// The composite's own inputs, outputs and settings, by hand: from nothing, from a block, to a block.
+static void test_edge()
+{
+    App *a = &g_app;
+    char path[1200];
+    auto type = [&]( const char *s ) { for ( ; *s; ++s ) { add_event( EV_TEXT )->text = (u32)*s; app_frame(); } };
+    auto enter = [&]() { press_key( KEY_ENTER ); wait_doc(); };
+    auto undo = [&]() { press_with( MOD_CTRL, 'Z' ); wait_doc(); };
+    auto head = [&]( ItemKind kind ) { return middle( edge_heading( a->doc, kind ).plus ); };
+    auto holds = [&]( const char *line, const char *when ) { CHECK( strstr( a->file->text.p, line ), "%s: no \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto kind_of = [&]( const char *name ) { const int i = item( a->doc, name ); return i < 0 ? -1 : (int)a->doc->items[i].kind; };
+
+    // From nothing: the box by the +, with a name, a type and a default.
+    snprintf( path, sizeof path, "%s/proj/pkg/Part.se", g_tmp );
+    doc_open( path, false );
+    wait_doc();
+    press_with( MOD_CTRL, 'N' );
+    wait_doc();
+    for ( ItemKind k : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT } ) CHECK( rect_has( g_canvas.view, head( k ) ), "each + is in sight" );
+    move( head( ITEM_INPUT ) );
+    CHECK( g_canvas.hot_end.item == NEW_INPUT, "under the mouse" );
+    picture( "edge-empty" );
+    click( head( ITEM_INPUT ) );
+    CHECK( a->adding && g_ui.focus == ui_key( "member name" ), "a box to type in" );
+    type( "speed" );
+    press_key( KEY_TAB );
+    type( "m/" );
+    enter();
+    CHECK( a->adding && a->add_bad, "m/ is no unit" );
+    picture( "edge-bad" );
+    type( "s" );
+    picture( "edge-typed" );
+    enter();
+    CHECK( !a->adding && kind_of( "speed" ) == ITEM_INPUT && g_canvas.sel_item == item( a->doc, "speed" ) && !a->doc->errors, "added: %s\n%s", a->doc->log.p, a->file->text.p );
+    holds( "    inputs {\n        speed: double(m/s);\n    }\n\n    structure {", "an input" );
+    click( head( ITEM_SETTING ) );
+    type( "speed" );
+    enter();
+    CHECK( a->adding && name_in_use( "speed" ), "names are of one kind" );
+    press_with( MOD_CTRL, 'A' );
+    type( "gain" );
+    enter();
+    CHECK( g_ui.focus == ui_key( "member type" ), "Enter goes to what is missing" );
+    type( "nonsense" );
+    enter();
+    CHECK( a->adding && a->add_bad, "no such type" );
+    press_with( MOD_CTRL, 'A' );
+    type( "math.Vec3(-)" );
+    press_key( KEY_TAB );
+    type( "{ 1, 1, 1 }" );
+    enter();
+    CHECK( !a->adding && kind_of( "gain" ) == ITEM_SETTING && !a->doc->errors, "a setting: %s\n%s", a->doc->log.p, a->file->text.p );
+    holds( "gain: math.Vec3(-) = { 1, 1, 1 };", "a setting" );
+    holds( "use se.math;", "a setting" );
+    click( head( ITEM_OUTPUT ) );
+    type( "never" );
+    press_key( KEY_ESC );
+    CHECK( !a->adding && kind_of( "never" ) < 0, "Esc drops it" );
+    click( head( ITEM_OUTPUT ) );
+    click( rect_mid( g_canvas.view ) + V2{ 0, 150 } );
+    CHECK( !a->adding, "and so does a click elsewhere" );
+    picture( "edge-two" );
+    undo();
+    undo();
+    CHECK( !a->doc->items.count, "undone" );
+
+    // From blocks and to them.
+    snprintf( path, sizeof path, "%s/Edge.se", g_tmp );
+    write_text( path,
+        "package tmp;\n\n"
+        "use se.math;\nuse se.sig.ct;\n\n"
+        "node Edge {\n"
+        "    structure {\n"
+        "        node sum: math.Sum (m);\n"
+        "        node open: math.Sum;\n"
+        "        node turn: math.Vec3GetXY (m/s^2);\n"
+        "\n"
+        "        sum --> open.a;\n"
+        "    }\n\n"
+        "    layout {\n"
+        "        sum  at  0,  0;\n"
+        "        open at 14,  0;\n"
+        "        turn at  0, 10;\n"
+        "    }\n"
+        "}\n" );
+    doc_open( path, false );
+    wait_doc();
+    press_key( 'F' );
+    settle();
+    const Str original = a->file->text;
+    const char *in = "a";
+    // A block's input to the left edge.
+    V2 from = port_at( "sum", in, false );
+    drag_to( from, { to_screen( { a->doc->frame.x0 - 1.5f, 0 } ).x, from.y } );
+    CHECK( g_canvas.wire_drop.item == NEW_INPUT && strstr( hand_words( a->doc ).where.p, "makes a new input of Edge" ), "in the hand: %s", hand_words( a->doc ).where.p );
+    picture( "edge-pull" );
+    let_go();
+    CHECK( kind_of( in ) == ITEM_INPUT && a->naming && a->name_kind == ITEM_INPUT, "made, and its name is next:\n%s", a->file->text.p );
+    holds( "    inputs {\n        a: double(m);\n    }\n", "pulled" );
+    holds( "self.a --> sum.a;", "pulled" );
+    picture( "edge-named" );
+    press_with( MOD_CTRL, 'A' );
+    type( "sum" );
+    CHECK( name_taken(), "a block's name" );
+    press_with( MOD_CTRL, 'A' );
+    type( "pos" );
+    enter();
+    holds( "self.pos --> sum.a;", "named" );
+    CHECK( g_canvas.sel_item == item( a->doc, "pos" ) && a->file->undo.count == 2, "and still selected" );
+    // The other way, from the + to an input, which is the way the signal goes.
+    drag_to( head( ITEM_INPUT ), port_at( "turn", a->doc->items[item( a->doc, "turn" )].in[0].name.p, false ) );
+    CHECK( g_canvas.wire_end.item == NEW_INPUT && g_canvas.wire_drop.item == item( a->doc, "turn" ), "to a block" );
+    picture( "edge-push" );
+    let_go();
+    CHECK( a->naming, "named next" );
+    press_key( KEY_ESC );
+    holds( " math.Vec3(m/s^2);\n    }", "a type with a unit" );
+    CHECK( !a->doc->errors, "%s", a->doc->log.p );
+    // A setting, in place of the wire that is there.
+    drag_to( head( ITEM_SETTING ), port_at( "sum", in, false ) );
+    let_go();
+    press_key( KEY_ESC );
+    holds( "param.a --> sum.a;", "a setting" );
+    CHECK( !strstr( a->file->text.p, "self.pos -->" ), "one wire to an input:\n%s", a->file->text.p );
+    // Let go anywhere else, nothing.
+    const Str before = a->file->text;
+    drag_to( head( ITEM_INPUT ), to_screen( { 8, 7 } ) );
+    let_go();
+    CHECK( str_eq( a->file->text, before ) && !a->adding, "a miss" );
+    // An output, and one whose units are not settled: it asks.
+    from = port_at( "turn", a->doc->items[item( a->doc, "turn" )].out[0].name.p, true );
+    drag_to( from, { to_screen( { a->doc->frame.x1 + 1.5f, 0 } ).x, from.y } );
+    CHECK( g_canvas.wire_drop.item == NEW_OUTPUT, "an output" );
+    let_go();
+    press_key( KEY_ESC );
+    holds( "    outputs {\n", "an output" );
+    holds( "turn --> self.", "an output" );
+    CHECK( !a->doc->errors, "%s", a->doc->log.p );
+    undo();
+    const char *two = "package tmp;\n\nuse se.math;\n\nnode Edge {\n    structure {\n        node open: math.Sum;\n    }\n}\n";
+    write_text( path, two );
+    file_check( a->file, true );
+    if ( a->file->conflict ) file_settle( a->file, false );
+    doc_request( a->path );
+    wait_doc();
+    press_key( 'F' );
+    settle();
+    from = port_at( "open", in, false );
+    drag_to( from, { to_screen( { a->doc->frame.x0 - 1.5f, 0 } ).x, from.y } );
+    let_go();
+    CHECK( a->adding && g_ui.focus == ui_key( "member type" ) && !strcmp( a->fresh.name, in ), "asks for the type" );
+    app_frame();
+    picture( "edge-ask" );
+    type( "rad" );
+    enter();
+    holds( "node open: math.Sum (rad);", "which settles the block" );
+    holds( "self.a --> open.a;", "and wires it" );
+
+    // In Details: another unit, a default, another name, and out.
+    click( to_screen( middle( item_rect( a->doc->items[item( a->doc, "a" )] ) ) ) );
+    CHECK( a->doc->items[g_canvas.sel_item].kind == ITEM_INPUT, "selected" );
+    picture( "edge-details" );
+    click( box_at( ui_key( "type" ) ) );
+    press_with( MOD_CTRL, 'A' );
+    type( "rubbish" );
+    enter();
+    CHECK( g_type.bad, "not a type" );
+    click( box_at( ui_key( "type" ) ) );
+    press_with( MOD_CTRL, 'A' );
+    type( "m" );
+    enter();
+    holds( "a: double(m);", "another unit" );
+    int bad = 0;
+    for ( int w = 0; w < a->doc->wires.count; ++w ) bad += a->doc->wires[w].bad_units;
+    CHECK( bad == 1, "which its wire shows" );
+    press_key( KEY_ESC );
+    click( to_screen( middle( item_rect( a->doc->items[item( a->doc, "a" )] ) ) ) );
+    press_key( KEY_F2 );
+    type( "angle" );
+    enter();
+    holds( "self.angle --> open.a;", "renamed" );
+    press_key( KEY_DELETE );
+    wait_doc();
+    CHECK( kind_of( "angle" ) < 0 && !strstr( a->file->text.p, "inputs" ) && !strstr( a->file->text.p, "-->" ), "deleted:\n%s", a->file->text.p );
+    click( head( ITEM_SETTING ) );
+    type( "g" );
+    press_key( KEY_TAB );
+    type( "m/s^2" );
+    enter();
+    holds( "g: double(m/s^2);", "a setting with no default" );
+    settle();
+    picture( "edge-setting" );
+    click( box_at( ui_key( "value" ) ) );
+    type( "9.8" );
+    enter();
+    holds( "g: double(m/s^2) = 9.8;", "a default" );
+    while ( a->file->undo.count ) undo();
+    CHECK( str_eq( a->file->text, original ), "all the way back:\n%s", a->file->text.p );
+}
+// A block's settings: on it, wired to the composite's, taken off, and moved.
+static void test_slots()
+{
+    App *a = &g_app;
+    char path[1200];
+    auto holds = [&]( const char *line, const char *when ) { CHECK( strstr( a->file->text.p, line ), "%s: no \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto slot_of = [&]( const char *block, const char *name )
+    {
+        const int i = item( a->doc, block );
+        for ( int s = 0; i >= 0 && s < a->doc->items[i].slots.count; ++s ) if ( !strcmp( a->doc->items[i].slots[s].name.p, name ) ) return End{ i, -1 - s, false };
+        CHECK( false, "no %s.%s", block, name );
+        return End{ 0, 0, false };
+    };
+    auto slot = [&]( const char *block, const char *name ) { return to_screen( end_at( a->doc, slot_of( block, name ) ) ); };
+    auto edge = [&]( const char *name ) { return to_screen( end_at( a->doc, { item( a->doc, name ), 0, true } ) ); };
+    snprintf( path, sizeof path, "%s/Slots.se", g_tmp );
+    write_text( path,
+        "package tmp;\n\nuse se.sig.src;\nuse se.math;\nuse se.sig.ct;\n\n"
+        "node Slots {\n"
+        "    settings {\n"
+        "        amp: double(m) = 2.0;\n"
+        "        wn:  double(rad/s) = 3.0;\n"
+        "    }\n\n"
+        "    structure {\n"
+        "        node noise: src.WhiteNoise;\n"
+        "        node sum: math.Sum (m);\n"
+        "        node low: ct.SecondOrderLowpass (m);\n"
+        "    }\n\n"
+        "    layout {\n"
+        "        noise at  0,  0;\n"
+        "        sum   at 14,  0;\n"
+        "        low   at 14, 10;\n"
+        "    }\n"
+        "}\n" );
+    doc_open( path, false );
+    wait_doc();
+    press_key( 'F' );
+    settle();
+    const Str original = a->file->text;
+    const Item& noise = a->doc->items[item( a->doc, "noise" )];
+    CHECK( noise.slots.count == 5 && noise.units_due && !noise.slots[0].given, "each has a row" );
+    CHECK( a->doc->items[item( a->doc, "low" )].slots.count == a->doc->items[item( a->doc, "low" )].settings.count, "each has a row" );
+    picture( "slots" );
+    // From the edge to the block, which gets its units by it.
+    drag_to( edge( "amp" ), slot( "noise", "sigma" ) );
+    CHECK( same_end( g_canvas.wire_drop, slot_of( "noise", "sigma" ) ) && !strcmp( hand_words( a->doc ).where.p, "to noise.sigma" ), "in the hand: %s", hand_words( a->doc ).where.p );
+    picture( "slots-drag" );
+    let_go();
+    holds( "node noise: src.WhiteNoise (m) { sigma = param.amp; };", "wired, and its units settled" );
+    CHECK( !a->doc->errors && a->doc->wires.count == 1 && a->doc->wires[0].sets && !a->doc->wires[0].bad_units, "%s", a->doc->log.p );
+    CHECK( port_of( a->doc, slot_of( "noise", "sigma" ) ).given && a->file->undo.count == 1, "one step" );
+    // Only a setting can set one.
+    const Str before = a->file->text;
+    drag_to( port_at( "sum", "y", true ), slot( "low", "wn" ) );
+    CHECK( !is_end( g_canvas.wire_drop ) && strstr( hand_words( a->doc ).where.p, "only a setting" ), "said: %s", hand_words( a->doc ).where.p );
+    let_go();
+    CHECK( str_eq( a->file->text, before ), "nothing done" );
+    // One that does not fit is drawn red, as any wire.
+    drag_to( edge( "amp" ), slot( "low", "wn" ) );
+    CHECK( hand_words( a->doc ).bad, "m into rad/s" );
+    let_go();
+    CHECK( a->doc->wires.count == 2 && a->doc->wires[1].bad_units, "red" );
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+    // Taken off one setting, and put on another.
+    drag_to( slot( "noise", "sigma" ), slot( "noise", "mean" ) );
+    let_go();
+    holds( "{ mean = param.amp; };", "moved" );
+    // On to an input, where it is a wire of the text, and back.
+    drag_to( slot( "noise", "mean" ), port_at( "sum", "a", false ) );
+    let_go();
+    holds( "param.amp --> sum.a;", "to an input" );
+    holds( "WhiteNoise (m);", "to an input" );
+    drag_to( port_at( "sum", "a", false ), slot( "noise", "mean" ) );
+    let_go();
+    holds( "{ mean = param.amp; };", "and back" );
+    CHECK( !strstr( a->file->text.p, "-->" ), "one wire only" );
+    // Deleted.
+    canvas_select( -1, 0 );
+    press_key( KEY_DELETE );
+    wait_doc();
+    CHECK( strstr( a->file->text.p, "WhiteNoise (m);" ) && !a->doc->wires.count, "deleted:\n%s", a->file->text.p );
+    // A new setting, by dragging from the block to the edge and from the + to the block.
+    V2 from = slot( "noise", "seed" );
+    drag_to( from, { to_screen( { a->doc->frame.x0 - 1.5f, 0 } ).x, from.y } );
+    CHECK( g_canvas.wire_drop.item == NEW_SETTING, "a new setting" );
+    let_go();
+    press_key( KEY_ESC );
+    holds( "seed: int(-)", "pulled" );
+    holds( "= 12345;", "with the value it had" );
+    holds( "{ seed = param.seed; };", "pulled" );
+    CHECK( !a->doc->errors, "%s", a->doc->log.p );
+    drag_to( middle( edge_heading( a->doc, ITEM_SETTING ).plus ), slot( "noise", "psd" ) );
+    let_go();
+    press_key( KEY_ESC );
+    holds( "psd = param.psd; };", "from the +" );
+    CHECK( !a->doc->errors, "%s", a->doc->log.p );
+    picture( "slots-done" );
+    while ( a->file->undo.count ) { press_with( MOD_CTRL, 'Z' ); wait_doc(); }
+    CHECK( str_eq( a->file->text, original ), "all the way back:\n%s", a->file->text.p );
+}
+// Values typed on the block.
+static void test_values()
+{
+    App *a = &g_app;
+    char path[1200];
+    auto holds = [&]( const char *line, const char *when ) { CHECK( strstr( a->file->text.p, line ), "%s: no \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto type = [&]( const char *s ) { for ( ; *s; ++s ) { add_event( EV_TEXT )->text = (u32)*s; app_frame(); } };
+    auto value = [&]( const char *block, int slot ) { return middle( value_rect( a->doc->items[item( a->doc, block )], slot ) ); };
+    auto says = [&]( const char *block, int slot ) { const Str s = a->doc->items[item( a->doc, block )].slots[slot].say; return s.n ? s.p : ""; };
+    auto enter = [&]() { press_key( KEY_ENTER ); wait_doc(); };
+    snprintf( path, sizeof path, "%s/Values.se", g_tmp );
+    write_text( path,
+        "package tmp;\n\nuse se.sig.src;\nuse se.sig.ct;\n\n"
+        "node Values {\n"
+        "    settings { amp: double(m) = 2.0; }\n"
+        "    structure {\n"
+        "        node noise: src.WhiteNoise (m) { seed = 7; };\n"
+        "        node low: ct.SecondOrderLowpass (m);\n"
+        "        noise --> low;\n"
+        "    }\n\n"
+        "    layout {\n"
+        "        noise at  0,  0;\n"
+        "        low   at 14,  0;\n"
+        "    }\n"
+        "}\n" );
+    doc_open( path, false );
+    wait_doc();
+    press_key( 'F' );
+    settle();
+    const Str original = a->file->text;
+    CHECK( !strcmp( says( "noise", 0 ), "1.0" ) && !strcmp( says( "noise", 1 ), "computed" ) && !strcmp( says( "noise", 4 ), "7" ) && !strcmp( says( "low", 0 ), "?" ), "on the rows: %s, %s, %s, %s", says( "noise", 0 ), says( "noise", 1 ), says( "noise", 4 ), says( "low", 0 ) );
+    move( value( "low", 0 ) );
+    CHECK( g_canvas.hot_value, "under the mouse" );
+    picture( "values" );
+    click( value( "low", 0 ) );
+    CHECK( a->giving && g_ui.focus == ui_key( "block value" ) && !a->give[0] && g_canvas.sel_item == item( a->doc, "low" ), "a box to type in" );
+    type( "3.5" );
+    picture( "values-typed" );
+    press_key( KEY_TAB );
+    wait_doc();
+    holds( "SecondOrderLowpass (m) { wn = 3.5; };", "Tab keeps it" );
+    CHECK( a->giving && !strcmp( a->give_name, a->doc->items[item( a->doc, "low" )].slots[1].name.p ), "and goes on to %s", a->give_name );
+    type( "nonsense" );
+    enter();
+    CHECK( a->giving && a->give_bad, "not a value" );
+    picture( "values-bad" );
+    for ( const char *bad : { "\"text\"", "{ 1, 2 }", "3 (kg)", "param.none", "param.amp", "sine(2)" } )
+    {
+        press_with( MOD_CTRL, 'A' );
+        type( bad );
+        enter();
+        CHECK( a->giving && a->give_bad, "not a value for a damping ratio: %s", bad );
+    }
+    // What is said is what is wrong with this one.
+    auto refused = [&]( const char *bad, const char *why )
+    {
+        press_with( MOD_CTRL, 'A' );
+        type( bad );
+        enter();
+        CHECK( a->giving && a->give_bad && !strcmp( a->give_why, why ), "%s: %s", bad, a->give_why );
+    };
+    refused( "3 (kg)", "3 kg is a mass. z takes a plain number, with no unit." );
+    refused( "param.amp", "param.amp is a length, in m. z takes a plain number, with no unit." );
+    refused( "param.none", "Values has no setting called none." );
+    refused( "amp", "There is nothing called amp here. For the setting, write param.amp." );
+    refused( "sine(2)", "There is no function called sine." );
+    refused( "\"text\"", "z takes a number, not text." );
+    refused( "{ 1, 2 }", "z takes one number, not several in braces." );
+    refused( "10 mm", "10 mm is a length. z takes a plain number, with no unit." );
+    refused( "2 * 10 mm", "In a formula a unit goes in parentheses, like 2 * 150 (mm)." );
+    refused( "10 1/s", "10 1/s is a rate per second. z takes a plain number, with no unit." );
+    refused( "2 +", "That does not read as a value. One looks like 9.8, 150 mm, 2 * pi or param.name." );
+    press_key( KEY_ESC );
+    CHECK( !a->giving && a->file->undo.count == 1 && !strcmp( says( "low", 0 ), "3.5" ), "Esc drops it" );
+    // One that is wrong only because of the units the block was given.
+    click( value( "noise", 3 ) );
+    refused( "10 (kg)", "10 kg is a mass. mean takes a length, in m. The units of noise say so. To change them, click them below its name." );
+    picture( "values-unit" );
+    refused( "2 (g)", "2 g is an acceleration. mean takes a length, in m. The units of noise say so. To change them, click them below its name." );
+    refused( "10 (N*m)", "10 N*m does not convert to m, which mean takes. The units of noise say so. To change them, click them below its name." );
+    CHECK( ( press_with( MOD_CTRL, 'A' ), type( "10 (metre)" ), enter(), a->give_bad ) && !strncmp( a->give_why, "There is no unit called metre.", 30 ), "%s", a->give_why );
+    press_key( KEY_ESC );
+    // Left by a click elsewhere, the reason goes to the bar, since the box is gone.
+    click( value( "noise", 3 ) );
+    type( "10 (kg)" );
+    click( value( "low", 0 ) );
+    press_key( KEY_ESC );
+    CHECK( strstr( a->notice, "noise.mean stays as it was. 10 kg is a mass." ), "said: %s", a->notice );
+    picture( "values-notice" );
+    a->notice[0] = 0;
+    settle();                   // the bar goes, and the drawing moves up
+    // A fixed unit is not the block's to change.
+    click( value( "low", 0 ) );
+    refused( "10 (kg)", "10 kg is a mass. wn takes an angular rate, in rad/s." );
+    refused( "10 1/s", "10 1/s is a rate per second. wn takes an angular rate, in rad/s." );
+    // A frequency goes there as it is, and the row keeps what was typed.
+    press_with( MOD_CTRL, 'A' );
+    type( "10 Hz" );
+    enter();
+    CHECK( !a->giving && strstr( a->file->text.p, "wn = 10 (Hz)" ) && !strcmp( says( "low", 0 ), "10 Hz" ) && !a->doc->errors, "in cycles: %s\n%s", says( "low", 0 ), a->file->text.p );
+    picture( "values-hertz" );
+    // One with a value: there to be typed over, and with nothing in it the default is back.
+    click( value( "noise", 4 ) );
+    CHECK( !strcmp( a->give, "7" ), "as it is" );
+    press_key( KEY_BACKSPACE );
+    enter();
+    holds( "WhiteNoise (m);", "the default" );
+    CHECK( !strcmp( says( "noise", 4 ), "12345" ), "says %s", says( "noise", 4 ) );
+    for ( const char *good : { "-3", "2 * pi", "sqrt(2) / 2", "150 (mm)", "param.amp / 2" } )
+    {
+        click( value( "noise", 3 ) );
+        press_with( MOD_CTRL, 'A' );
+        type( good );
+        enter();
+        CHECK( !a->giving && strstr( a->file->text.p, good ), "a value: %s", good );
+    }
+    // A unit without its parentheses. The text gets them, and the box does not show them.
+    struct { const char *typed, *text; } const bares[] = { { "150 mm", "mean = 150 (mm)" }, { "-2.5e1 mm", "mean = -2.5e1 (mm)" }, { "3cm", "mean = 3 (cm)" }, { "2 m*rad/rad ", "mean = 2 (m*rad/rad)" }, { "4 (km)", "mean = 4 (km)" } };
+    for ( const auto& b : bares )
+    {
+        click( value( "noise", 3 ) );
+        press_with( MOD_CTRL, 'A' );
+        type( b.typed );
+        enter();
+        CHECK( !a->giving && strstr( a->file->text.p, b.text ), "typed %s:\n%s", b.typed, a->file->text.p );
+    }
+    click( value( "noise", 3 ) );
+    picture( "values-bare" );
+    CHECK( !strcmp( a->give, "4 km" ), "the box has %s", a->give );
+    CHECK( !strcmp( says( "noise", 3 ), "4 km" ), "and the row %s", says( "noise", 3 ) );
+    const int before = a->file->undo.count;
+    press_with( MOD_CTRL, 'A' );
+    type( "4 (km)" );
+    enter();
+    CHECK( !a->giving && a->file->undo.count == before, "the same value, so no step" );
+    CHECK( str_eq( value_typed( "{ 1 mm, y = -2 m/s, 3 }" ), str( "{ 1 (mm), y = -2 (m/s), 3 }" ) ), "in braces: %s", value_typed( "{ 1 mm, y = -2 m/s, 3 }" ).p );
+    for ( const char *same : { "", "2 * pi", "param.x", "10 m - 3 m", "\"5 mm\"", "1e3", "{ 1.0, 2 (m) }", "-" } ) CHECK( str_eq( value_typed( same ), str( same ) ), "stays: %s", same );
+    click( value( "noise", 3 ) );
+    press_key( KEY_BACKSPACE );
+    enter();
+    // From one straight to another.
+    click( value( "noise", 3 ) );
+    type( "0.5" );
+    click( value( "low", 1 ) );
+    wait_doc();
+    holds( "{ mean = 0.5; };", "left for another" );
+    CHECK( a->giving && !strcmp( a->give_block, "low" ), "which is next" );
+    press_key( KEY_ESC );
+    // A setting of the composite, typed, is a wire like one that was drawn. A number takes it off.
+    click( value( "noise", 2 ) );
+    type( "param.amp" );
+    enter();
+    CHECK( a->doc->wires.count == 2 && !says( "noise", 2 )[0], "wired" );
+    click( value( "noise", 2 ) );
+    press_with( MOD_CTRL, 'A' );
+    type( "4" );
+    enter();
+    CHECK( a->doc->wires.count == 1 && !strcmp( says( "noise", 2 ), "4" ), "a number instead" );
+    CHECK( !a->doc->errors, "%s", a->doc->log.p );
+    // The rest of the row still holds the block, and its mark the wire.
+    move( to_screen( end_at( a->doc, { item( a->doc, "noise" ), -3, false } ) ) );
+    CHECK( !g_canvas.hot_value && g_canvas.hot_end.port == -3, "the mark" );
+    click( value( "noise", 0 ) );
+    press_key( KEY_ENTER );
+    CHECK( !a->giving && !strstr( a->file->text.p, "sigma0" ), "nothing typed, nothing written" );
+    // The units, below the name, in the same way.
+    auto units = [&]( const char *block ) { return middle( units_rect( a->doc->items[item( a->doc, block )] ) ); };
+    auto shows = [&]( const char *block, const char *what ) { const char *is = a->doc->items[item( a->doc, block )].units.p; CHECK( !strcmp( is, what ), "%s has %s", block, is ); };
+    click( value( "noise", 3 ) );
+    type( "150 (mm)" );
+    enter();
+    move( units( "noise" ) );
+    CHECK( g_canvas.hot_units && !g_canvas.hot_value, "under the mouse" );
+    picture( "units" );
+    click( units( "noise" ) );
+    CHECK( a->giving && a->give_units && !strcmp( a->give, "m" ) && g_canvas.sel_item == item( a->doc, "noise" ), "a box with %s", a->give );
+    picture( "units-typed" );
+    refused( "nonsense", "That is not a unit. They look like m/s^2, or - for none." );
+    refused( "m, s", "That is not a unit. They look like m/s^2, or - for none." );
+    refused( "deg", "A block works in rad. A value can still be typed in deg, like 5 deg." );
+    press_key( KEY_ESC );
+    shows( "noise", "(m)" );
+    click( units( "noise" ) );
+    press_with( MOD_CTRL, 'A' );
+    type( "g" );
+    const int steps = a->file->undo.count;
+    enter();
+    settle();
+    CHECK( !a->giving && a->file->undo.count == steps + 1 && strstr( a->file->text.p, "WhiteNoise (g)" ), "written:\n%s", a->file->text.p );
+    shows( "noise", "(g)" );
+    CHECK( a->doc->wires[0].bad_units, "and the wire to what is still in m is red" );
+    CHECK( !strcmp( a->notice, "noise.mean needs another value now. 150 mm is a length. mean takes an acceleration, in g." ), "said: %s", a->notice );
+    picture( "units-changed" );
+    a->notice[0] = 0;
+    settle();
+    click( units( "low" ) );
+    press_with( MOD_CTRL, 'A' );
+    type( "m/s^2" );
+    press_key( KEY_TAB );
+    wait_doc();
+    CHECK( a->giving && !a->give_units && !strcmp( a->give_name, "wn" ), "Tab goes to the first setting, not %s", a->give_name );
+    press_key( KEY_ESC );
+    shows( "low", "(m/s^2)" );
+    CHECK( !a->doc->wires[0].bad_units && !a->notice[0], "g goes into m/s^2" );
+    // It is still what the block is held by.
+    const float was_x = a->doc->items[item( a->doc, "low" )].x;
+    drag_to( units( "low" ), units( "low" ) + V2{ 80, 0 } );
+    let_go();
+    wait_doc();
+    CHECK( !a->giving && a->doc->items[item( a->doc, "low" )].x > was_x, "a drag moves it" );
+    while ( a->file->undo.count ) { press_with( MOD_CTRL, 'Z' ); wait_doc(); }
+    CHECK( str_eq( a->file->text, original ), "all the way back:\n%s", a->file->text.p );
+}
+static void test_new()
+{
+    App *a = &g_app;
+    char proj[1100], path[1200], made[1200], text[1200];
+    snprintf( proj, sizeof proj, "%s/proj", g_tmp );
+    for ( const char *sub : { "", "/pkg", "/pkg/deep", "/bad-name" } ) { snprintf( path, sizeof path, "%s%s", proj, sub ); CreateDirectoryA( path, nullptr ); }
+    snprintf( path, sizeof path, "%s/elsewhere", g_tmp );
+    CreateDirectoryA( path, nullptr );
+    snprintf( made, sizeof made, "%s/pkg/Made.se", proj );
+    DeleteFileA( made );
+    snprintf( path, sizeof path, "%s/pkg/Part.se", proj );
+    write_text( path, "package pkg;\nnode Part {\n    inputs { u: double(m); }\n    outputs { y: double(m); }\n    output() { out.y = in.u; }\n}\n" );
+    doc_open( path, false );
+    wait_doc();
+    auto type = [&]( const char *s ) { for ( ; *s; ++s ) { add_event( EV_TEXT )->text = (u32)*s; app_frame(); } };
+    auto add = [&]( const char *what ) { add_event( EV_TEXT )->text = ' '; app_frame(); type( what ); press_key( KEY_ENTER ); wait_doc(); press_key( KEY_ENTER ); wait_doc(); };
+    auto save_to = [&]( const char *to ) { snprintf( g_os.fake_save, sizeof g_os.fake_save, "%s", to ); press_with( MOD_CTRL, 'S' ); wait_doc(); };
+    auto listed = [&]( const char *name ) { for ( int i = 0; i < a->doc->catalog.count; ++i ) if ( !strcmp( a->doc->catalog[i].name.p, name ) ) return true; return false; };
+    const int others = unsaved();
+
+    press_with( MOD_CTRL, 'N' );
+    wait_doc();
+    CHECK( !strcmp( a->doc->name.p, "Untitled" ) && a->doc->untitled && a->doc->composite && !a->doc->errors, "a new one: %s", a->doc->log.p );
+    CHECK( listed( "Part" ) && listed( "Sum" ) && !listed( "Untitled" ), "with the project's nodes" );
+    CHECK( unsaved() == others && !os_file_stamp( a->path ), "nothing to lose yet, and nothing on the disk" );
+    picture( "new" );
+    move( rect_mid( g_canvas.view ) );
+    add( "part" );
+    move( rect_mid( g_canvas.view ) + V2{ 260, 0 } );
+    add( "sum" );
+    CHECK( item( a->doc, "part" ) >= 0 && item( a->doc, "sum" ) >= 0 && !a->doc->items[item( a->doc, "part" )].missing, "built in at once:\n%s", a->file->text.p );
+    drag_to( port_at( "part", "y", true ), port_at( "sum", "a", false ) );
+    let_go();
+    CHECK( strstr( a->file->text.p, "sum: math.Sum (m);" ), "wired:\n%s", a->file->text.p );
+    CHECK( unsaved() == others + 1, "now there is" );
+    picture( "new-built" );
+
+    // What the first save does not do. Each leaves everything as it was.
+    const Str before = a->file->text;
+    auto refused = [&]( const char *to, const char *why )
+    {
+        save_to( to );
+        CHECK( ( *why ? strstr( a->notice, why ) != nullptr : !a->notice[0] ) && a->file->untitled && a->doc->untitled && str_eq( a->file->text, before ), "to \"%s\": %s", to, a->notice );
+        a->notice[0] = 0;
+    };
+    refused( "", "" );                              // Cancel
+    snprintf( text, sizeof text, "%s/pkg/my-model.se", proj );
+    refused( text, "letters, digits" );
+    snprintf( text, sizeof text, "%s/pkg/Made.txt", proj );
+    refused( text, "then .se" );
+    snprintf( text, sizeof text, "%s/bad-name/Made.se", proj );
+    refused( text, "folder names the package" );
+    snprintf( text, sizeof text, "%s/elsewhere/Made.se", g_tmp );
+    refused( text, "Part is not found from there" );
+    CHECK( !os_file_stamp( text ), "no file is left" );
+    refused( path, "open here already" );
+    snprintf( text, sizeof text, "%s/se/math/Made.se", a->stdlib );
+    refused( text, "read-only" );
+    CHECK( !os_file_stamp( text ), "nothing in the library" );
+
+    // And what it does.
+    click( item_at( "sum" ) );
+    const int steps = a->file->undo.count;
+    save_to( made );
+    Arena keep = {};
+    Str disk = {};
+    CHECK( os_read_file( &keep, made, &disk ) && str_eq( disk, a->file->text ), "on the disk" );
+    CHECK( !strncmp( disk.p, "package pkg;\n", 13 ) && strstr( disk.p, "node Made {" ) && !strstr( disk.p, "ntitled" ), "under its name:\n%s", disk.p );
+    CHECK( !strcmp( a->doc->name.p, "Made" ) && !a->doc->untitled && !file_dirty( a->file ) && !a->doc->items[item( a->doc, "part" )].missing && !a->notice[0], "and open: %s", a->doc->log.p );
+    CHECK( g_canvas.sel_item == item( a->doc, "sum" ) && a->file->undo.count == steps && listed( "Made" ), "with what was selected and its history" );
+    picture( "new-saved" );
+    for ( int i = 0; i < steps; ++i ) { press_with( MOD_CTRL, 'Z' ); wait_doc(); CHECK( strstr( a->file->text.p, "node Made {" ) && !a->doc->unreadable, "undone under its name" ); }
+    CHECK( !a->doc->items.count, "back to nothing:\n%s", a->file->text.p );
+    for ( int i = 0; i < steps; ++i ) { press_with( MOD_CTRL, 'Y' ); wait_doc(); }
+    CHECK( str_eq( a->file->text, disk ) && !file_dirty( a->file ), "and forward again" );
+    add( "sum" );
+    save_to( "" );                                  // no question the second time
+    CHECK( !file_dirty( a->file ) && os_read_file( &keep, made, &disk ) && strstr( disk.p, "node sum2: math.Sum;" ), "saved again" );
+    arena_free( &keep );
+
+    // The package of a folder.
+    Arena t = {};
+    auto package = [&]( const char *where, const char *root, const char *want ) { char p[1200]; snprintf( p, sizeof p, "%s/%s", g_tmp, where ); Str s = package_for( &t, p, root ); CHECK( str_eq( s, str( want ) ), "%s: \"%s\"", where, s.n ? s.p : "" ); };
+    package( "proj/pkg/X.se", "", "pkg" );
+    package( "proj/pkg/deep/X.se", "", "pkg.deep" );
+    package( "proj/other/X.se", proj, "other" );
+    package( "proj/other/X.se", "", "tmp.proj.other" );      // from the files in tmp
+    package( "elsewhere/X.se", proj, "tmp.elsewhere" );
+    package( "proj/bad-name/X.se", proj, "" );
+    arena_free( &t );
+
+    // Two at once have different names, and with the library open there is no project.
+    press_with( MOD_CTRL, 'N' );
+    wait_doc();
+    press_with( MOD_CTRL, 'N' );
+    wait_doc();
+    CHECK( !strcmp( a->doc->name.p, "Untitled2" ), "%s", a->doc->name.p );
+    press_key( KEY_BACKSPACE );
+    wait_doc();
+    CHECK( !strcmp( a->doc->name.p, "Untitled" ), "back to the first" );
+    snprintf( path, sizeof path, "%s/se/math/Sum.se", a->stdlib );
+    doc_open( path, false );
+    wait_doc();
+    doc_start();
+    wait_doc();
+    CHECK( a->doc->untitled && !a->doc->library && listed( "Sum" ) && !listed( "Part" ), "only the library" );
+    // It is no place to go back to until something is in it.
+    const int visits = a->back_count;
+    snprintf( path, sizeof path, "%s/proj/pkg/Part.se", g_tmp );
+    doc_open( path, true );
+    wait_doc();
+    CHECK( a->back_count == visits, "the empty one is not kept" );
+    snprintf( path, sizeof path, "%s", a->blank );
+    doc_open( path, false );
+    wait_doc();
+    move( rect_mid( g_canvas.view ) );
+    add( "sum" );
+    CHECK( item( a->doc, "sum" ) >= 0, "which is enough to begin with:\n%s", a->file->text.p );
+    // Closing with one of these asks, and saving asks where.
+    add_event( EV_CLOSE );
+    app_frame();
+    CHECK( a->closing && !a->quit, "it is not lost" );
+    a->closing = false;
+    snprintf( text, sizeof text, "%s/elsewhere/Alone.se", g_tmp );
+    DeleteFileA( text );
+    save_to( text );
+    CHECK( !a->file->untitled && strstr( a->file->text.p, "package tmp.elsewhere;" ) && !a->doc->errors, "%s\n%s", a->notice, a->doc->log.p );
+}
+static void test_blocks()
+{
+    App *a = &g_app;
+    char path[1200];
+    snprintf( path, sizeof path, "%s/Blocks.se", g_tmp );
+    write_text( path,
+        "package tmp;\n"
+        "node Blocks {\n"
+        "    inputs { u: double(m); }\n"
+        "    outputs { y: double(m*s); }\n"
+        "    structure {\n"
+        "        group \"G\" {\n"
+        "            node one: se.math.Sum (m);\n"
+        "        }\n"
+        "        node far: se.math.Sum (m);\n"
+        "\n"
+        "        self.u --> one.a, one.b;\n"
+        "        one --> far.a;\n"
+        "    }\n"
+        "}\n" );
+    doc_open( path, false );
+    wait_doc();
+    press_key( 'F' );
+    const Str original = a->file->text;
+    auto holds = [&]( const char *line, const char *when ) { CHECK( strstr( a->file->text.p, line ), "%s: no \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto lacks = [&]( const char *line, const char *when ) { CHECK( !strstr( a->file->text.p, line ), "%s: \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto type = [&]( const char *s ) { for ( ; *s; ++s ) { add_event( EV_TEXT )->text = (u32)*s; app_frame(); } };
+    auto undo = [&]() { press_with( MOD_CTRL, 'Z' ); wait_doc(); };
+    auto enter = [&]() { press_key( KEY_ENTER ); wait_doc(); };
+    auto entry = [&]( const char *name ) { for ( int i = 0; i < a->doc->catalog.count; ++i ) if ( !strcmp( a->doc->catalog[i].name.p, name ) ) return box_at( ui_key( a->doc->catalog[i].path.p, 77 ) ); return V2{}; };
+    snprintf( a->filter, sizeof a->filter, "Integr" );
+    settle();
+
+    // A click in the list says what a node is, and leaves the drawing alone.
+    click( item_at( "one" ) );
+    click( entry( "Integrator" ) );
+    app_frame();
+    CHECK( a->peek && !strcmp( a->peek->self.name.p, "Integrator" ) && a->peek->self.in.count && a->peek->self.states.count, "read about" );
+    CHECK( !strcmp( a->doc->name.p, "Blocks" ) && !a->loading && g_canvas.sel_item < 0, "with the drawing as it was" );
+    CHECK( a->peek->load_ms < 30, "at once: %g ms", a->peek->load_ms );
+    settle();
+    picture( "peek" );
+    click( item_at( "one" ) );
+    app_frame();
+    CHECK( !a->peek && g_canvas.sel_item == item( a->doc, "one" ), "until something else is picked" );
+    click( entry( "Integrator" ) );
+    app_frame();
+    press_key( KEY_ESC );
+    app_frame();
+    CHECK( !a->peek, "or Esc" );
+    click( entry( "Integrator" ) );
+    app_frame();
+    click( to_screen( { a->doc->frame.x0 - 3, a->doc->frame.y0 - 1 } ) );
+    app_frame();
+    CHECK( !a->peek, "or a click on nothing" );
+    // Two clicks open it, and so does the button.
+    click( entry( "Integrator" ) );
+    button( EV_MOUSE_DOWN, MOUSE_LEFT );
+    add_event( EV_DOUBLE_CLICK );
+    app_frame();
+    button( EV_MOUSE_UP, MOUSE_LEFT );
+    wait_doc();
+    CHECK( !strcmp( a->doc->name.p, "Integrator" ) && !a->peek, "opened: %s", a->doc->name.p );
+    press_key( KEY_BACKSPACE );
+    wait_doc();
+    CHECK( !strcmp( a->doc->name.p, "Blocks" ), "back" );
+    click( entry( "Integrator" ) );
+    settle();
+    click( box_at( ui_key( "Open", ui_key( "open row" ) ) ) );
+    wait_doc();
+    CHECK( !strcmp( a->doc->name.p, "Integrator" ), "by the button: %s", a->doc->name.p );
+    press_key( KEY_BACKSPACE );
+    wait_doc();
+    press_key( 'F' );
+    settle();
+
+    // From the list onto empty canvas. Nothing says its units.
+    V2 one = to_screen( block_xy( "one" ) ), free = to_screen( { a->doc->frame.x1 + 4, a->doc->frame.y0 + 3 } ), was = block_xy( "one" );
+    drag_to( entry( "Integrator" ), free );
+    CHECK( a->holding && g_canvas.ghost.n, "in the hand" );
+    picture( "block-held" );
+    V2 corner = g_canvas.ghost_at;
+    let_go();
+    holds( "\nuse se.sig.ct;\n", "from the list" );
+    holds( "        node far: se.math.Sum (m);\n        node integrator: ct.Integrator;\n", "from the list" );
+    holds( "    layout {", "and everything's place" );
+    CHECK( item( a->doc, "integrator" ) >= 0 && block_xy( "integrator" ).x == corner.x && block_xy( "integrator" ).y == corner.y, "where it was let go" );
+    CHECK( block_xy( "one" ).x == was.x && block_xy( "one" ).y == was.y, "the others where they were" );
+    CHECK( a->naming && g_canvas.sel_item == item( a->doc, "integrator" ) && a->file->undo.count == 1, "its name is next" );
+    CHECK( a->doc->units_due == 1 && !strcmp( a->doc->items[g_canvas.sel_item].units.p, "needs units" ), "it needs units" );
+    picture( "block-naming" );
+    // Its name, typed over.
+    type( "far" );
+    CHECK( name_taken(), "another's name" );
+    picture( "block-taken" );
+    press_key( KEY_ENTER );
+    CHECK( a->naming, "which it does not take" );
+    press_with( MOD_CTRL, 'A' );
+    type( "total" );
+    enter();
+    holds( "        node total: ct.Integrator;\n", "named" );
+    lacks( "integrator", "named" );
+    CHECK( !a->naming && !g_ui.focus && g_canvas.sel_item == item( a->doc, "total" ) && a->file->undo.count == 2, "and still selected" );
+    picture( "block-due" );
+
+    // The first wire settles the units, in the same step.
+    press_key( KEY_ESC );
+    press_key( 'F' );
+    Str before = a->file->text;
+    const char *in = "x", *out = "y";
+    drag_to( port_at( "far", "y", true ), port_at( "total", in, false ) );
+    CHECK( hand_fits( a->doc, g_canvas.wire_drop ), "open units fit anything" );
+    let_go();
+    holds( "        node total: ct.Integrator (m);\n", "its first wire" );
+    holds( "        far --> total", "its first wire" );
+    CHECK( !a->doc->units_due && !a->doc->wires[a->doc->wires.count - 1].bad_units, "settled" );
+    undo();
+    CHECK( str_eq( a->file->text, before ), "undone with the wire:\n%s", a->file->text.p );
+    drag_to( port_at( "total", out, true ), item_at( "y" ) );
+    let_go();
+    holds( "        node total: ct.Integrator (m);\n", "from what comes out" );
+    undo();
+
+    // A name lost to a click elsewhere counts, one that Esc ends does not.
+    click( item_at( "far" ) );
+    press_key( KEY_F2 );
+    CHECK( a->naming, "F2" );
+    type( "nearby" );
+    press_key( KEY_ESC );
+    CHECK( !a->naming && str_eq( a->file->text, before ) && g_canvas.sel_item == item( a->doc, "far" ), "Esc" );
+    press_key( KEY_F2 );
+    type( "nearby" );
+    drag_to( port_at( "far", "y", true ), port_at( "total", in, false ) );      // at once, to a wire
+    CHECK( canvas_wiring(), "the wire is not lost for it" );
+    let_go();
+    holds( "        node nearby: se.math.Sum (m);\n", "after the wire" );
+    holds( "        one --> nearby.a;\n", "in its wires" );
+    holds( "        nearby --> total", "and the new one" );
+    holds( "        nearby ", "and its place" );
+    undo();
+    undo();
+    CHECK( str_eq( a->file->text, before ), "two steps:\n%s", a->file->text.p );
+
+    // Units by hand.
+    click( item_at( "total" ) );
+    click( box_at( ui_key( "units" ) ) );
+    type( "furlong" );
+    press_key( KEY_ENTER );
+    CHECK( g_units.bad && str_eq( a->file->text, before ), "no such unit" );
+    picture( "block-units" );
+    click( box_at( ui_key( "units" ) ) );
+    press_with( MOD_CTRL, 'A' );
+    type( "1/s" );
+    enter();
+    holds( "        node total: ct.Integrator (1/s);\n", "typed" );
+    undo();
+    CHECK( str_eq( a->file->text, before ), "undone" );
+
+    // Space, part of a name, Enter: into the group under the mouse.
+    press_key( KEY_ESC );
+    move( to_screen( { a->doc->groups[0].x + a->doc->groups[0].w - 0.5f, a->doc->groups[0].y + a->doc->groups[0].h - 0.4f } ) );
+    add_event( EV_TEXT )->text = ' ';
+    app_frame();
+    settle();
+    CHECK( a->finding && !a->find[0], "Space opens it: \"%s\"", a->find );
+    picture( "find-all" );
+    type( "limit" );
+    settle();
+    type( "zzz" );
+    CHECK( a->finding && str_eq( a->file->text, before ), "nothing by that name" );
+    press_key( KEY_ENTER );
+    CHECK( a->finding, "and nothing to take" );
+    press_with( MOD_CTRL, 'A' );
+    type( "scal" );
+    settle();
+    picture( "find-some" );
+    enter();
+    CHECK( !a->finding && a->naming, "taken" );
+    enter();
+    holds( "            node one: se.math.Sum (m);\n            node scale: math.Scale;\n", "in the group" );
+    holds( "use se.math;\n", "with its use" );
+    CHECK( !strcmp( a->doc->items[item( a->doc, "scale" )].units.p, "needs units" ), "both units" );
+    // One of its two units: not in the text until the other is there.
+    const char *into = "v";
+    press_key( KEY_ESC );
+    press_key( 'F' );
+    drag_to( item_at( "u" ), port_at( "scale", into, false ) );
+    let_go();
+    holds( "node scale: math.Scale;\n", "one of two" );
+    CHECK( !strcmp( a->doc->items[item( a->doc, "scale" )].units.p, "(m, ?)" ) && a->doc->units_due == 2, "%s", a->doc->items[item( a->doc, "scale" )].units.p );
+    picture( "block-half" );
+    click( item_at( "scale" ) );
+    picture( "block-half-details" );
+    undo();
+    undo();
+    CHECK( str_eq( a->file->text, before ), "gone again:\n%s", a->file->text.p );
+    add_event( EV_TEXT )->text = ' ';
+    app_frame();
+    press_key( KEY_ESC );
+    CHECK( !a->finding && !g_ui.focus, "Esc closes it" );
+    add_event( EV_TEXT )->text = ' ';
+    app_frame();
+    settle();
+    click( to_screen( { a->doc->frame.x0 - 3, a->doc->frame.y0 - 1 } ) );
+    CHECK( !a->finding && str_eq( a->file->text, before ), "and so does a click elsewhere" );
+
+    // Esc while it is held, and let go over the panel it came from.
+    drag_to( entry( "Integrator" ), free );
+    press_key( KEY_ESC );
+    CHECK( !a->holding, "Esc" );
+    g_os.fake_mouse = free + V2{ 5, 5 };
+    app_frame();
+    CHECK( !a->holding, "it does not come back" );
+    let_go();
+    drag_to( entry( "Integrator" ), entry( "Integrator" ) + V2{ 12, 30 } );
+    let_go();
+    CHECK( str_eq( a->file->text, before ) && !strcmp( a->doc->name.p, "Blocks" ), "nothing came of either" );
+
+    // Fewer: one, then several, wires and places with them.
+    click( item_at( "one" ) );
+    press_key( KEY_DELETE );
+    wait_doc();
+    lacks( "one", "deleted" );
+    lacks( "self.u", "with its wires" );
+    CHECK( block_xy( "far" ).x == a->doc->items[item( a->doc, "far" )].x && a->doc->wires.count == 0 && g_canvas.sel_item < 0, "the rest stays" );
+    undo();
+    CHECK( str_eq( a->file->text, before ), "undone in one step:\n%s", a->file->text.p );
+    click( item_at( "one" ) );
+    g_os.fake_mods = MOD_CTRL;
+    click( item_at( "far" ) );
+    click( item_at( "total" ) );
+    g_os.fake_mods = 0;
+    CHECK( g_canvas.many.count == 3, "three" );
+    press_key( KEY_DELETE );
+    wait_doc();
+    lacks( "        node ", "all deleted" );
+    undo();
+    CHECK( str_eq( a->file->text, before ), "undone in one step:\n%s", a->file->text.p );
+    click( item_at( "u" ) );
+    press_key( KEY_DELETE );
+    wait_doc();
+    CHECK( !a->notice[0] && !strstr( a->file->text.p, "inputs {" ), "an input" );
+    undo();
+    undo();
+    undo();
+    CHECK( str_eq( a->file->text, original ), "all the way back:\n%s", a->file->text.p );
+    a->filter[0] = 0;
+
+    // Into one with nothing in it.
+    snprintf( path, sizeof path, "%s/Empty.se", g_tmp );
+    write_text( path, "package tmp;\nnode Empty { structure {} }\n" );
+    doc_open( path, false );
+    wait_doc();
+    move( rect_mid( g_canvas.view ) );
+    add_event( EV_TEXT )->text = ' ';
+    app_frame();
+    type( "sum" );
+    enter();
+    enter();
+    CHECK( item( a->doc, "sum" ) >= 0, "the first one:\n%s", a->file->text.p );
+    CHECK( !g_ui.tip_open, "no card over it" );
+    // The same again without moving: beside it, not over it.
+    add_event( EV_TEXT )->text = ' ';
+    app_frame();
+    type( "sum" );
+    enter();
+    enter();
+    V2 first = block_xy( "sum" ), second = block_xy( "sum2" );
+    CHECK( second.x > first.x && second.y > first.y, "both can be seen" );
+    // One that has this one in it would go round in a circle.
+    snprintf( path, sizeof path, "%s/Outer.se", g_tmp );
+    write_text( path, "package tmp;\nnode Outer { structure { node e: Empty; } }\n" );
+    press_key( KEY_F5 );
+    wait_doc();
+    add_event( EV_TEXT )->text = ' ';
+    app_frame();
+    type( "outer" );
+    enter();
+    CHECK( strstr( a->notice, "Outer has Empty inside it" ) && !strstr( a->file->text.p, "Outer" ), "%s\n%s", a->notice, a->file->text.p );
+    a->notice[0] = 0;
+    DeleteFileA( path );
+}
+// Groups by hand: around what is selected, their titles, and away again.
+static void test_groups()
+{
+    App *a = &g_app;
+    char path[1200];
+    snprintf( path, sizeof path, "%s/Groups.se", g_tmp );
+    write_text( path,
+        "package tmp;\n"
+        "node Groups {\n"
+        "    inputs { u: double(m); }\n"
+        "    outputs { y: double(m); }\n"
+        "    structure {\n"
+        "        node one: se.math.Sum (m);\n"
+        "        node two: se.math.Sum (m);\n"
+        "        node three: se.math.Sum (m);\n"
+        "\n"
+        "        self.u --> one.a, one.b, two.b, three.b;\n"
+        "        one --> two.a;\n"
+        "        two --> three.a;\n"
+        "        three --> self.y;\n"
+        "    }\n"
+        "}\n" );
+    doc_open( path, false );
+    wait_doc();
+    press_key( 'F' );
+    const Str original = a->file->text;
+    auto holds = [&]( const char *line, const char *when ) { CHECK( strstr( a->file->text.p, line ), "%s: no \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto lacks = [&]( const char *line, const char *when ) { CHECK( !strstr( a->file->text.p, line ), "%s: \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto type = [&]( const char *s ) { for ( ; *s; ++s ) { add_event( EV_TEXT )->text = (u32)*s; app_frame(); } };
+    auto undo = [&]() { press_with( MOD_CTRL, 'Z' ); wait_doc(); };
+    auto enter = [&]() { press_key( KEY_ENTER ); wait_doc(); };
+    auto pick = [&]( std::initializer_list<const char *> list )
+    {
+        press_key( KEY_ESC );
+        g_os.fake_mods = MOD_CTRL;
+        for ( const char *s : list ) click( item_at( s ) );
+        g_os.fake_mods = 0;
+    };
+    auto row = [&]( const char *label ) { return box_at( ui_key( label, ui_key( "group row" ) ) ); };
+    auto title = [&]( int g ) { return to_screen( { a->doc->groups[g].x + 1.2f, a->doc->groups[g].y + 0.9f } ); };
+
+    press_key( KEY_ESC );
+    press_with( MOD_CTRL, 'G' );
+    CHECK( strstr( a->notice, "Select the blocks" ) && str_eq( a->file->text, original ), "nothing selected: %s", a->notice );
+    a->notice[0] = 0;
+    settle();
+
+    // Two blocks, and the title typed right away.
+    const V2 was = block_xy( "three" );
+    pick( { "one", "two" } );
+    settle();
+    picture( "group-many" );
+    press_with( MOD_CTRL, 'G' );
+    wait_doc();
+    CHECK( a->doc->groups.count == 1 && a->naming && g_canvas.sel_group == 0, "made, selected, and its title is next" );
+    holds( "        group \"Group\" {\n            node one: se.math.Sum (m);\n            node two: se.math.Sum (m);\n        }\n", "made" );
+    holds( "    layout {", "and everything's place" );
+    CHECK( block_xy( "three" ).x == was.x && block_xy( "three" ).y == was.y, "nothing moves" );
+    picture( "group-naming" );
+    type( "Front, \"half\"" );
+    enter();
+    holds( "group \"Front, \\\"half\\\"\" {", "named" );
+    CHECK( !a->naming && !g_ui.focus && g_canvas.sel_group == 0 && a->file->undo.count == 2, "and still selected" );
+    settle();
+    picture( "group-made" );
+    const Str named = a->file->text;
+
+    // Another title: F2, the button, no title, Esc.
+    press_key( KEY_F2 );
+    CHECK( a->naming, "F2" );
+    press_with( MOD_CTRL, 'A' );
+    type( " " );
+    CHECK( name_wrong(), "only a space" );
+    press_key( KEY_ENTER );
+    CHECK( a->naming, "is no title" );
+    press_key( KEY_ESC );
+    CHECK( !a->naming && str_eq( a->file->text, named ) && g_canvas.sel_group == 0, "Esc" );
+    click( row( "Rename" ) );
+    CHECK( a->naming, "the button" );
+    type( "Front" );
+    enter();
+    holds( "group \"Front\" {", "renamed" );
+
+    // One inside it, and one around it.
+    pick( { "one" } );
+    press_with( MOD_CTRL, 'G' );
+    wait_doc();
+    CHECK( a->doc->groups.count == 2 && a->doc->groups[g_canvas.sel_group].parent == 0, "inside" );
+    type( "Front" );
+    enter();
+    CHECK( g_canvas.sel_group == 1 && !strcmp( a->doc->groups[1].label.p, "Front" ), "the same title further in, and it is that one that is selected" );
+    undo();
+    undo();
+    click( title( 0 ) );
+    CHECK( g_canvas.sel_group == 0, "by its title" );
+    press_with( MOD_CTRL, 'G' );
+    wait_doc();
+    holds( "        group \"Group\" {\n            group \"Front\" {\n                node one", "around it" );
+    CHECK( g_canvas.sel_group == 0 && a->doc->groups[1].parent == 0, "the outer one" );
+    press_key( KEY_ESC );
+    undo();
+
+    // A title that the one beside it has.
+    pick( { "three" } );
+    press_with( MOD_CTRL, 'G' );
+    wait_doc();
+    type( "Front" );
+    CHECK( name_taken(), "taken" );
+    picture( "group-taken" );
+    press_key( KEY_ENTER );
+    CHECK( a->naming, "which it does not take" );
+    press_key( KEY_ESC );
+    undo();
+
+    // Away: the button, the keys, Delete. The blocks stay, and are what is selected.
+    const Str before = a->file->text;
+    click( title( 0 ) );
+    click( row( "Ungroup" ) );
+    wait_doc();
+    lacks( "group", "by the button" );
+    CHECK( g_canvas.many.count == 2 && a->doc->items.count == 5 && a->doc->wires.count == 7, "the blocks stay" );
+    CHECK( block_xy( "three" ).x == was.x && block_xy( "three" ).y == was.y, "where they were" );
+    click( row( "Group" ) );
+    wait_doc();
+    holds( "group \"Group\" {", "and again" );
+    press_key( KEY_ESC );
+    press_with( MOD_CTRL | MOD_SHIFT, 'G' );
+    wait_doc();
+    lacks( "group", "by the keys" );
+    undo();
+    undo();
+    undo();
+    CHECK( str_eq( a->file->text, before ), "undone:\n%s", a->file->text.p );
+    click( title( 0 ) );
+    press_key( KEY_DELETE );
+    wait_doc();
+    lacks( "group", "by Delete" );
+    holds( "node one: se.math.Sum (m);\n", "by Delete" );
+    undo();
+
+    // One with nothing left in it is not drawn, but Details has it.
+    pick( { "one", "two" } );
+    press_key( KEY_DELETE );
+    wait_doc();
+    CHECK( a->doc->groups.count == 1 && !a->doc->groups[0].w, "empty" );
+    press_key( KEY_ESC );
+    settle();
+    click( box_at( ui_key( "group", 1 ) ) );
+    CHECK( g_canvas.sel_group == 0, "from the list" );
+    press_key( KEY_DELETE );
+    wait_doc();
+    CHECK( a->doc->groups.count == 0, "gone:\n%s", a->file->text.p );
+    while ( a->file->undo.count ) undo();
+    CHECK( str_eq( a->file->text, original ), "all the way back:\n%s", a->file->text.p );
+}
+// Into a group and out of one by dragging, and copies with Ctrl.
+static void test_drops()
+{
+    App *a = &g_app;
+    char path[1200];
+    snprintf( path, sizeof path, "%s/Drops.se", g_tmp );
+    write_text( path,
+        "package tmp;\n"
+        "node Drops {\n"
+        "    inputs { u: double(m); }\n"
+        "    outputs { y: double(m); }\n"
+        "    structure {\n"
+        "        group \"Front\" {\n"
+        "            // The first.\n"
+        "            node one: se.math.Sum (m);\n"
+        "            node two: se.math.Sum (m);\n"
+        "        }\n\n"
+        "        group \"Back\" {\n"
+        "            node three: se.math.Sum (m);\n"
+        "        }\n\n"
+        "        node four: se.math.Scale (m, -) { k = 3 (-); };\n\n"
+        "        self.u --> one.a, one.b, two.b, three.b;\n"
+        "        one --> two.a;\n"
+        "        two --> three.a;\n"
+        "        three --> four --> self.y;\n"
+        "    }\n\n"
+        "    layout {\n"
+        "        one   at  0,  0;\n"
+        "        two   at 14,  0;\n"
+        "        three at 34,  0;\n"
+        "        four  at 14, 18;\n"
+        "    }\n"
+        "}\n" );
+    doc_open( path, false );
+    wait_doc();
+    press_key( 'F' );
+    settle();
+    const Str original = a->file->text;
+    auto holds = [&]( const char *line, const char *when ) { CHECK( strstr( a->file->text.p, line ), "%s: no \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto lacks = [&]( const char *line, const char *when ) { CHECK( !strstr( a->file->text.p, line ), "%s: \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto undo = [&]() { press_with( MOD_CTRL, 'Z' ); wait_doc(); settle(); };
+    auto group = [&]( const char *title ) { for ( int g = 0; g < a->doc->groups.count; ++g ) if ( !strcmp( a->doc->groups[g].label.p, title ) ) return g; return -1; };
+    auto box = [&]( const char *title ) { return group_rect( a->doc->groups[group( title )] ); };
+    auto same = [&]( Rect p, Rect q ) { return p.x0 == q.x0 && p.y0 == q.y0 && p.x1 == q.x1 && p.y1 == q.y1; };
+    auto home = [&]( const char *name ) { const int g = a->doc->items[item( a->doc, name )].group; return g < 0 ? "" : a->doc->groups[g].label.p; };
+    // By a spot on it that is no port, setting or name: the header, near the right.
+    auto grip = [&]( const char *name ) { const Rect r = item_rect( a->doc->items[item( a->doc, name )] ); return to_screen( { r.x1 - 0.7f, r.y0 + 0.5f } ); };
+    auto by = [&]( float x, float y ) { return V2{ x, y } * unit_px( g_canvas.cam.zoom ); };
+
+    // Out of its group: the box holds still, the mouse decides, one step.
+    const Rect front = box( "Front" );
+    drag_to( grip( "two" ), grip( "two" ) + by( 0, 5 ) );
+    CHECK( canvas_moving() && same( box( "Front" ), front ), "the box holds still" );
+    CHECK( g_canvas.drop_new == !rect_has( front, to_world( g_ui.mouse ) ), "the mouse decides" );
+    button( EV_MOUSE_UP, MOUSE_LEFT );
+    wait_doc();
+    undo();
+    drag_to( grip( "two" ), grip( "two" ) + by( 0, 10 ) );
+    CHECK( same( box( "Front" ), front ) && g_canvas.drop_new && g_canvas.drop_group < 0, "out of it" );
+    CHECK( !strcmp( drop_words( a->doc ).p, "out of Front" ) && !a->doc->items[item( a->doc, "two" )].overlaps, "said: %s", drop_words( a->doc ).p );
+    settle();
+    picture( "drop-out" );
+    let_go();
+    settle();
+    CHECK( !*home( "two" ) && !strcmp( home( "one" ), "Front" ) && block_xy( "two" ).y == 10 && a->file->undo.count == 1, "it left:\n%s", a->file->text.p );
+    CHECK( rect_w( box( "Front" ) ) < rect_w( front ), "and the box fits what is left" );
+    CHECK( !strcmp( edit_name( a->file->undo[0] ), "moving two out of Front" ), "%s", edit_name( a->file->undo[0] ) );
+    picture( "drop-left" );
+    undo();
+    CHECK( str_eq( a->file->text, original ), "one step:\n%s", a->file->text.p );
+
+    // A little, with the mouse still inside: it stays, and the box fits it.
+    drag_to( grip( "two" ), grip( "two" ) + by( 1, 0 ) );
+    CHECK( !g_canvas.drop_new && !drop_words( a->doc ).n, "still inside" );
+    let_go();
+    settle();
+    CHECK( !strcmp( home( "two" ), "Front" ) && box( "Front" ).x1 == front.x1 + 1 && a->file->undo[0].kind == EDIT_MOVE, "the box is one wider" );
+    undo();
+
+    // Into another. Esc on the way puts it back.
+    const V2 to = to_screen( { box( "Back" ).x0 + 3, box( "Back" ).y1 - 1 } );
+    for ( int k = 0; k < 2; ++k )
+    {
+        drag_to( grip( "two" ), to );
+        CHECK( g_canvas.drop_new && g_canvas.drop_group == group( "Back" ) && !strcmp( drop_words( a->doc ).p, "into Back" ), "into: %s", drop_words( a->doc ).p );
+        settle();
+        if ( !k ) picture( "drop-into" );
+        if ( !k ) { press_key( KEY_ESC ); button( EV_MOUSE_UP, MOUSE_LEFT ); wait_doc(); settle(); CHECK( str_eq( a->file->text, original ) && !strcmp( home( "two" ), "Front" ) && same( box( "Front" ), front ), "Esc" ); }
+    }
+    let_go();
+    settle();
+    CHECK( !strcmp( home( "two" ), "Back" ) && a->file->undo.count == 1 && a->doc->wires.count == 8, "it joined:\n%s", a->file->text.p );
+    holds( "            node three: se.math.Sum (m);\n            node two: se.math.Sum (m);\n        }\n", "joined" );
+    undo();
+
+    // The only one of a group out, and the empty box is gone.
+    drag_to( grip( "three" ), grip( "three" ) + by( 0, 14 ) );
+    let_go();
+    CHECK( group( "Back" ) < 0 && !*home( "three" ), "no empty box:\n%s", a->file->text.p );
+    undo();
+
+    // A group by its title keeps its blocks, over another too.
+    drag_to( to_screen( { front.x0 + 1.2f, front.y0 + 0.9f } ), to_screen( { box( "Back" ).x0 + 1.2f, box( "Back" ).y0 + 3 } ) );
+    CHECK( canvas_moving() && !g_canvas.drop_new, "by its title" );
+    let_go();
+    CHECK( !strcmp( home( "one" ), "Front" ) && !strcmp( home( "two" ), "Front" ) && a->doc->groups[group( "Front" )].parent < 0 && a->file->undo[0].kind == EDIT_MOVE, "it keeps them" );
+    undo();
+
+    // All of a group and one more: the group goes in whole.
+    press_key( KEY_ESC );
+    g_os.fake_mods = MOD_CTRL;
+    for ( const char *s : { "one", "two" } ) click( grip( s ) );
+    g_os.fake_mods = 0;
+    drag_to( grip( "two" ), to );
+    CHECK( g_canvas.drop_group == group( "Back" ) && !a->doc->held[group( "Front" )], "whole" );
+    settle();
+    picture( "drop-whole" );
+    let_go();
+    CHECK( a->doc->groups[group( "Front" )].parent == group( "Back" ) && g_canvas.many.count == 2, "in it:\n%s", a->file->text.p );
+    undo();
+    CHECK( str_eq( a->file->text, original ), "undone" );
+    press_key( KEY_ESC );
+
+    // A copy: the block stays, nothing is wired to the new one, and it is what is selected.
+    const V2 was = block_xy( "four" );
+    g_os.fake_mods = MOD_CTRL;
+    drag_to( grip( "four" ), to );
+    g_os.fake_mods = 0;
+    CHECK( canvas_copying() && block_xy( "four" ).x == was.x && !strcmp( drop_words( a->doc ).p, "a copy of four, into Back" ), "in the hand: %s", drop_words( a->doc ).p );
+    settle();
+    picture( "copy-into" );
+    let_go();
+    settle();
+    holds( "            node four2: se.math.Scale (m, -) { k = 3 (-); };\n", "copied" );
+    CHECK( !strcmp( home( "four2" ), "Back" ) && !*home( "four" ) && a->doc->wires.count == 8 && a->file->undo.count == 1, "one step" );
+    CHECK( g_canvas.sel_item == item( a->doc, "four2" ) && a->doc->items[g_canvas.sel_item].raised, "selected" );
+    CHECK( block_xy( "four" ).x == was.x && block_xy( "four" ).y == was.y && ( block_xy( "four2" ).x != was.x || block_xy( "four2" ).y != was.y ), "where it was put" );
+    picture( "copy-made" );
+    undo();
+    CHECK( str_eq( a->file->text, original ), "undone" );
+    // Esc, no move, and a Ctrl+click that is still only that.
+    press_key( KEY_ESC );
+    g_os.fake_mods = MOD_CTRL;
+    drag_to( grip( "four" ), to );
+    g_os.fake_mods = 0;                     // Ctrl+Esc is the Start menu
+    press_key( KEY_ESC );
+    button( EV_MOUSE_UP, MOUSE_LEFT );
+    wait_doc();
+    g_os.fake_mods = MOD_CTRL;
+    click( grip( "one" ) );
+    click( grip( "two" ) );
+    CHECK( str_eq( a->file->text, original ) && g_canvas.many.count == 2 && !canvas_busy(), "Esc" );
+    // Two, with the wire between them.
+    drag_to( grip( "two" ), grip( "two" ) + by( 0, 30 ) );
+    settle();
+    picture( "copy-two" );
+    let_go();
+    g_os.fake_mods = 0;
+    settle();
+    holds( "one2 --> two2", "the wire between" );
+    lacks( "u --> one2", "no other" );
+    CHECK( g_canvas.many.count == 2 && a->doc->wires.count == 9 && !*home( "one2" ) && block_xy( "two2" ).x - block_xy( "one2" ).x == 14, "two" );
+    picture( "copy-two-made" );
+    undo();
+    // A whole group by its title: a little, and it goes beside the original; and into another.
+    press_key( KEY_ESC );
+    const V2 title = to_screen( { front.x0 + 1.2f, front.y0 + 0.9f } );
+    g_os.fake_mods = MOD_CTRL;
+    drag_to( title, title + by( 3, 3 ) );
+    CHECK( canvas_copying() && g_canvas.drop_group < 0 && !strcmp( drop_words( a->doc ).p, "a copy of Front" ), "beside it: %s", drop_words( a->doc ).p );
+    let_go();
+    CHECK( group( "Front 2" ) >= 0 && a->doc->groups[group( "Front 2" )].parent < 0, "beside it:\n%s", a->file->text.p );
+    g_os.fake_mods = 0;
+    undo();
+    CHECK( str_eq( a->file->text, original ), "undone" );
+    g_os.fake_mods = MOD_CTRL;
+    drag_to( title, title + by( 0, 30 ) );
+    settle();
+    picture( "copy-group" );
+    let_go();
+    g_os.fake_mods = 0;
+    settle();
+    CHECK( g_canvas.sel_group == group( "Front 2" ) && g_canvas.sel_group >= 0 && !g_canvas.many.count && a->doc->groups[g_canvas.sel_group].raised, "it is selected" );
+    CHECK( !strcmp( home( "one2" ), "Front 2" ) && !strcmp( home( "one" ), "Front" ) && same( box( "Front" ), front ) && a->doc->wires.count == 9 && a->file->undo.count == 1, "both are there:\n%s", a->file->text.p );
+    CHECK( rect_w( box( "Front 2" ) ) == rect_w( front ) && box( "Front 2" ).y0 == front.y0 + 30 && box( "Front 2" ).x0 == front.x0, "where it was put, as large" );
+    CHECK( !strcmp( edit_name( a->file->undo[0] ), "copying Front" ), "%s", edit_name( a->file->undo[0] ) );
+    picture( "copy-group-made" );
+    undo();
+    press_key( KEY_ESC );
+    g_os.fake_mods = MOD_CTRL;
+    drag_to( title, to );
+    CHECK( g_canvas.drop_group == group( "Back" ) && !strcmp( drop_words( a->doc ).p, "a copy of Front, into Back" ), "into: %s", drop_words( a->doc ).p );
+    let_go();
+    g_os.fake_mods = 0;
+    CHECK( g_canvas.sel_group >= 0 && a->doc->groups[g_canvas.sel_group].parent == group( "Back" ) && !strcmp( a->doc->groups[g_canvas.sel_group].label.p, "Front" ), "in it, under its own title:\n%s", a->file->text.p );
+    undo();
+    CHECK( str_eq( a->file->text, original ), "undone" );
+    press_key( KEY_ESC );
 }
 static void test_wiring()
 {
@@ -1582,9 +3254,13 @@ static void test_editing()
     CHECK( !file_dirty( a->file ) && fabsf( g_canvas.cam.at.x - cam.at.x ) > 2, "and the drawing goes along" );
 }
 
+// `times` as the last argument says how long each took.
+static bool g_times;
+#define RUN( test ) do { const double t0 = os_time(); test(); if ( g_times ) printf( "%6.2f s  %s\n", os_time() - t0, #test ); } while ( 0 )
 int main( int argc, char **argv )
 {
     setvbuf( stdout, nullptr, _IONBF, 0 );
+    g_times = argc > 1 && !strcmp( argv[argc - 1], "times" );
     g_repo = argc > 1 ? argv[1] : "../..";
     snprintf( g_lib, sizeof g_lib, "%s/stdlib", g_repo );
     (void)&state_load;              // the tests start from the defaults
@@ -1604,33 +3280,42 @@ int main( int argc, char **argv )
         for ( int k = 0; k < d->items.count; ++k ) if ( d->items[k].kind == ITEM_BLOCK ) push( &a, &to, Move{ d->items[k].name, (int)d->items[k].x, (int)d->items[k].y } );
         return os_read_file( &a, argv[3], &text ) && edit_place( &a, text, d->name, to, &out ) && os_write_file( argv[4], out.p, out.n ) ? 0 : 1;
     }
+    // Parts that share nothing, a folder least of all, so that they can run side by side: `model`,
+    // and those with a window and the mouse. With none named, all of them.
+    const char *part = argc > 2 ? argv[2] : "";
+    auto runs = [&]( const char *name ) { return !*part || !strcmp( part, name ); };
     os_exe_dir( g_tmp, sizeof g_tmp );
-    strcat( g_tmp, "/tmp" );
+    if ( *part && strcmp( part, "model" ) ) { strcat( g_tmp, "/" ); strcat( g_tmp, part ); CreateDirectoryA( g_tmp, nullptr ); }
+    strcat( g_tmp, "/tmp" );                // the package of what is in it
     CreateDirectoryA( g_tmp, nullptr );
-    // Two halves that share nothing, so that they can run side by side: with neither named, both.
-    const char *half = argc > 2 ? argv[2] : "";
-    if ( strcmp( half, "hand" ) )
+    if ( runs( "model" ) )
     {
-        test_theme();
-        test_prose();
-        test_types();
-        test_dependence();
-        test_member_notes();
-        test_classical();
-        test_unfinished();
-        test_edits();
-        test_wire_edits();
-        test_files();
-        test_placed();
-        test_every_file();
-        test_big();
+        RUN( test_theme );
+        RUN( test_prose );
+        RUN( test_types );
+        RUN( test_dependence );
+        RUN( test_member_notes );
+        RUN( test_classical );
+        RUN( test_unfinished );
+        RUN( test_edits );
+        RUN( test_wire_edits );
+        RUN( test_block_edits );
+        RUN( test_group_edits );
+        RUN( test_member_edits );
+        RUN( test_give_edits );
+        RUN( test_units );
+        RUN( test_files );
+        RUN( test_placed );
+        RUN( test_every_file );
+        RUN( test_big );
     }
-    if ( strcmp( half, "model" ) )
-    {
-        test_program();
-        test_editing();
-        test_wiring();
-    }
-    printf( "composer%s%s: %d checks, %d failed\n", *half ? " " : "", half, g_checks, g_failed );
+    if ( !runs( "model" ) || !*part ) open_window();
+    if ( runs( "program" ) ) RUN( test_program );
+    if ( runs( "editing" ) ) RUN( test_editing );
+    if ( runs( "wiring" ) )  RUN( test_wiring );
+    if ( runs( "blocks" ) )  { RUN( test_blocks ); RUN( test_new ); }
+    if ( runs( "groups" ) )  { RUN( test_groups ); RUN( test_drops ); }
+    if ( runs( "edge" ) )    { RUN( test_edge ); RUN( test_slots ); RUN( test_values ); }
+    printf( "composer%s%s: %d checks, %d failed\n", *part ? " " : "", part, g_checks, g_failed );
     return g_failed ? 1 : 0;
 }

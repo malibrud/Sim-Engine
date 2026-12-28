@@ -1,0 +1,59 @@
+// `Hz` is a cycle a second and a cycle is 2 pi rad (4.5), so frequencies, angular rates and
+// shaft speeds convert into each other: on a literal, in a formula, and on a wire.
+package cycles;
+
+node Cycles {
+    settings {
+        wn:   double(rad/s) = 10 (Hz);              // 62.83185307179586
+        f:    double(Hz)    = 62.83185307179586 (rad/s);    // 10
+        kf:   double(Hz)    = 1.5 (kHz);
+        n:    double(Hz)    = 600 (rpm);            // 10
+        up:   double(rad/s) = 2 * param.f;          // an octave up, in rad/s
+        s:    double(-)     = sin(param.f * 0.025 (s));     // a quarter of a cycle: 1
+        r:    double(rad/s) = 0.5 (cycle/s);        // pi
+        rim:  double(m/s)   = param.f * 0.5 (m);    // 31.41592653589793
+        t:    double(s)     = 2 * pi / 4 * 1 (s);   // a pi of its own is no trouble
+    }
+
+    outputs {
+        y_wn: double(rad/s);
+        y_f:  double(Hz);
+        y_kf: double(Hz);
+        y_n:  double(Hz);
+        y_up: double(rad/s);
+        y_s:  double(-);
+        y_r:  double(rad/s);
+        y_rim: double(m/s);
+        y_w:  double(rad/s);
+        y_b:  double(Hz);
+    }
+
+    structure {
+        node pass : Pass;                       // a model has to have a leaf
+        param.wn  --> self.y_wn;
+        param.f   --> self.y_f;
+        param.kf  --> self.y_kf;
+        param.n   --> self.y_n;
+        param.up  --> self.y_up;
+        param.s   --> self.y_s;
+        param.r   --> self.y_r;
+        param.rim --> self.y_rim;
+        param.f   --> pass.w;                   // Hz into rad/s
+        pass.y    --> self.y_w;
+        node back : Back;
+        pass.y    --> back.f;                   // and rad/s into Hz
+        back.y    --> self.y_b;
+    }
+}
+
+node Pass {
+    inputs  { w: double(rad/s); }
+    outputs { y: double(rad/s); }
+    output(w) { out.y = in.w; }
+}
+
+node Back {
+    inputs  { f: double(Hz); }
+    outputs { y: double(Hz); }
+    output(f) { out.y = in.f; }
+}

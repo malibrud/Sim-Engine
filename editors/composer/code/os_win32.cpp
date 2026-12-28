@@ -20,6 +20,7 @@ struct OS_State
     bool     fake_input;            // the tests move their own mouse
     V2       fake_mouse;
     int      fake_mods;
+    char     fake_save[1024];       // and pick their own file; empty: Cancel
 };
 static OS_State g_os;
 
@@ -67,6 +68,7 @@ static int key_from_vk( WPARAM vk )
         case VK_DOWN:   return KEY_DOWN;      case VK_HOME:   return KEY_HOME;
         case VK_END:    return KEY_END;       case VK_PRIOR:  return KEY_PAGEUP;
         case VK_NEXT:   return KEY_PAGEDOWN;  case VK_F5:     return KEY_F5;
+        case VK_F2:     return KEY_F2;
     }
     return KEY_NONE;
 }
@@ -316,6 +318,15 @@ void os_exe_dir( char *out, int cap )
     char *slash = strrchr( out, '/' );
     if ( slash ) *slash = 0;
 }
+// A dialog runs a loop of its own, and is asked for in the middle of a frame: no other may begin.
+static bool file_dialog( BOOL ( WINAPI *ask )( OPENFILENAMEW * ), OPENFILENAMEW *o )
+{
+    const bool was = g_os.in_frame;
+    g_os.in_frame = true;
+    const bool ok = ask( o ) != 0;
+    g_os.in_frame = was;
+    return ok;
+}
 bool os_open_dialog( char *out, int cap )
 {
     wchar_t path[1024] = L"";
@@ -326,7 +337,27 @@ bool os_open_dialog( char *out, int cap )
     o.lpstrFile   = path;
     o.nMaxFile    = 1024;
     o.Flags       = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-    if ( !GetOpenFileNameW( &o ) ) return false;
+    if ( !file_dialog( GetOpenFileNameW, &o ) ) return false;
+    to_utf8( path, out, cap );
+    return true;
+}
+bool os_save_dialog( const char *dir, const char *name, char *out, int cap )
+{
+    if ( g_os.fake_input ) { snprintf( out, cap, "%s", g_os.fake_save ); return out[0] != 0; }
+    wchar_t path[1024] = L"", in[1024] = L"";
+    to_wide( name, path, 1024 );
+    to_wide( dir, in, 1024 );
+    for ( wchar_t *c = in; *c; ++c ) if ( *c == '/' ) *c = '\\';
+    OPENFILENAMEW o = {};
+    o.lStructSize = sizeof o;
+    o.hwndOwner   = g_os.window;
+    o.lpstrFilter = L"Model files (*.se)\0*.se\0";
+    o.lpstrDefExt = L"se";
+    o.lpstrFile   = path;
+    o.nMaxFile    = 1024;
+    o.lpstrInitialDir = in[0] ? in : nullptr;
+    o.Flags       = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    if ( !file_dialog( GetSaveFileNameW, &o ) ) return false;
     to_utf8( path, out, cap );
     return true;
 }

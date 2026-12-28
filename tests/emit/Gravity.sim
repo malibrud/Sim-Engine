@@ -1,0 +1,12 @@
+// Appendix A -- `g` as an acceleration, through every way a unit gets in.
+sim Gravity {
+    root: gravity.Gravity {};
+
+    step:     1 (ms);
+    duration: 2 (ms);
+
+    record: {
+        file = "gravity.csv";
+        y_a; y_lat; y_small; y_m; y_v; y_w;
+    }
+}

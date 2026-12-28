@@ -60,10 +60,10 @@ node Butterworth {
     // already whatever `param.nbq` resolved to at step 4.
     //
     // Prewarping is deliberately not a derived setting, for the reason
-    // `se.sig.dt.LowPass2` gives: `K*tan(pi*fc/fs)` is dimensionally T^-1
-    // while a pole frequency is angle*T^-1, so the standard formula does not
-    // type-check once angle is a base dimension (§4.5). It is honest
-    // arithmetic on erased units and it belongs here.
+    // `se.sig.dt.LowPass2` gives: in `K*tan(pi*fc/fs)`, K = 2 fs counts
+    // samples a second, and a setting would read its `(Hz)` as cycles and
+    // convert by a 2*pi that does not belong (§4.5). It is honest arithmetic
+    // on erased units and it belongs here.
     init() {
         const double pi  = std::acos(-1.0);
         const double K   = 2.0 * param.fs;

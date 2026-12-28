@@ -220,6 +220,13 @@ static void opening( const string& doc, string *about, string *formula, bool *mo
 }
 
 static bool is_scalar( const se::Type& t ) { return !t.is_record && !t.enm && !t.buffer && !t.text && t.scalar == "double"; }
+// `10 (mm)` as it is typed and shown, `10 mm`. Only a number: a formula needs its parentheses.
+static string without_parens( const string& s )
+{
+    const size_t open = s.find( " (" );
+    if ( open == string::npos || s.back() != ')' || s.find_first_not_of( "0123456789.+-eE" ) != open ) return s;
+    return s.substr( 0, open + 1 ) + s.substr( open + 2, s.size() - open - 3 );
+}
 static string type_label( const se::Type& declared, const std::vector<se::Unit>& binding )
 {
     se::Type t = se::bind_type( declared, binding );
@@ -235,8 +242,50 @@ static string type_label( const se::Type& declared, const std::vector<se::Unit>&
     return t.scalar == "double" ? unit : t.scalar + ( unit == "-" ? "" : " " + unit );
 }
 
+// The same in full, as a declaration has it.
+static string whole_type( const se::Type& t )
+{
+    if ( t.is_record )
+    {
+        string s = t.record ? t.record->fq : "";
+        for ( size_t i = 0; i < t.unit_args.size(); ++i ) s += ( i ? ", " : "(" ) + t.unit_args[i].str();
+        return t.unit_args.empty() || !t.record ? s : s + ")";
+    }
+    if ( t.enm ) return t.enm->fq;
+    if ( t.buffer || t.text ) return se::bounded_label( t );
+    return t.scalar == "bool" ? t.scalar : t.scalar + "(" + t.unit.str() + ")";
+}
+// What is written for a type that begins there, or the unit alone for a plain number.
+static string text_type( const se::Source& src, const se::ast::TypeRef& t )
+{
+    const auto& all = src.text();
+    size_t from = t.loc.offset, end = from;
+    for ( int depth = 0; end < all.size() && ( depth || ( all[end] != ';' && all[end] != '=' ) ); ++end ) depth += all[end] == '(' ? 1 : all[end] == ')' ? -1 : 0;
+    while ( end > from && isspace( (unsigned char)all[end - 1] ) ) --end;
+    string s( all.data() + from, end - from );
+    if ( !t.is_scalar || t.scalar != "double" || s.back() != ')' ) return s;
+    from = s.find( '(' ) + 1;
+    return s.substr( from, s.size() - from - 1 );
+}
+
+// A block's units that nothing has settled yet stand in its types as parameters, numbered from
+// here so that they are not taken for the open node's own.
+static const size_t OPEN = 64;
+static bool is_open( const se::Unit& u )
+{
+    for ( size_t i = OPEN; i < u.param_exp.size(); ++i ) if ( !u.param_exp[i].zero() ) return true;
+    return false;
+}
+static bool is_open( const se::Type& t )
+{
+    if ( !t.is_record ) return is_open( t.unit );
+    for ( const se::Unit& u : t.unit_args ) if ( is_open( u ) ) return true;
+    return false;
+}
+static bool units_fit( const se::Unit& a, const se::Unit& b ) { return is_open( a ) || is_open( b ) || se::compatible( a, b ); }
+
 // Whether a wire between these two ports is one sec would accept. The same comparison as
-// Elaborator::port_conversion, without its messages.
+// Elaborator::port_conversion, without its messages. A unit still open fits any.
 static bool types_fit( const se::Type& a, const se::Type& b )
 {
     if ( a.text || b.text ) return a.text && b.text;
@@ -246,10 +295,127 @@ static bool types_fit( const se::Type& a, const se::Type& b )
     {
         if ( a.record != b.record || a.unit_args.size() != b.unit_args.size() ) return false;
         for ( size_t i = 0; i < a.unit_args.size(); ++i )
-            if ( !se::compatible( a.unit_args[i], b.unit_args[i] ) ) return false;
+            if ( !units_fit( a.unit_args[i], b.unit_args[i] ) ) return false;
         return true;
     }
-    return a.enm == b.enm && se::compatible( a.unit, b.unit );
+    return a.enm == b.enm && units_fit( a.unit, b.unit );
+}
+
+// ─── Units from wires ────────────────────────────────────────────────────────
+// `math.Sum` says nothing about its unit, which is given where it is used. When the text leaves
+// that out, what is wired to the block says it: a wire in (m) into a port in (U*s) makes U (m/s).
+
+struct Units { std::vector<se::Unit> of; std::vector<bool> known; };
+// Settles what it can of `units`, from a port that is `mine` and one that is `theirs`.
+static bool settle( Units *units, const se::Unit& mine, const se::Unit& theirs )
+{
+    size_t which = 0, open = 0;
+    for ( size_t i = 0; i < mine.param_exp.size() && i < units->known.size(); ++i )
+        if ( !mine.param_exp[i].zero() && !units->known[i] ) { which = i; ++open; }
+    if ( open != 1 || is_open( theirs ) ) return false;
+    std::vector<se::Unit> rest = units->of;
+    rest[which] = se::unit_one();
+    se::Rat e = mine.param_exp[which];
+    units->of[which] = se::unit_pow( se::unit_div( theirs, se::unit_bind( mine, rest ) ), se::rat( e.d, e.n ) );
+    units->known[which] = true;
+    return true;
+}
+static bool settle( Units *units, const se::Type& mine, const se::Type& theirs )
+{
+    if ( mine.text || mine.buffer || mine.enm || theirs.text || theirs.buffer || theirs.enm || mine.is_record != theirs.is_record ) return false;
+    if ( !mine.is_record ) return settle( units, mine.unit, theirs.unit );
+    bool any = false;
+    for ( size_t i = 0; mine.record == theirs.record && i < mine.unit_args.size() && i < theirs.unit_args.size(); ++i ) any |= settle( units, mine.unit_args[i], theirs.unit_args[i] );
+    return any;
+}
+
+// The units of every block: what the text gives, or else what its wires settle. What neither
+// does is a parameter from OPEN up, under the node's own name for it.
+static std::map<string, Units> units_of( const se::NodeInfo& root, se::Diagnostics& diag )
+{
+    std::map<string, Units> all;
+    const se::ast::Structure& st = root.def->structure;
+    bool due = false;
+    for ( const se::ast::Instance& inst : st.instances )
+    {
+        Units u;
+        for ( const se::ast::UnitPtr& e : inst.unit_args )
+        {
+            se::Unit value;
+            se::UnitEval( *root.file->src, diag, root.unit_params ).eval( e.get(), value );
+            u.of.push_back( value );
+        }
+        auto child = root.children.find( inst.name );
+        size_t want = child != root.children.end() && child->second ? child->second->unit_params.size() : 0;
+        for ( size_t i = u.of.size(); i < want; ++i )
+        {
+            // Too few is a mistake for the author to put right, and not one to be guessed at.
+            u.of.push_back( inst.unit_args.empty() ? se::unit_param( OPEN + i, child->second->unit_params[i] ) : se::unit_one() );
+            due |= inst.unit_args.empty();
+        }
+        for ( const se::Unit& v : u.of ) u.known.push_back( !is_open( v ) );
+        all[inst.name] = u;
+    }
+    // The type at an end of a wire: the block it is of, or null, and the port as declared there.
+    struct At { const se::Type *type = nullptr; Units *block = nullptr; };
+    auto at = [&]( const se::ast::Endpoint& e, bool source )
+    {
+        At out;
+        auto pick = []( const std::vector<se::Field>& f, const string& name ) -> const se::Type *
+        {
+            if ( name.empty() ) return f.size() == 1 ? &f[0].type : nullptr;
+            for ( const se::Field& x : f ) if ( x.name == name ) return &x.type;
+            return nullptr;
+        };
+        if ( e.is_literal ) return out;
+        if ( e.is_self )
+        {
+            if ( e.segs.size() < 2 ) out.type = pick( source ? root.inputs : root.outputs, e.segs.empty() ? "" : e.segs[0] );
+            return out;
+        }
+        if ( e.segs.empty() || e.segs.size() > 2 ) return out;
+        if ( e.segs[0] == "param" )
+        {
+            const se::NodeInfo::SettingInfo *s = e.segs.size() == 2 ? root.setting( e.segs[1] ) : nullptr;
+            if ( s ) out.type = &s->type;
+            return out;
+        }
+        auto child = root.children.find( e.segs[0] );
+        if ( child == root.children.end() || !child->second ) return out;
+        out.type = pick( source ? child->second->outputs : child->second->inputs, e.segs.size() == 2 ? e.segs[1] : "" );
+        out.block = &all[e.segs[0]];
+        return out;
+    };
+    for ( bool more = due; more; )              // what one wire settles may be what the next one needs
+    {
+        more = false;
+        for ( const se::ast::Wire& w : st.wires )
+            for ( const se::ast::Endpoint& to : w.dests )
+            {
+                At a = at( w.source, true ), b = at( to, false );
+                if ( !a.type || !b.type ) continue;
+                if ( b.block ) more |= settle( b.block, *b.type, a.block ? se::bind_type( *a.type, a.block->of ) : *a.type );
+                if ( a.block ) more |= settle( a.block, *a.type, b.block ? se::bind_type( *b.type, b.block->of ) : *b.type );
+            }
+        for ( const se::ast::Instance& inst : st.instances )        // and a setting says it as well
+        {
+            auto child = root.children.find( inst.name );
+            if ( child == root.children.end() || !child->second ) continue;
+            for ( const se::ast::Binding& b : inst.bindings )
+            {
+                const string value = se::expr_to_string( b.value.get() );
+                const se::NodeInfo::SettingInfo *from = value.compare( 0, 6, "param." ) ? nullptr : root.setting( value.substr( 6 ) ), *to = child->second->setting( b.name );
+                if ( from && to ) more |= settle( &all[inst.name], to->type, from->type );
+            }
+        }
+    }
+    return all;
+}
+static string units_text( const Units& u )
+{
+    string out;
+    for ( size_t i = 0; i < u.of.size(); ++i ) out += ( i ? ", " : "" ) + ( u.known[i] ? u.of[i].str() : string( "?" ) );
+    return out;
 }
 
 static PkgKind pkg_kind( const string& fq )
@@ -286,6 +452,8 @@ struct Loader
             p.name = keep( d, f.name );
             p.type = keep( d, type_label( f.type, binding ) );
             p.scalar = is_scalar( f.type );
+            p.open = is_open( se::bind_type( f.type, binding ) );
+            if ( !p.open ) p.whole_type = keep( d, whole_type( se::bind_type( f.type, binding ) ) );
             p.doc  = keep( d, doc_at( docs, f.loc.line ) );
             p.brief = keep( d, first_sentence( member_comment( file, f.loc.line ) ) );
             push( &d->arena, to, p );
@@ -460,6 +628,7 @@ struct Loader
             s.value_type = si->type;
             s.typed  = true;
             p.type   = keep( d, type_label( si->type, {} ) );
+            p.whole_type = keep( d, whole_type( si->type ) );
             p.scalar = is_scalar( si->type );
             it.line  = (int)si->loc.line;
             it.doc   = keep( d, note );
@@ -504,43 +673,58 @@ struct Loader
         return out;
     }
 
-    // Lines from the composite's settings to the ones they set on this block. Only those get a
-    // row on it: a constant has nothing to connect, and the card lists it.
+    // A row on the block for each of its settings, in the order the node declares them.
+    void slots( Item *it, const se::NodeInfo& def, const std::vector<se::Unit>& binding )
+    {
+        for ( int i = 0; i < it->settings.count; ++i )
+        {
+            const Setting& s = it->settings[i];
+            const se::Type t = se::bind_type( def.settings[i].type, binding );
+            Port p = {};
+            p.name = s.name; p.type = s.type; p.scalar = s.scalar; p.brief = s.brief;
+            p.given = s.given;
+            p.lacks = s.required && !s.given && !it->whole;
+            p.open  = is_open( t );
+            if ( !p.open ) p.whole_type = keep( d, whole_type( t ) );
+            const string value( s.value.p ? s.value.p : "", s.value.n );
+            const bool from = value.find( "param." ) != string::npos;
+            if ( it->whole ) {}
+            else if ( p.lacks )             p.say = str( "?" );
+            else if ( s.given )             p.say = from && value.find_first_of( " (" ) == string::npos ? Str{} : keep( d, without_parens( value ) );
+            else                            p.say = from || value.find( "sample_rate" ) != string::npos ? str( "computed" ) : keep( d, without_parens( value ) );
+            push( &d->arena, &it->slots, p );
+        }
+    }
+    // Lines from the composite's settings to the ones they set on this block.
     void link_settings( int item, const std::vector<se::ast::Binding>& given )
     {
-        auto link = [&]( const se::ast::Binding& b, const Setting *known )
+        for ( const se::ast::Binding& b : given )
         {
-            int slot = -1;
+            Array<Port> *rows = &d->items[item].slots;
+            int slot = 0;
+            while ( slot < rows->count && !str_eq( ( *rows )[slot].name, { b.name.data(), (int)b.name.size() } ) ) ++slot;
+            if ( slot == rows->count )              // one the node does not have
+            {
+                Port p = {};
+                p.name  = keep( d, b.name );
+                p.given = true;
+                push( &d->arena, rows, p );
+            }
             for ( const Ref& r : refs( b.value.get() ) )
             {
                 Wire w = {};
                 w.src = item_named( ITEM_SETTING, r.name );
                 if ( w.src < 0 ) continue;
-                if ( slot < 0 )
-                {
-                    Port p = {};
-                    p.name = keep( d, b.name );
-                    if ( known ) { p.type = known->type; p.scalar = known->scalar; p.brief = known->brief; }
-                    push( &d->arena, &d->items[item].slots, p );
-                    slot = d->items[item].slots.count - 1;
-                }
                 w.dst = item;
                 w.dst_port = slot;
                 w.sets  = true;
                 w.field = keep( d, r.field );
                 w.line  = (int)b.loc.line;
+                se::Type from, to;
+                const se::Type *tf = port_type( w.src, true, 0, &from ), *tt = port_type( item, false, -1 - slot, &to );
+                w.bad_units = tf && tt && se::expr_to_string( b.value.get() ) == "param." + r.name && !types_fit( *tf, *tt );
                 add_wire( w );
             }
-        };
-        const Array<Setting> list = d->items[item].settings;
-        auto is = []( const se::ast::Binding& b, const Setting& s ) { return str_eq( s.name, { b.name.data(), (int)b.name.size() } ); };
-        for ( int i = 0; i < list.count; ++i )              // in the order the node declares them
-            for ( const se::ast::Binding& b : given ) if ( is( b, list[i] ) ) link( b, &list[i] );
-        for ( const se::ast::Binding& b : given )           // and any the node does not have
-        {
-            bool known = false;
-            for ( int i = 0; i < list.count; ++i ) known |= is( b, list[i] );
-            if ( !known ) link( b, nullptr );
         }
     }
 
@@ -578,6 +762,12 @@ struct Loader
         Side& s = sides[item];
         if ( s.typed ) { *store = s.value_type; return store; }
         if ( !s.def ) return nullptr;
+        if ( port < 0 )                                     // a setting, counted back from -1
+        {
+            if ( -1 - port >= (int)s.def->settings.size() ) return nullptr;
+            *store = se::bind_type( s.def->settings[-1 - port].type, s.units );
+            return store;
+        }
         const std::vector<se::Field>& f = output ? s.def->outputs : s.def->inputs;
         if ( port >= (int)f.size() ) return nullptr;
         *store = se::bind_type( f[port].type, s.units );
@@ -593,15 +783,16 @@ static void sort_kinds( Loader& L )
     std::vector<se::Type> types;
     std::vector<string> names;
     for ( int i = 0; i < d->items.count; ++i )
-        for ( int out = 0; out < 2; ++out )
+        for ( int part = 0; part < 3; ++part )              // the inputs, the outputs, the settings
         {
-            Array<Port>& ports = out ? d->items[i].out : d->items[i].in;
+            const bool out = part == 1, slots = part == 2;
+            Array<Port>& ports = slots ? d->items[i].slots : out ? d->items[i].out : d->items[i].in;
             for ( int p = 0; p < ports.count; ++p )
             {
                 se::Type store;
-                const se::Type *t = L.port_type( i, out, p, &store );
+                const se::Type *t = L.port_type( i, out, slots ? -1 - p : p, &store );
                 if ( !t ) continue;
-                string name = std::to_string( (size_t)t->record ) + " " + std::to_string( (size_t)t->enm ) + ( t->text ? " text " : t->buffer ? " buffer " : " " ) + t->unit.str();
+                string name = ( is_open( *t ) ? "open " : "" ) + std::to_string( (size_t)t->record ) + " " + std::to_string( (size_t)t->enm ) + ( t->text ? " text " : t->buffer ? " buffer " : " " ) + t->unit.str();
                 for ( const se::Unit& u : t->unit_args ) name += "," + u.str();
                 size_t k = std::find( names.begin(), names.end(), name ) - names.begin();
                 if ( k == names.size() ) { names.push_back( name ); types.push_back( *t ); }
@@ -645,6 +836,7 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
             p.name = it.name;
             p.type = it.type;
             p.scalar = it.scalar;
+            p.whole_type = keep( d, whole_type( f.type ) );
             push( &d->arena, kind == ITEM_INPUT ? &it.out : &it.in, p );
             Side s;
             s.value_type = f.type;
@@ -654,6 +846,7 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
     };
     L.setting_items( root );
     boundary( root.inputs, ITEM_INPUT );
+    std::map<string, Units> units = units_of( root, diag );
     for ( const se::ast::Instance& inst : st.instances )
     {
         Item it = {};
@@ -667,21 +860,20 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
         it.type  = keep( d, last_segment( inst.definition.str() ) );
         auto found = root.children.find( inst.name );
         s.def = found == root.children.end() ? nullptr : found->second;
-        string units;
-        for ( const se::ast::UnitPtr& u : inst.unit_args )
-        {
-            se::Unit value;
-            se::UnitEval( *root.file->src, diag, root.unit_params ).eval( u.get(), value );
-            s.units.push_back( value );
-            units += ( units.empty() ? "(" : ", " ) + value.str();
-        }
-        if ( !units.empty() ) it.units = keep( d, units + ")" );
+        const Units& known = units[inst.name];
+        s.units = known.of;
+        const bool blank = !s.units.empty() && !std::count( known.known.begin(), known.known.end(), true );
+        if ( !s.units.empty() ) it.units = keep( d, blank ? "needs units" : "(" + units_text( known ) + ")" );
         if ( s.def )
         {
-            // Too few unit arguments would leave a parameter with nothing to stand for it.
-            while ( s.units.size() < s.def->unit_params.size() ) s.units.push_back( se::unit_one() );
+            string names;
+            for ( const string& u : s.def->unit_params ) names += ( names.empty() ? "" : ", " ) + u;
+            it.unit_names = keep( d, names );
+            it.units_due  = inst.unit_args.size() < s.def->unit_params.size();
+            d->units_due += it.units_due;
             L.define( &it, *s.def, s.units, node_comment( *s.def ) );
             L.settings( &it.settings, *s.def, s.units, &inst.bindings, &root );
+            L.slots( &it, *s.def, s.units );
         }
         else it.missing = true;
         string role = member_comment( *root.file, inst.loc.line ), about, formula;
@@ -765,6 +957,10 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
         it->unused = it->kind == ITEM_SETTING && !it->out[0].wires;
         for ( int u = 0; u < d->uses.count; ++u ) if ( d->uses[u].from == i ) it->unused = false;
     }
+    auto typed_as = [&]( ItemKind kind, const string& name, const se::ast::TypeRef& type ) { int i = L.item_named( kind, name ); if ( i >= 0 ) d->items[i].text_type = keep( d, text_type( *root.file->src, type ) ); };
+    for ( const se::ast::SettingDecl& s : root.def->settings ) typed_as( ITEM_SETTING, s.name, s.type );
+    for ( const se::ast::FieldDecl& f : root.def->inputs )     typed_as( ITEM_INPUT, f.name, f.type );
+    for ( const se::ast::FieldDecl& f : root.def->outputs )    typed_as( ITEM_OUTPUT, f.name, f.type );
     d->net_count = (int)L.seen_nets.size();
     sort_kinds( L );
 }
@@ -810,7 +1006,270 @@ static void catalog( Doc *d, const string& dir, bool library )
 }
 }  // namespace load
 
-Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies )
+// The package path is the directory path (2.1), so the root is that many levels up.
+static std::vector<std::string> roots_of( const std::filesystem::path& file, const se::ast::ModelFile& parsed, const char *stdlib )
+{
+    using namespace load;
+    std::error_code ec;
+    fs::path root = file.parent_path();
+    for ( size_t i = 0; i < parsed.package.segs.size(); ++i ) root = root.parent_path();
+    std::vector<string> roots = { root.generic_u8string() };
+    if ( stdlib && *stdlib && fs::weakly_canonical( fs::u8path( stdlib ), ec ) != fs::weakly_canonical( root, ec ) ) roots.push_back( stdlib );
+    return roots;
+}
+
+// Hands over the resolved composite at `path_in`, whose text is one of `copies`, if there is one.
+template <typename F> static void with_node( const char *path_in, const char *stdlib, Array<WorkText> copies, F&& fn )
+{
+    using namespace load;
+    std::error_code ec;
+    fs::path file = fs::absolute( fs::u8path( path_in ), ec ).lexically_normal();
+    string path = file.generic_u8string(), stem = file.stem().u8string(), text;
+    auto copy_of = [&]( const string& of, string& to )
+    {
+        for ( int i = 0; i < copies.count; ++i )
+            if ( os_same_path( copies[i].path.p, of.c_str() ) ) { to.assign( copies[i].text.p, copies[i].text.n ); return true; }
+        return false;
+    };
+    if ( !copy_of( path, text ) ) return;
+    std::ostringstream log;
+    se::Diagnostics diag( log, false, 50 );
+    se::Source src( path, text );
+    std::unique_ptr<se::ast::ModelFile> parsed = se::Parser( src, diag ).parse_model_file();
+    if ( diag.error_count() ) return;
+    se::Resolver resolver( diag, roots_of( file, *parsed, stdlib ) );
+    resolver.use_working_copies( copy_of );
+    string package = parsed->package.str();
+    const se::NodeInfo *node = resolver.resolve_root( package.empty() ? stem : package + "." + stem, src, parsed->has_package ? parsed->package.loc : se::Loc{} );
+    if ( node && node->composite ) fn( *node, diag );
+}
+
+static bool has_inside( const se::NodeInfo& in, const se::NodeInfo& what, std::set<const se::NodeInfo *> *seen )
+{
+    for ( const auto& child : in.children )
+    {
+        if ( child.second == &what ) return true;
+        if ( child.second && seen->insert( child.second ).second && has_inside( *child.second, what, seen ) ) return true;
+    }
+    return false;
+}
+bool doc_in_itself( const char *path, const char *stdlib, Array<WorkText> copies )
+{
+    bool found = false;
+    with_node( path, stdlib, copies, [&]( const se::NodeInfo& node, se::Diagnostics& ) { std::set<const se::NodeInfo *> seen; found = has_inside( node, node, &seen ); } );
+    return found;
+}
+bool doc_missing( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Array<Str> *out )
+{
+    bool found = false;
+    with_node( path, stdlib, copies, [&]( const se::NodeInfo& node, se::Diagnostics& )
+    {
+        found = true;
+        for ( const se::ast::Instance& inst : node.def->structure.instances )
+        {
+            auto child = node.children.find( inst.name );
+            if ( child != node.children.end() && child->second ) continue;
+            const std::string type = load::last_segment( inst.definition.str() );
+            bool seen = false;
+            for ( int i = 0; i < out->count; ++i ) seen |= str_eq( ( *out )[i], { type.data(), (int)type.size() } );
+            if ( !seen ) push( a, out, str_copy( a, type.data(), (int)type.size() ) );
+        }
+    } );
+    return found;
+}
+void doc_settled( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Array<Settled> *out )
+{
+    using namespace load;
+    with_node( path, stdlib, copies, [&]( const se::NodeInfo& node, se::Diagnostics& diag )
+    {
+        std::map<string, Units> units = units_of( node, diag );
+        for ( const se::ast::Instance& inst : node.def->structure.instances )
+        {
+            const Units& u = units[inst.name];
+            if ( !inst.unit_args.empty() || u.of.empty() || std::count( u.known.begin(), u.known.end(), false ) ) continue;
+            string say = units_text( u );
+            push( a, out, Settled{ str_copy( a, inst.name.data(), (int)inst.name.size() ), str_copy( a, say.data(), (int)say.size() ) } );
+        }
+    } );
+}
+
+namespace load
+{
+// What a value has in it that means nothing there, in words, or nothing.
+static string not_known( const se::ast::Expr *e, const se::NodeInfo& in )
+{
+    typedef se::ast::Expr::Kind K;
+    static const char *const CALLS[] = { "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "abs", "floor", "ceil", "round", "sign", "min", "max", "mod", "hypot", "sqrt", "cbrt", "pow", "exp", "log", "log2", "log10" };
+    if ( !e ) return "";
+    if ( e->kind == K::String ) return "Text in quotes can't be part of a number.";
+    if ( e->kind == K::Name )
+    {
+        if ( e->text == "pi" || e->text == "e" || e->text == "inf" || e->text == "sample_rate" || e->text == "time_step" ) return "";
+        return "There is nothing called " + e->text + " here." + ( in.setting( e->text ) ? " For the setting, write param." + e->text + "." : "" );
+    }
+    if ( e->kind == K::Param )
+    {
+        const string name = e->text.substr( 0, e->text.find( '.' ) );
+        return in.setting( name ) ? "" : last_segment( in.fq ) + " has no setting called " + name + ".";
+    }
+    if ( e->kind == K::Call )
+    {
+        bool ok = false;
+        for ( const char *c : CALLS ) ok |= e->text == c;
+        if ( !ok ) return "There is no function called " + e->text + ".";
+    }
+    for ( const se::ast::ExprPtr& a : e->args ) if ( string why = not_known( a.get(), in ); !why.empty() ) return why;
+    const string why = not_known( e->lhs.get(), in );
+    return why.empty() ? not_known( e->rhs.get(), in ) : why;
+}
+// "a length", for a unit of a kind that has a name people use.
+static string kind_of( const se::Unit& u )
+{
+    static const struct { const char *unit, *over, *name; } KINDS[] =
+    {
+        { "m", "", "a length" }, { "kg", "", "a mass" }, { "s", "", "a time" }, { "K", "", "a temperature" }, { "A", "", "a current" }, { "rad", "", "an angle" },
+        { "Bq", "", "a rate per second" }, { "N", "", "a force" }, { "Pa", "", "a pressure" }, { "W", "", "a power" }, { "V", "", "a voltage" },
+        { "m", "s", "a speed" }, { "m", "ss", "an acceleration" }, { "rad", "s", "an angular rate" }, { "rad", "ss", "an angular acceleration" },
+    };
+    if ( u.parametric() ) return "";
+    if ( u.dimensionless() ) return "a plain number";
+    const bool cycles = !se::turns( u ).zero();
+    for ( const auto& k : KINDS )
+    {
+        se::Unit is, second;
+        if ( !se::lookup_unit_symbol( k.unit, is ) || !se::lookup_unit_symbol( "s", second ) ) continue;
+        for ( const char *c = k.over; *c; ++c ) is = se::unit_div( is, second );
+        if ( std::equal( is.dim, is.dim + se::kBaseDims, u.dim ) ) return cycles && !strcmp( k.name, "an angular rate" ) ? "a frequency" : k.name;
+    }
+    return "";
+}
+// Why something in `is` can't go where `takes` is wanted: by what they are, where both have a name.
+static string units_differ( const string& what, const se::Unit& is, bool say_unit, const string& name, const se::Unit& takes )
+{
+    const string a = kind_of( is ), b = kind_of( takes );
+    auto in = []( const se::Unit& u ) { return u.dimensionless() ? string( ", with no unit" ) : ", in " + u.str(); };
+    if ( a.empty() || b.empty() || a == b ) return what + ( say_unit ? ", in " + is.str() + "," : "" ) + " does not convert to " + ( takes.dimensionless() ? "a plain number" : takes.str() ) + ", which " + name + " takes.";
+    return what + " is " + a + ( say_unit ? in( is ) : "" ) + ". " + name + " takes " + b + in( takes ) + ".";
+}
+// The first unit in it that there is not, and those spelled nearly so.
+static string unknown_unit( const se::ast::UnitExpr *u, const se::NodeInfo& in )
+{
+    if ( !u ) return "";
+    se::Unit unit;
+    if ( u->kind == se::ast::UnitExpr::Kind::Symbol && !std::count( in.unit_params.begin(), in.unit_params.end(), u->symbol ) && !se::lookup_unit_symbol( u->symbol, unit ) )
+    {
+        string like;
+        for ( const string& n : se::near_unit_symbols( u->symbol ) ) like += ( like.empty() ? "" : ", " ) + n;
+        return "There is no unit called " + u->symbol + "." + ( like.empty() ? "" : " Ones spelled nearly so: " + like + "." );
+    }
+    for ( const auto *part : { &u->lhs, &u->rhs, &u->base } ) if ( string why = unknown_unit( part->get(), in ); !why.empty() ) return why;
+    return "";
+}
+// Why a setting `name` of type `t` can't have the value, for the one who typed it. Nothing when it can.
+static string value_wrong( const se::ast::Expr *e, const se::Type& t, const string& name, const se::NodeInfo& in, se::Diagnostics& diag )
+{
+    typedef se::ast::Expr::Kind K;
+    if ( e->kind == K::Param && e->text.find( '.' ) == string::npos )
+    {
+        const se::NodeInfo::SettingInfo *s = in.setting( e->text );
+        if ( !s ) return not_known( e, in );
+        if ( types_fit( s->type, t ) ) return "";
+        const string mine = type_label( s->type, {} ), its = type_label( t, {} );
+        const bool numbers = !s->type.is_record && !s->type.text && !s->type.enm && !t.is_record && !t.text && !t.enm;
+        return numbers ? units_differ( "param." + e->text, s->type.unit, true, name, t.unit )
+                       : "param." + e->text + " is " + mine + ", and " + name + " takes " + its + ".";
+    }
+    if ( t.text ) return e->kind == K::String ? "" : name + " takes text, in quotes.";
+    if ( t.enm )
+    {
+        if ( e->kind == K::Name && t.enm->find( e->text ) ) return "";
+        string all;
+        for ( const auto& v : t.enm->values ) all += ( all.empty() ? "" : ", " ) + v.name;
+        return name + " takes one of these: " + all + ".";
+    }
+    if ( t.is_record )
+    {
+        const auto& fields = t.record->fields;
+        const string kind = last_segment( t.record->fq );
+        string like;
+        for ( const auto& f : fields ) like += ( like.empty() ? "" : ", " ) + f.name;
+        if ( e->kind != K::Aggregate ) return name + " takes a " + kind + ", in braces: { " + like + " }.";
+        if ( e->args.size() != fields.size() ) return "A " + kind + " has " + std::to_string( fields.size() ) + " values, { " + like + " }. This has " + std::to_string( e->args.size() ) + ".";
+        for ( size_t i = 0; i < e->args.size(); ++i )
+        {
+            size_t f = i;
+            if ( !e->field_names.empty() ) for ( f = 0; f < fields.size() && fields[f].name != e->field_names[i]; ) ++f;
+            if ( f == fields.size() ) return "A " + kind + " has no " + e->field_names[i] + ". It has " + like + ".";
+            const string why = value_wrong( e->args[i].get(), se::bind_type( fields[f].type, t.unit_args ), name + "." + fields[f].name, in, diag );
+            if ( !why.empty() ) return why;
+        }
+        return "";
+    }
+    if ( e->kind == K::Aggregate ) return name + " takes one number, not several in braces.";
+    if ( e->kind == K::String )    return name + " takes a number, not text.";
+    const string why = not_known( e, in );
+    if ( !why.empty() ) return why;
+    const se::ast::Expr *number = e;
+    while ( number->kind == K::Unary ) number = number->lhs.get();
+    if ( number->kind != K::Number ) return "";
+    if ( t.scalar == "int" && number->number != floor( number->number ) ) return name + " takes a whole number.";
+    if ( !number->unit ) return "";
+    se::Unit unit;
+    if ( !se::UnitEval( *in.file->src, diag, in.unit_params ).eval( number->unit.get(), unit ) )
+    {
+        const string unknown = unknown_unit( number->unit.get(), in );
+        return unknown.empty() ? "What comes after the number is not a unit. They look like mm or m/s^2." : unknown;
+    }
+    if ( units_fit( unit, t.unit ) ) return "";
+    return units_differ( without_parens( se::expr_to_string( e ) ), unit, false, name, t.unit );
+}
+static bool from_params( const se::Type& t )
+{
+    bool any = t.unit.parametric();
+    for ( const se::Unit& u : t.unit_args ) any |= u.parametric();
+    return any;
+}
+}  // namespace load
+Str doc_value_wrong( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Str block, Str setting )
+{
+    using namespace load;
+    string why = "It can't be read there.";
+    const string of( block.p ? block.p : "", block.n ), name( setting.p, setting.n );
+    with_node( path, stdlib, copies, [&]( const se::NodeInfo& node, se::Diagnostics& diag )
+    {
+        if ( of.empty() )
+        {
+            const se::NodeInfo::SettingInfo *s = node.setting( name );
+            if ( s ) why = s->default_value ? value_wrong( s->default_value, s->type, name, node, diag ) : "";
+            return;
+        }
+        std::map<string, Units> units = units_of( node, diag );
+        auto child = node.children.find( of );
+        const se::NodeInfo::SettingInfo *s = child != node.children.end() && child->second ? child->second->setting( name ) : nullptr;
+        for ( const se::ast::Instance& inst : node.def->structure.instances )
+            for ( const se::ast::Binding& b : inst.bindings )
+            {
+                if ( !s || inst.name != of || b.name != name ) continue;
+                const se::Type t = se::bind_type( s->type, units[of].of );
+                std::vector<se::Unit> open;         // as if nothing said what the units are
+                for ( size_t i = 0; i < units[of].of.size(); ++i ) open.push_back( se::unit_param( OPEN + i, child->second->unit_params[i] ) );
+                why = value_wrong( b.value.get(), t, name, node, diag );
+                // The one thing to do about it that is not in the box: the block can have other units.
+                if ( !why.empty() && from_params( s->type ) && value_wrong( b.value.get(), se::bind_type( s->type, open ), name, node, diag ).empty() ) why += " The units of " + of + " say so. To change them, click them below its name.";
+            }
+    } );
+    return str_copy( a, why.data(), (int)why.size() );
+}
+
+int doc_errors( const char *path, const char *stdlib, Array<WorkText> copies )
+{
+    Doc *d = doc_load( path, stdlib, copies, true );
+    const int n = d->errors;
+    doc_free( d );
+    return n;
+}
+
+Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies, bool about )
 {
     using namespace load;
     double t0 = os_time();
@@ -847,11 +1306,8 @@ Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies )
     string package = parsed->package.str();
     d->package = keep( d, package );
 
-    // The package path is the directory path (2.1), so the root is that many levels up.
-    fs::path root = file.parent_path();
-    for ( size_t i = 0; i < parsed->package.segs.size(); ++i ) root = root.parent_path();
-    std::vector<string> roots = { root.generic_u8string() };
-    if ( stdlib && *stdlib && fs::weakly_canonical( fs::u8path( stdlib ), ec ) != fs::weakly_canonical( root, ec ) ) roots.push_back( stdlib );
+    std::vector<string> roots = roots_of( file, *parsed, stdlib );
+    d->root = keep( d, roots[0] );
 
     if ( !d->unreadable )
     {
@@ -875,18 +1331,13 @@ Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies )
             self->settings = d->settings;
             self->whole    = true;
             L.define( self, *node, {}, node_comment( *node ) );
-            if ( node->composite ) load_composite( L, *node, diag );
+            if ( about ) {}
+            else if ( node->composite ) load_composite( L, *node, diag );
             else
             {
                 // A leaf has no diagram of its own. It is shown as the block others see.
                 Item it = *self;
-                for ( int i = 0; i < it.settings.count; ++i )
-                {
-                    const Setting& s = it.settings[i];
-                    Port p = {};
-                    p.name = s.name; p.type = s.type; p.scalar = s.scalar; p.brief = s.brief;
-                    push( &d->arena, &it.slots, p );
-                }
+                L.slots( &it, *node, {} );
                 for ( size_t to = 0; to < node->settings.size(); ++to )
                     for ( const Loader::Ref& r : Loader::refs( node->settings[to].default_value ) )
                         for ( size_t from = 0; from < node->settings.size(); ++from )
@@ -895,13 +1346,13 @@ Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies )
             }
         }
     }
-    d->library  = roots[0] == stdlib || ( stdlib && *stdlib && fs::weakly_canonical( fs::u8path( stdlib ), ec ) == fs::weakly_canonical( root, ec ) );
+    d->library  = roots[0] == stdlib || ( stdlib && *stdlib && fs::weakly_canonical( fs::u8path( stdlib ), ec ) == fs::weakly_canonical( fs::u8path( roots[0] ), ec ) );
     d->errors   = diag.error_count();
     d->warnings = diag.warning_count();
-    for ( size_t i = 0; i < roots.size(); ++i ) catalog( d, roots[i], i > 0 || roots[i] == stdlib );
+    for ( size_t i = 0; !about && i < roots.size(); ++i ) catalog( d, roots[i], i > 0 || roots[i] == stdlib );
     d->log = keep( d, log.str() );
     double t1 = os_time();
-    doc_layout( d );
+    if ( !about ) doc_layout( d );
     d->load_ms   = ( t1 - t0 ) * 1000;
     d->layout_ms = ( os_time() - t1 ) * 1000;
     return d;

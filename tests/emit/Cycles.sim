@@ -1,0 +1,12 @@
+// 4.5 -- frequencies, angular rates and shaft speeds, through every way a unit gets in.
+sim Cycles {
+    root: cycles.Cycles {};
+
+    step:     1 (ms);
+    duration: 2 (ms);
+
+    record: {
+        file = "cycles.csv";
+        y_wn; y_f; y_kf; y_n; y_up; y_s; y_r; y_rim; y_w; y_b;
+    }
+}

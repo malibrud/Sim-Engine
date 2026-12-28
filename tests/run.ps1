@@ -1838,6 +1838,73 @@ if (-not $cl) {
         }
     }
 
+    # Appendix A -- `g` is standard gravity, on a literal, at a setting, on a
+    # wire and in a settings file read by the program, whose unit table is a
+    # copy of sec's. Columns: 0.5 (g) in m/s^2, a (g) wire into (m/s^2),
+    # 250 (mg), 2500 (gram) in kg, 50 (mph) in m/s and 10 (m/s) as (kph) in km/h.
+    if ($emitDirs.ContainsKey('Gravity')) {
+        $gvDir = $emitDirs['Gravity']
+        Push-Location $gvDir
+        [IO.File]::WriteAllText((Join-Path $gvDir 'more.settings'), "a = 2 (g);`nm = 500 (gram);`nv = 60 (mph);`n")
+        $worst = 0.0
+        foreach ($run in @(
+                @{ more = @();                              want = @(4.903325, 2.4516625, 2.4516625, 2.5, 22.352, 36.0) },
+                @{ more = @('--settings', 'more.settings'); want = @(19.6133, 2.4516625, 2.4516625, 0.5, 26.8224, 36.0) })) {
+            if (Test-Path 'gravity.csv') { Remove-Item 'gravity.csv' }
+            $more = $run.more
+            & '.\build\release\bin\Gravity.exe' @more 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path 'gravity.csv')) { $worst = [double]::PositiveInfinity; break }
+            $cols = @(Get-Content 'gravity.csv')[1] -split ','
+            for ($k = 0; $k -lt $run.want.Count; $k++) {
+                $err = [Math]::Abs([double]$cols[$k + 1] - $run.want[$k])
+                if ($err -gt $worst) { $worst = $err }
+            }
+        }
+        Pop-Location
+        if ($worst -lt 1e-12) {
+            Write-Host ("ok   build/emit/Gravity : g is standard gravity on a literal, a wire " +
+                        "and in a settings file, and mph and kph are speeds") -ForegroundColor Green
+            $script:pass++
+        } else {
+            Write-Host ("FAIL build/emit/Gravity : a column is off by " + $worst) -ForegroundColor Red
+            $script:fail++
+        }
+    }
+
+    # SPECIFICATION 4.5 -- Hz is a cycle a second, on a literal, in a formula, on
+    # a wire each way and in a settings file read by the program. Columns: 10 (Hz)
+    # in rad/s, f = 10 Hz, 1.5 (kHz), 600 (rpm) in Hz, 2 f in rad/s, the sine of a
+    # quarter of a cycle, 0.5 (cycle/s), f times 0.5 m, and f through two wires.
+    if ($emitDirs.ContainsKey('Cycles')) {
+        $cyDir = $emitDirs['Cycles']
+        Push-Location $cyDir
+        [IO.File]::WriteAllText((Join-Path $cyDir 'more.settings'), "wn = 1 (Hz);`nf = 120 (rpm);`nn = 1 (rad/s);`n")
+        $worst = 0.0
+        $tau = 2 * [Math]::PI
+        foreach ($run in @(
+                @{ more = @();                              want = @((10 * $tau), 10, 1500, 10, (20 * $tau), 1, ($tau / 2), (5 * $tau), (10 * $tau), 10) },
+                @{ more = @('--settings', 'more.settings'); want = @($tau, 2, 1500, (1 / $tau), (4 * $tau), [Math]::Sin(0.05 * $tau), ($tau / 2), $tau, (2 * $tau), 2) })) {
+            if (Test-Path 'cycles.csv') { Remove-Item 'cycles.csv' }
+            $more = $run.more
+            & '.\build\release\bin\Cycles.exe' @more 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path 'cycles.csv')) { $worst = [double]::PositiveInfinity; break }
+            $cols = @(Get-Content 'cycles.csv')[1] -split ','
+            for ($k = 0; $k -lt $run.want.Count; $k++) {
+                $err = [Math]::Abs([double]$cols[$k + 1] / $run.want[$k] - 1)   # the file has nine digits
+                if ($err -gt $worst) { $worst = $err }
+            }
+        }
+        Pop-Location
+        if ($worst -lt 1e-8) {
+            Write-Host ("ok   build/emit/Cycles : Hz, rad/s and rpm convert on a literal, in a formula, " +
+                        "on a wire and in a settings file") -ForegroundColor Green
+            $script:pass++
+        } else {
+            Write-Host ("FAIL build/emit/Cycles : a column is off by a factor of 1 + " + $worst) -ForegroundColor Red
+            $script:fail++
+        }
+    }
+
     # SPECIFICATION 8.6 and 13.4 -- Delay closes a feedback loop through
     # dt.UnitDelay and starts it from an initial value given in mm, on a state
     # declared in a unit parameter. Columns: x, and Scale and Product's energy.

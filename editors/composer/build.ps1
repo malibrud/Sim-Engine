@@ -38,15 +38,23 @@ try {
     Rename-Item "build\$exe.new.exe" "$exe.exe"
     Write-Host "build: build\$exe.exe"
     if ( $Target -eq 'test' ) {
-        # The model and the mouse at the same time.
+        # The model and the parts with the mouse, at the same time.
         $root = ( Resolve-Path "$PSScriptRoot\..\.." ).Path
-        $hand = Start-Process ".\build\$exe.exe" "`"$root`"", 'hand' -NoNewWindow -PassThru -RedirectStandardOutput build\hand.log
-        $null = $hand.Handle        # or its exit code is not kept
+        $parts = foreach ( $part in 'program', 'editing', 'wiring', 'blocks', 'groups', 'edge' ) {
+            $p = Start-Process ".\build\$exe.exe" "`"$root`"", $part -NoNewWindow -PassThru -RedirectStandardOutput "build\$part.log"
+            $null = $p.Handle       # or its exit code is not kept
+            @{ name = $part; process = $p }
+        }
         & ".\build\$exe.exe" $root model
         $failed = $LASTEXITCODE
-        $hand.WaitForExit()
-        Get-Content build\hand.log
-        if ( $failed -or $hand.ExitCode ) { exit 1 }
+        foreach ( $p in $parts ) {
+            $p.process.WaitForExit()
+            Get-Content "build\$( $p.name ).log"
+            if ( -not $p.process.ExitCode ) { continue }
+            $failed = 1
+            if ( -not ( Select-String -Quiet "composer $( $p.name ):" "build\$( $p.name ).log" ) ) { Write-Host "composer $( $p.name ): STOPPED part way, exit $( $p.process.ExitCode )" }
+        }
+        if ( $failed ) { exit 1 }
         exit 0
     }
     if ( $Target -eq 'run' )  { Pop-Location; & "$PSScriptRoot\build\$exe.exe" @Rest; Push-Location $PSScriptRoot }

@@ -48,8 +48,9 @@ node Timed {
     units    { U; }
     settings { fs: double(Hz) = sample_rate;
                dt: double(s) = time_step;
-               // The two spellings must agree by construction.
-               unity: double(-) = sample_rate * time_step; }
+               // The two spellings must agree by construction: one step is one
+               // cycle of the sample clock (§4.5).
+               unity: double(-) = sample_rate * time_step / 1 (cycle); }
     inputs   { x: double(U); }
     outputs  { y: double(U); }
 

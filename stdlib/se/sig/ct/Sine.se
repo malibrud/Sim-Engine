@@ -51,10 +51,9 @@ node Sine {
     // undo the point of the node.
     vars { w: double(rad/s); }
 
-    // The 2*pi lives here, on erased units, for `src.Sine`'s reason: once angle
-    // is a base dimension, `(Hz)` and `(rad/s)` are genuinely incompatible and
-    // `2*pi*f` cannot be written as a derived setting. It is honest arithmetic
-    // on erased units (§4.4), so it belongs in a body.
+    // The 2*pi is written out because units are erased in a body (§4.4): `f` is
+    // cycles a second here. In a setting, `w: double(rad/s) = param.f` would
+    // convert by itself (§4.5), but this one is nobody's to override.
     //
     // There is no Nyquist warning to give, unlike every source in `se.sig.src`.
     // This node has no sample rate to alias against; what limits it is the
