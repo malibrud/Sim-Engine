@@ -606,7 +606,11 @@ $examples = @(
     # The surge test with the head a metre above the motion datum: the one
     # case with a nonzero `headPos`, so the lever-arm wiring compiles.
     @{ name = 'rn85head';   sim = 'examples/washout/LongitudinalAccelHead.sim';
-       roots = @('examples', 'stdlib') }
+       roots = @('examples', 'stdlib') },
+    # A person's input: joystick, keyboard and mouse nodes over the operating
+    # system's own calls, so a different branch of the package compiles on each
+    # platform.
+    @{ name = 'userinput';  sim = 'examples/user_input/Drive.sim'; roots = @('examples') }
 )
 foreach ($ex in $examples) {
     $exDir = Join-Path $emitOut $ex.name
@@ -1256,13 +1260,14 @@ if (-not $cl) {
     # case here. The script
     # is invoked in process: its `exit` returns here with $LASTEXITCODE set.
     $nodetest = Join-Path $root 'tools/nodetest.ps1'
-    & $nodetest -I @('stdlib', 'tests/nodetest/lib', 'tests/emit/lib') -Out 'build/test' `
+    & $nodetest -I @('stdlib', 'tests/nodetest/lib', 'tests/emit/lib', 'examples') -Out 'build/test' `
         'stdlib' 'tests/nodetest/lib/nt/Every.se' 'tests/nodetest/lib/nt/EnumCells.se' `
         'tests/nodetest/lib/nt/Machine.se' 'tests/nodetest/lib/nt/Groups.se' `
-        'tests/nodetest/lib/nt/Swap.se' 'tests/emit/lib/vararr/Line.se'
+        'tests/nodetest/lib/nt/Swap.se' 'tests/emit/lib/vararr/Line.se' `
+        'examples/user_input/SelectSource.se'
     if ($LASTEXITCODE -eq 0) {
         Write-Host ("ok   tools/nodetest.ps1 : every tested stdlib node, nt.Every, " +
-                    "nt.EnumCells, nt.Machine and nt.Groups") -ForegroundColor Green
+                    "nt.EnumCells, nt.Machine, nt.Groups and user_input.SelectSource") -ForegroundColor Green
         $script:pass++
     } else {
         Write-Host ("FAIL tools/nodetest.ps1 : node tests, exit " + $LASTEXITCODE) `
@@ -3482,6 +3487,52 @@ if (-not $cl) {
             $script:pass++
         } else {
             Write-Host ("FAIL build/emit/drivetrain --inputs : " + ($why -join '; ')) -ForegroundColor Red
+            Write-Host $said1
+            Write-Host $said2
+            $script:fail++
+        }
+    }
+
+    # examples/user_input reads whatever devices this machine has, so its run
+    # is held to what is true of any of them. Joystick 15 is one nobody has: a
+    # missing device reads as zeros, says so on `connected`, and does not end
+    # the run. A key name that is not a key does end it, at init(). The mouse
+    # columns are wherever the pointer is, and are not looked at.
+    # tests/linux.sh runs the same two through evdev.
+    if ($emitDirs.ContainsKey('userinput')) {
+        $uiDir = $emitDirs['userinput']
+        [IO.File]::WriteAllText((Join-Path $uiDir 'nostick.settings'),
+            ("sim.duration = 2 (s);`ndriver.source = JOYSTICK;`ndriver.joystick.device = 15;`n" +
+             "record { file = `"nostick.csv`"; }`n"))
+        [IO.File]::WriteAllText((Join-Path $uiDir 'badkey.settings'),
+            "driver.steer_keys.neg = `"NOPE`";`n")
+        Push-Location $uiDir
+        Remove-Item 'nostick.csv' -ErrorAction SilentlyContinue
+        $said1 = (& '.\build\release\bin\Drive.exe' --settings nostick.settings 2>&1 | Out-String)
+        $code1 = $LASTEXITCODE
+        $said2 = (& '.\build\release\bin\Drive.exe' --settings badkey.settings 2>&1 | Out-String)
+        $code2 = $LASTEXITCODE
+        $rows = @()
+        if (Test-Path 'nostick.csv') { $rows = @(Import-Csv 'nostick.csv') }
+        Pop-Location
+        $why = @()
+        if ($code1 -ne 0) { $why += "exit code $code1 with no joystick" }
+        if ($rows.Count -ne 41) { $why += ("rows " + $rows.Count + ", want 41 (0 to 2 s)") }
+        $want = @{ 'driver.joystick.connected [-]' = '0'; 'driver.select.active [user_input.Source]' = '1'
+                   'driver.select.x [-]' = '0'; 'driver.select.y [-]' = '0'
+                   'cart.speed [m/s]' = '0'; 'cart.heading [rad]' = '0' }
+        foreach ($c in $want.Keys) {
+            $off = @($rows | Where-Object { $_.$c -ne $want[$c] })
+            if ($off.Count -gt 0) { $why += ("$c is '" + $off[0].$c + "', want " + $want[$c]) }
+        }
+        if ($code2 -ne 1 -or -not $said2.Contains("there is no key named 'NOPE'")) {
+            $why += "a bad key name: exit code $code2"
+        }
+        if ($why.Count -eq 0) {
+            Write-Host "ok   build/emit/userinput : a missing joystick reads as zeros and the run completes; a bad key name ends it" -ForegroundColor Green
+            $script:pass++
+        } else {
+            Write-Host ("FAIL build/emit/userinput : " + ($why -join '; ')) -ForegroundColor Red
             Write-Host $said1
             Write-Host $said2
             $script:fail++

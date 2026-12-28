@@ -18,6 +18,8 @@
 #                     release run against exp(-2t)
 #    udp_host.cpp     se.net over loopback, through the POSIX sockets branch
 #    tcp_host.cpp     se.net's TCP nodes the same way
+#    userinput        examples/user_input through evdev: a joystick that is not
+#                     there, and a key name that is not a key
 #    c_host.c         the C interface as a .so: se_ exports only, found by name
 #                     with dlsym, and the run's table byte for byte the exe's
 #
@@ -296,6 +298,35 @@ for cxx in $compilers; do
         else
             bad "$cxx" "tests/emit/tcp_host.cpp"
             echo "$out"
+        fi
+    fi
+
+    # examples/user_input through evdev, with the two settings files run.ps1
+    # explains: joystick 15 is not there on any machine, which reads as zeros
+    # and does not end the run, and a bad key name does end it, at init().
+    t=$(find_model userinput)
+    if [ -z "$t" ]; then
+        bad "$cxx" "userinput was not among the compiled models"
+    else
+        printf '%s\n' 'sim.duration = 2 (s);' 'driver.source = JOYSTICK;' 'driver.joystick.device = 15;' \
+            'record { file = "nostick.csv"; }' >"$t/nostick.settings"
+        printf 'driver.steer_keys.neg = "NOPE";\n' >"$t/badkey.settings"
+        out=$(cd "$t" && rm -f nostick.csv && ./build/release/bin/Drive --settings nostick.settings 2>&1)
+        rc=$?
+        # connected, active, select.x, select.y, speed and heading; the mouse
+        # and key columns are the machine's own.
+        rows=$( [ -f "$t/nostick.csv" ] && awk -F, 'NR > 1 && NF {
+                    n++; if ($2 != 0 || $7 != 1 || $8 != 0 || $9 != 0 || $10 != 0 || $11 != 0) off++ }
+                END { print n + 0, off + 0 }' "$t/nostick.csv" || echo none)
+        bout=$(cd "$t" && ./build/release/bin/Drive --settings badkey.settings 2>&1)
+        brc=$?
+        if [ $rc = 0 ] && [ "$rows" = "41 0" ] && [ $brc = 1 ] &&
+           echo "$bout" | grep -q "there is no key named 'NOPE'"; then
+            ok "$cxx" "userinput : a missing joystick reads as zeros and the run completes; a bad key name ends it"
+        else
+            bad "$cxx" "userinput (exit $rc, rows and rows off '$rows', want '41 0'; bad key exit $brc)"
+            echo "$out"
+            echo "$bout"
         fi
     fi
 
