@@ -1,0 +1,51 @@
+// The keyboard, read once a step: which keys are down, one byte per key.
+//
+// The bytes are for `KeyAxis`, which picks out the keys it is told by name, so
+// one keyboard node serves any number of axes. A buffer is recorded as its
+// size, so a recording never holds what was typed.
+//
+// Keys are heard WHATEVER PROGRAM HAS THE FOCUS. On Linux, reading them takes
+// membership of the `input` group; without it `connected` is 0 and no key is
+// ever down.
+package user_input;
+
+node Keyboard {
+    outputs {
+        keys:      buffer(64);
+        connected: bool;
+    }
+
+    states { discrete held: bool = 0; }
+
+    vars {
+        down:   buffer(64);
+        ok:     bool;
+        t_look: double(s);
+    }
+
+    native { board: user_input_detail::Keyboard; }
+
+    declarations {
+        static_assert(user_input_detail::kKeyCount <= 64, "the keys buffer is too small");
+    }
+
+    init() {
+        if (!board.open()) log.info("no keyboard; still looking{}", board.hint());
+        var.t_look = sim.time() + 1.0;
+        var.down.resize(user_input_detail::kKeyCount);
+        var.ok = board.read(var.down.data());
+    }
+
+    next() {
+        if (!var.ok && sim.time() >= var.t_look) {
+            var.t_look = sim.time() + 1.0;
+            if (board.open()) log.info("keyboard connected");
+        }
+        var.ok = board.read(var.down.data());
+    }
+
+    output() {
+        out.keys = var.down;
+        out.connected = var.ok;
+    }
+}

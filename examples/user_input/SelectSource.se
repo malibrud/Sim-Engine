@@ -1,0 +1,66 @@
+// Picks one of several parallel sources of a two-axis command.
+//
+// `source` names one outright, or is AUTO: the joystick while `joy_ok` holds,
+// and `fallback` when it does not. The choice is made afresh every step, so
+// unplugging the joystick falls back in the middle of a run and plugging it in
+// takes over again. `active` says which source is in use, and is never AUTO.
+//
+// It knows nothing about devices, only signals, so a recorded or a synthetic
+// command can stand in for any of them.
+package user_input;
+
+node SelectSource {
+    settings {
+        source:   Source = AUTO;
+        fallback: Source = KEYBOARD;
+    }
+
+    inputs {
+        joy_x:   double(-);  joy_y:   double(-);  joy_ok: bool;
+        key_x:   double(-);  key_y:   double(-);
+        mouse_x: double(-);  mouse_y: double(-);
+    }
+
+    outputs {
+        x:      double(-);
+        y:      double(-);
+        active: Source;
+    }
+
+    init() {
+        sim.require(param.fallback != Source::AUTO, "fallback is not AUTO",
+                    static_cast<double>(static_cast<int>(param.fallback)));
+    }
+
+    output(joy_x, joy_y, joy_ok, key_x, key_y, mouse_x, mouse_y) {
+        Source s = param.source;
+        if (s == Source::AUTO) s = in.joy_ok ? Source::JOYSTICK : param.fallback;
+        out.active = s;
+        switch (s) {
+        case Source::JOYSTICK:       out.x = in.joy_x;   out.y = in.joy_y;   break;
+        case Source::KEYBOARD:       out.x = in.key_x;   out.y = in.key_y;   break;
+        case Source::MOUSE:          out.x = in.mouse_x; out.y = in.mouse_y; break;
+        case Source::KEYBOARD_MOUSE: out.x = in.mouse_x; out.y = in.key_y;   break;
+        case Source::AUTO:           out.x = 0.0;        out.y = 0.0;        break;
+        }
+    }
+
+    tests {
+        set "AUTO follows the joystick while it is there",
+            in.joy_x, in.joy_y, in.joy_ok, in.key_x, in.key_y, in.mouse_x, in.mouse_y
+            = out.x, out.y, out.active {
+            0.1, 0.2, 1, 0.3, 0.4, 0.5, 0.6, 0.1, 0.2, JOYSTICK, "connected";
+            0.0, 0.0, 0, 0.3, 0.4, 0.5, 0.6, 0.3, 0.4, KEYBOARD, "missing: the keyboard";
+        }
+        set "the fallback is a setting", param.fallback,
+            in.joy_ok, in.key_x, in.key_y, in.mouse_x, in.mouse_y = out.x, out.y, out.active {
+            MOUSE,          0, 0.3, 0.4, 0.5, 0.6, 0.5, 0.6, MOUSE,          "the mouse alone";
+            KEYBOARD_MOUSE, 0, 0.3, 0.4, 0.5, 0.6, 0.5, 0.4, KEYBOARD_MOUSE, "one axis each";
+        }
+        set "a named source wins over what is connected", param.source,
+            in.joy_x, in.joy_ok, in.key_x, in.mouse_x = out.x, out.active {
+            KEYBOARD, 0.1, 1, 0.3, 0.5, 0.3, KEYBOARD, "keys, joystick or not";
+            JOYSTICK, 0.0, 0, 0.3, 0.5, 0.0, JOYSTICK, "no falling back when named";
+        }
+    }
+}

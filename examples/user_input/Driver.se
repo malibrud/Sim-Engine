@@ -1,0 +1,42 @@
+// A person's two-axis command, from whichever device is to hand: the three
+// devices in parallel, and the selector that chooses. Steering is `x`, right
+// positive; `y` is the pedal, forward positive.
+package user_input;
+
+node Driver {
+    settings {
+        source:   Source = AUTO;
+        fallback: Source = KEYBOARD;
+    }
+
+    outputs {
+        x:      double(-);
+        y:      double(-);
+        active: Source;
+    }
+
+    structure {
+        node joystick: Joystick;
+        node keyboard: Keyboard;
+        node mouse:    Mouse;
+
+        node steer_keys: KeyAxis { neg = "LEFT"; pos = "RIGHT"; };
+        node pedal_keys: KeyAxis { neg = "DOWN"; pos = "UP"; };
+
+        node select: SelectSource { source = param.source; fallback = param.fallback; };
+
+        keyboard.keys --> steer_keys.keys, pedal_keys.keys;
+
+        joystick.x         --> select.joy_x;
+        joystick.y         --> select.joy_y;
+        joystick.connected --> select.joy_ok;
+        steer_keys.y       --> select.key_x;
+        pedal_keys.y       --> select.key_y;
+        mouse.x            --> select.mouse_x;
+        mouse.y            --> select.mouse_y;
+
+        select.x      --> self.x;
+        select.y      --> self.y;
+        select.active --> self.active;
+    }
+}

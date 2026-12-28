@@ -1,0 +1,28 @@
+// Something to drive: a cart with a top speed and a turn rate.
+package user_input;
+
+node Cart {
+    settings {
+        accel: double(m/s^2) = 5.0;     // at full pedal
+        drag:  double(1/s)   = 0.25;    // so the top speed is accel / drag
+        turn:  double(rad/s) = 0.8;     // at full steering
+    }
+
+    inputs  { steer: double(-);  pedal: double(-); }
+    outputs { speed: double(m/s);  heading: double(rad); }
+
+    states {
+        continuous v:   double(m/s) = 0.0;
+        continuous psi: double(rad) = 0.0;
+    }
+
+    derivative(steer, pedal) {
+        der.v   = param.accel * in.pedal - param.drag * state.v;
+        der.psi = param.turn * in.steer;
+    }
+
+    output() {
+        out.speed = state.v;
+        out.heading = state.psi;
+    }
+}

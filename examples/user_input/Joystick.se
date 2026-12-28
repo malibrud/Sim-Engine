@@ -1,0 +1,90 @@
+// A joystick, wheel or set of pedals, read once a step.
+//
+// Every axis is -1..1, with `y` positive forward. The letters are the driver's:
+// which one is a throttle depends on the device, so move it and watch. Buttons
+// are bits, the first button being bit 0.
+//
+// A MISSING JOYSTICK IS NOT AN ERROR, at the start or later. Every output is
+// then 0 with `connected` at 0, and the node looks for the device again once a
+// simulated second. Zero is the middle of an axis, which on a pedal is half
+// pressed, so a consumer looks at `connected` before it believes the rest.
+//
+// Registered, as `se.net.UdpReceiver` is and for its reason: a device is read
+// in next() and published on the next tick, one step later.
+package user_input;
+
+node Joystick {
+    settings {
+        device: int(-) = -1;     // 0, 1, ... or -1 for the first one found
+    }
+
+    outputs {
+        x: double(-);  y: double(-);  z: double(-);
+        r: double(-);  u: double(-);  v: double(-);
+        hat_x:     double(-);    // -1, 0 or 1; right is +
+        hat_y:     double(-);    // -1, 0 or 1; forward is +
+        buttons:   int(-);
+        connected: bool;
+    }
+
+    // Never written. Its kind is what holds this node (§9.3).
+    states { discrete held: bool = 0; }
+
+    vars {
+        axis [6]: double(-);     // x y z r u v
+        hx:       double(-);
+        hy:       double(-);
+        btn:      int(-);
+        ok:       bool;
+        t_look:   double(s);     // when to look for a missing device again
+    }
+
+    native { stick: user_input_detail::Stick; }
+
+    declarations {
+        // Reads the stick into the vars output() publishes, all zeros when it
+        // cannot be read. init() and next() share it; a member helper could
+        // not, having neither the native nor a writable var (§11.4).
+        template <class Var>
+        void user_input_poll(user_input_detail::Stick& stick, Var& var) {
+            user_input_detail::StickState s;
+            var.ok = stick.read(s);
+            for (std::size_t i = 0; i < var.axis.size(); ++i) var.axis[i] = s.axis[i];
+            var.hx  = s.hat_x;
+            var.hy  = s.hat_y;
+            var.btn = s.buttons;
+        }
+    }
+
+    init() {
+        if (!sim.require(param.device >= -1 && param.device <= 15, "-1 <= device <= 15",
+                         static_cast<double>(param.device)))
+            return;
+        if (stick.open(param.device)) log.info("joystick {} connected", stick.id());
+        else log.info("no joystick; still looking{}", stick.hint());
+        var.t_look = sim.time() + 1.0;
+        user_input_poll(stick, var);
+    }
+
+    next() {
+        const bool was = var.ok;
+        if (!was && sim.time() >= var.t_look) {
+            var.t_look = sim.time() + 1.0;
+            if (stick.open(param.device)) log.info("joystick {} connected", stick.id());
+        }
+        user_input_poll(stick, var);
+        if (was && !var.ok) {
+            log.warn("the joystick is gone; its outputs are 0");
+            var.t_look = sim.time() + 1.0;
+        }
+    }
+
+    output() {
+        out.x = var.axis[0];  out.y = var.axis[1];  out.z = var.axis[2];
+        out.r = var.axis[3];  out.u = var.axis[4];  out.v = var.axis[5];
+        out.hat_x = var.hx;
+        out.hat_y = var.hy;
+        out.buttons = var.btn;
+        out.connected = var.ok;
+    }
+}

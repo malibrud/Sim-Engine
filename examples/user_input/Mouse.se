@@ -1,0 +1,70 @@
+// The mouse, read once a step, as a position: `x` and `y` are -1..1, right and
+// up positive.
+//
+// On Windows that is where the pointer is on the primary screen, with 0, 0 in
+// the middle. Linux reports only movement, so there the position is the
+// movement added up since the start, and `travel` is how many counts take it
+// from the middle to an edge; Windows does not use it.
+//
+// `buttons` is bits: 1 left, 2 right, 4 middle.
+package user_input;
+
+node Mouse {
+    settings { travel: double(-) = 500.0; }
+
+    outputs {
+        x:         double(-);
+        y:         double(-);
+        buttons:   int(-);
+        connected: bool;
+    }
+
+    states { discrete held: bool = 0; }
+
+    vars {
+        px:     double(-);
+        py:     double(-);
+        btn:    int(-);
+        ok:     bool;
+        t_look: double(s);
+    }
+
+    native { mouse: user_input_detail::Mouse; }
+
+    declarations {
+        // Shared by init() and next(); see Joystick.
+        template <class Var>
+        void user_input_poll(user_input_detail::Mouse& mouse, Var& var) {
+            user_input_detail::MouseState s;
+            s.x = var.px;                // a movement adds to where it was
+            s.y = var.py;
+            var.ok = mouse.read(s);
+            if (!var.ok) s = user_input_detail::MouseState{};
+            var.px  = s.x;
+            var.py  = s.y;
+            var.btn = s.buttons;
+        }
+    }
+
+    init() {
+        if (!sim.require(param.travel > 0.0, "travel > 0", param.travel)) return;
+        if (!mouse.open(param.travel)) log.info("no mouse; still looking{}", mouse.hint());
+        var.t_look = sim.time() + 1.0;
+        user_input_poll(mouse, var);
+    }
+
+    next() {
+        if (!var.ok && sim.time() >= var.t_look) {
+            var.t_look = sim.time() + 1.0;
+            if (mouse.open(param.travel)) log.info("mouse connected");
+        }
+        user_input_poll(mouse, var);
+    }
+
+    output() {
+        out.x = var.px;
+        out.y = var.py;
+        out.buttons = var.btn;
+        out.connected = var.ok;
+    }
+}

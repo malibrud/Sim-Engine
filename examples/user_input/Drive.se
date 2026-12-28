@@ -1,0 +1,12 @@
+// The cart, driven by a person.
+package user_input;
+
+node Drive {
+    structure {
+        node driver: Driver;
+        node cart:   Cart;
+
+        driver.x --> cart.steer;
+        driver.y --> cart.pedal;
+    }
+}

@@ -1,0 +1,45 @@
+// Two keys as one axis: `neg` pulls it to -1, `pos` to 1, and with neither or
+// both held it goes back to 0.
+//
+// It moves at `rate` instead of jumping, because a key is all or nothing and a
+// steering command that jumps to full lock cannot be driven. At the default of
+// 4 per second, full deflection takes a quarter of a second.
+//
+// Key names are A to Z, 0 to 9, LEFT, RIGHT, UP, DOWN, SPACE, ENTER, TAB, ESC,
+// LSHIFT, RSHIFT, LCTRL, RCTRL, F13 and F14, in either case. An unknown name
+// ends the run at the start, since no key would ever answer to it.
+package user_input;
+
+node KeyAxis {
+    settings {
+        neg:  string(8);
+        pos:  string(8);
+        rate: double(1/s) = 4.0;
+    }
+
+    inputs  { keys: buffer; }
+    outputs { y: double(-); }
+    states  { discrete at: double(-) = 0.0; }
+    vars    { i_neg: int(-);  i_pos: int(-); }
+
+    declarations { #include <algorithm> }
+
+    init() {
+        var.i_neg = user_input_detail::find_key(param.neg);
+        var.i_pos = user_input_detail::find_key(param.pos);
+        if (var.i_neg < 0) sim.abort(se_rt::format("there is no key named '{}'", param.neg));
+        else if (var.i_pos < 0) sim.abort(se_rt::format("there is no key named '{}'", param.pos));
+        else sim.require(param.rate > 0.0, "rate > 0", param.rate);
+    }
+
+    next(keys) {
+        const auto down = [&](int i) {
+            return static_cast<std::size_t>(i) < in.keys.size() && in.keys.data()[i] != 0;
+        };
+        const double target = (down(var.i_pos) ? 1.0 : 0.0) - (down(var.i_neg) ? 1.0 : 0.0);
+        const double most = param.rate * sim.step();
+        next.at = state.at + std::clamp(target - state.at, -most, most);
+    }
+
+    output() { out.y = state.at; }
+}

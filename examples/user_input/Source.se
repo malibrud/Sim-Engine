@@ -1,0 +1,10 @@
+// Where a person's command comes from.
+//
+//   AUTO            the joystick while it is connected, else the fallback
+//   JOYSTICK        the joystick, connected or not
+//   KEYBOARD        the keyboard
+//   MOUSE           the mouse
+//   KEYBOARD_MOUSE  both: x from the mouse, y from the keyboard
+package user_input;
+
+finite Source { AUTO, JOYSTICK, KEYBOARD, MOUSE, KEYBOARD_MOUSE }

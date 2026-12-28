@@ -1,0 +1,401 @@
+// PROTOTYPE. A person's input as signals: joystick, keyboard and mouse nodes,
+// and a selector that picks between them.
+//
+// The devices are POLLED. Once a step, each node asks the operating system for
+// the current state of its device. There is no window and no thread, so the
+// nodes work the same in an executable, a library or a DLL; the price is that
+// the keyboard and mouse are heard whatever program has the focus.
+//
+// NO DEVICE IS EVER REQUIRED. A missing one reads as zeros with `connected` at
+// 0, the run carries on, and the node looks again once a simulated second.
+// Which source to use instead is a decision, and it is made downstream by
+// `SelectSource`, not here.
+//
+// This manifest is the package's shared C++ (§2.6): one wrapper per device, on
+// Windows' multimedia joystick and user32 calls, and on Linux's evdev.
+package user_input;
+
+build {
+    link "winmm"  when windows;
+    link "user32" when windows;
+}
+
+declarations {
+    #if defined(_WIN32)
+    #  ifndef WIN32_LEAN_AND_MEAN
+    #    define WIN32_LEAN_AND_MEAN
+    #  endif
+    #  ifndef NOMINMAX
+    #    define NOMINMAX
+    #  endif
+    #  include <windows.h>
+    #  include <mmsystem.h>
+    #  ifdef ERROR
+    #    undef ERROR      // a likely enumerator name; nothing here uses the macro
+    #  endif
+    #else
+    #  include <dirent.h>
+    #  include <fcntl.h>
+    #  include <linux/input.h>
+    #  include <sys/ioctl.h>
+    #  include <unistd.h>
+    #  include <cerrno>
+    #endif
+    #include <algorithm>
+    #include <cctype>
+    #include <cstddef>
+    #include <cstdint>
+    #include <string>
+    #include <string_view>
+    #include <vector>
+
+    namespace user_input_detail {
+
+    // ---- keys -------------------------------------------------------------
+    // A key is known by its place in this table, so the `keys` buffer means
+    // the same thing on both platforms. Letters and digits name themselves.
+    struct Key { const char* name; int code; };
+
+    #if defined(_WIN32)
+    #  define SE_USER_KEY(name, vk, ev) {name, vk}
+    #else
+    #  define SE_USER_KEY(name, vk, ev) {name, ev}
+    #endif
+    inline constexpr Key kKeys[] = {
+        SE_USER_KEY("A", 'A', KEY_A), SE_USER_KEY("B", 'B', KEY_B),
+        SE_USER_KEY("C", 'C', KEY_C), SE_USER_KEY("D", 'D', KEY_D),
+        SE_USER_KEY("E", 'E', KEY_E), SE_USER_KEY("F", 'F', KEY_F),
+        SE_USER_KEY("G", 'G', KEY_G), SE_USER_KEY("H", 'H', KEY_H),
+        SE_USER_KEY("I", 'I', KEY_I), SE_USER_KEY("J", 'J', KEY_J),
+        SE_USER_KEY("K", 'K', KEY_K), SE_USER_KEY("L", 'L', KEY_L),
+        SE_USER_KEY("M", 'M', KEY_M), SE_USER_KEY("N", 'N', KEY_N),
+        SE_USER_KEY("O", 'O', KEY_O), SE_USER_KEY("P", 'P', KEY_P),
+        SE_USER_KEY("Q", 'Q', KEY_Q), SE_USER_KEY("R", 'R', KEY_R),
+        SE_USER_KEY("S", 'S', KEY_S), SE_USER_KEY("T", 'T', KEY_T),
+        SE_USER_KEY("U", 'U', KEY_U), SE_USER_KEY("V", 'V', KEY_V),
+        SE_USER_KEY("W", 'W', KEY_W), SE_USER_KEY("X", 'X', KEY_X),
+        SE_USER_KEY("Y", 'Y', KEY_Y), SE_USER_KEY("Z", 'Z', KEY_Z),
+        SE_USER_KEY("0", '0', KEY_0), SE_USER_KEY("1", '1', KEY_1),
+        SE_USER_KEY("2", '2', KEY_2), SE_USER_KEY("3", '3', KEY_3),
+        SE_USER_KEY("4", '4', KEY_4), SE_USER_KEY("5", '5', KEY_5),
+        SE_USER_KEY("6", '6', KEY_6), SE_USER_KEY("7", '7', KEY_7),
+        SE_USER_KEY("8", '8', KEY_8), SE_USER_KEY("9", '9', KEY_9),
+        SE_USER_KEY("LEFT",  VK_LEFT,  KEY_LEFT),  SE_USER_KEY("RIGHT", VK_RIGHT, KEY_RIGHT),
+        SE_USER_KEY("UP",    VK_UP,    KEY_UP),    SE_USER_KEY("DOWN",  VK_DOWN,  KEY_DOWN),
+        SE_USER_KEY("SPACE", VK_SPACE, KEY_SPACE), SE_USER_KEY("ENTER", VK_RETURN, KEY_ENTER),
+        SE_USER_KEY("TAB",   VK_TAB,   KEY_TAB),   SE_USER_KEY("ESC",   VK_ESCAPE, KEY_ESC),
+        SE_USER_KEY("LSHIFT", VK_LSHIFT,   KEY_LEFTSHIFT),
+        SE_USER_KEY("RSHIFT", VK_RSHIFT,   KEY_RIGHTSHIFT),
+        SE_USER_KEY("LCTRL",  VK_LCONTROL, KEY_LEFTCTRL),
+        SE_USER_KEY("RCTRL",  VK_RCONTROL, KEY_RIGHTCTRL),
+        SE_USER_KEY("F13", VK_F13, KEY_F13), SE_USER_KEY("F14", VK_F14, KEY_F14),
+    };
+    #undef SE_USER_KEY
+    inline constexpr std::size_t kKeyCount = sizeof kKeys / sizeof kKeys[0];
+
+    // A key's place in the table, whatever its case; -1 for no such key.
+    inline int find_key(std::string_view name) {
+        for (std::size_t i = 0; i < kKeyCount; ++i) {
+            const std::string_view k = kKeys[i].name;
+            if (k.size() == name.size() &&
+                std::equal(k.begin(), k.end(), name.begin(), [](char a, char b) {
+                    return a == static_cast<char>(std::toupper(static_cast<unsigned char>(b)));
+                }))
+                return static_cast<int>(i);
+        }
+        return -1;
+    }
+
+    // ---- what a device reports --------------------------------------------
+    struct StickState {
+        double axis[6] = {0, 0, 0, 0, 0, 0};   // x y z r u v, each -1..1
+        double hat_x = 0, hat_y = 0;           // -1, 0 or 1
+        int    buttons = 0;                    // bit 0 is the first button
+    };
+    struct MouseState {
+        double x = 0, y = 0;                   // -1..1
+        int    buttons = 0;                    // 1 left, 2 right, 4 middle
+    };
+
+    // `v` in lo..hi as -1..1. An axis with no range is one the device lacks.
+    inline double unit_range(double v, double lo, double hi) {
+        if (!(hi > lo)) return 0.0;
+        return std::clamp(2.0 * (v - lo) / (hi - lo) - 1.0, -1.0, 1.0);
+    }
+
+    #if defined(_WIN32)
+
+    class Stick {
+    public:
+        int id() const { return id_; }
+        const char* hint() const { return ""; }
+
+        // `device` 0..15, or -1 for the first one that answers.
+        bool open(int device) {
+            id_ = -1;
+            const int first = device < 0 ? 0 : device;
+            const int last  = device < 0 ? 15 : device;
+            for (int i = first; i <= last; ++i) {
+                JOYINFOEX info;
+                if (!get(i, info)) continue;
+                if (joyGetDevCapsW(static_cast<UINT_PTR>(i), &caps_, sizeof caps_) !=
+                    JOYERR_NOERROR)
+                    continue;
+                id_ = i;
+                return true;
+            }
+            return false;
+        }
+
+        // False once the device has gone.
+        bool read(StickState& s) {
+            JOYINFOEX j;
+            if (id_ < 0 || !get(id_, j)) { id_ = -1; return false; }
+            s = StickState{};
+            s.axis[0] = unit_range(j.dwXpos, caps_.wXmin, caps_.wXmax);
+            s.axis[1] = -unit_range(j.dwYpos, caps_.wYmin, caps_.wYmax);   // forward is +
+            if (caps_.wCaps & JOYCAPS_HASZ) s.axis[2] = unit_range(j.dwZpos, caps_.wZmin, caps_.wZmax);
+            if (caps_.wCaps & JOYCAPS_HASR) s.axis[3] = unit_range(j.dwRpos, caps_.wRmin, caps_.wRmax);
+            if (caps_.wCaps & JOYCAPS_HASU) s.axis[4] = unit_range(j.dwUpos, caps_.wUmin, caps_.wUmax);
+            if (caps_.wCaps & JOYCAPS_HASV) s.axis[5] = unit_range(j.dwVpos, caps_.wVmin, caps_.wVmax);
+            // Hundredths of a degree clockwise from forward; 0xFFFF is centred.
+            const DWORD pov = j.dwPOV & 0xFFFF;
+            if ((caps_.wCaps & JOYCAPS_HASPOV) && pov < 36000) {
+                if (pov > 0 && pov < 18000)     s.hat_x = 1;
+                if (pov > 18000)                s.hat_x = -1;
+                if (pov < 9000 || pov > 27000)  s.hat_y = 1;
+                if (pov > 9000 && pov < 27000)  s.hat_y = -1;
+            }
+            s.buttons = static_cast<int>(j.dwButtons);
+            return true;
+        }
+
+    private:
+        static bool get(int i, JOYINFOEX& j) {
+            j = JOYINFOEX{};
+            j.dwSize = sizeof j;
+            j.dwFlags = JOY_RETURNALL | JOY_RETURNPOVCTS;
+            return joyGetPosEx(static_cast<UINT>(i), &j) == JOYERR_NOERROR;
+        }
+        int      id_ = -1;
+        JOYCAPSW caps_{};
+    };
+
+    class Keyboard {
+    public:
+        const char* hint() const { return ""; }
+        bool open() { return true; }
+        bool read(std::uint8_t* down) {
+            for (std::size_t i = 0; i < kKeyCount; ++i)
+                down[i] = (GetAsyncKeyState(kKeys[i].code) & 0x8000) != 0;
+            return true;
+        }
+    };
+
+    // The pointer's place on the primary screen: the middle is 0, 0 and the
+    // edges are +-1.
+    class Mouse {
+    public:
+        const char* hint() const { return ""; }
+        bool open(double) { return GetSystemMetrics(SM_MOUSEPRESENT) != 0; }
+        bool read(MouseState& s) {
+            if (GetSystemMetrics(SM_MOUSEPRESENT) == 0) return false;
+            POINT p;
+            if (GetCursorPos(&p)) {      // refused on a locked desktop: keep the last
+                s.x = unit_range(p.x, 0, GetSystemMetrics(SM_CXSCREEN) - 1);
+                s.y = -unit_range(p.y, 0, GetSystemMetrics(SM_CYSCREEN) - 1);
+            }
+            s.buttons = (GetAsyncKeyState(VK_LBUTTON) & 0x8000 ? 1 : 0) |
+                        (GetAsyncKeyState(VK_RBUTTON) & 0x8000 ? 2 : 0) |
+                        (GetAsyncKeyState(VK_MBUTTON) & 0x8000 ? 4 : 0);
+            return true;
+        }
+    };
+
+    #else   // Linux: /dev/input/event*
+
+    // The event devices that `want` accepts. Every one of them is held open,
+    // since a laptop has several keyboards and pointers.
+    class Events {
+    public:
+        Events() = default;
+        ~Events() { close(); }
+        Events(const Events&) = delete;
+        Events& operator=(const Events&) = delete;
+
+        std::vector<int> fds;
+
+        const char* hint() const {
+            return denied_ ? "; some input devices are not permitted, so the user may need"
+                             " to be in the `input` group" : "";
+        }
+        void close() {
+            for (int fd : fds) ::close(fd);
+            fds.clear();
+        }
+        template <class Want>
+        bool open(Want want) {
+            close();
+            denied_ = false;
+            std::vector<int> numbers;
+            if (DIR* d = ::opendir("/dev/input")) {
+                while (const dirent* e = ::readdir(d)) {
+                    const std::string name = e->d_name;
+                    if (name.size() > 5 && name.compare(0, 5, "event") == 0 &&
+                        std::all_of(name.begin() + 5, name.end(),
+                                    [](char c) { return c >= '0' && c <= '9'; }))
+                        numbers.push_back(std::stoi(name.substr(5)));
+                }
+                ::closedir(d);
+            }
+            std::sort(numbers.begin(), numbers.end());
+            for (int n : numbers) {
+                const std::string path = "/dev/input/event" + std::to_string(n);
+                const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+                if (fd < 0) { denied_ = denied_ || errno == EACCES; continue; }
+                if (want(fd)) fds.push_back(fd);
+                else ::close(fd);
+            }
+            return !fds.empty();
+        }
+
+        // Does the device report `code` among its events of `type`?
+        static bool has(int fd, unsigned type, unsigned code) {
+            std::uint8_t bits[KEY_MAX / 8 + 1] = {};
+            if (::ioctl(fd, EVIOCGBIT(type, sizeof bits), bits) < 0) return false;
+            return bit(bits, code);
+        }
+        static bool bit(const std::uint8_t* bits, unsigned n) {
+            return (bits[n / 8] >> (n % 8)) & 1;
+        }
+
+    private:
+        bool denied_ = false;
+    };
+
+    class Stick {
+    public:
+        int id() const { return id_; }
+        const char* hint() const { return ev_.hint(); }
+
+        bool open(int device) {
+            id_ = -1;
+            int seen = 0;
+            const bool found = ev_.open([&](int fd) {
+                const bool stick = Events::has(fd, EV_ABS, ABS_X) &&
+                                   (Events::has(fd, EV_KEY, BTN_TRIGGER) ||
+                                    Events::has(fd, EV_KEY, BTN_GAMEPAD) ||
+                                    Events::has(fd, EV_KEY, BTN_GEAR_DOWN));
+                if (!stick) return false;
+                const int n = seen++;
+                if (id_ >= 0 || (device >= 0 && n != device)) return false;
+                id_ = n;
+                return true;
+            });
+            if (!found) return false;
+            buttons_.clear();
+            for (unsigned c = BTN_JOYSTICK; c < BTN_DIGI && buttons_.size() < 31; ++c)
+                if (Events::has(ev_.fds[0], EV_KEY, c)) buttons_.push_back(c);
+            return true;
+        }
+
+        bool read(StickState& s) {
+            if (ev_.fds.empty()) return false;
+            const int fd = ev_.fds[0];
+            std::uint8_t down[KEY_MAX / 8 + 1] = {};
+            if (::ioctl(fd, EVIOCGKEY(sizeof down), down) < 0) {
+                ev_.close();
+                id_ = -1;
+                return false;
+            }
+            s = StickState{};
+            static constexpr unsigned kAxis[6] = {ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_RX, ABS_RY};
+            for (int i = 0; i < 6; ++i) {
+                input_absinfo a;
+                if (axis(fd, kAxis[i], a)) s.axis[i] = unit_range(a.value, a.minimum, a.maximum);
+            }
+            s.axis[1] = -s.axis[1];                                   // forward is +
+            input_absinfo h;
+            if (axis(fd, ABS_HAT0X, h)) s.hat_x = (h.value > 0) - (h.value < 0);
+            if (axis(fd, ABS_HAT0Y, h)) s.hat_y = (h.value < 0) - (h.value > 0);
+            for (std::size_t i = 0; i < buttons_.size(); ++i)
+                if (Events::bit(down, buttons_[i])) s.buttons |= 1 << i;
+            return true;
+        }
+
+    private:
+        static bool axis(int fd, unsigned code, input_absinfo& a) {
+            a = input_absinfo{};
+            return Events::has(fd, EV_ABS, code) && ::ioctl(fd, EVIOCGABS(code), &a) >= 0;
+        }
+        Events ev_;
+        int id_ = -1;
+        std::vector<unsigned> buttons_;
+    };
+
+    class Keyboard {
+    public:
+        const char* hint() const { return ev_.hint(); }
+        bool open() {
+            return ev_.open([](int fd) {
+                return Events::has(fd, EV_KEY, KEY_A) && Events::has(fd, EV_KEY, KEY_Z);
+            });
+        }
+        bool read(std::uint8_t* down) {
+            std::fill(down, down + kKeyCount, std::uint8_t{0});
+            bool any = false;
+            for (int fd : ev_.fds) {
+                std::uint8_t bits[KEY_MAX / 8 + 1] = {};
+                if (::ioctl(fd, EVIOCGKEY(sizeof bits), bits) < 0) continue;
+                any = true;
+                for (std::size_t i = 0; i < kKeyCount; ++i)
+                    if (Events::bit(bits, static_cast<unsigned>(kKeys[i].code))) down[i] = 1;
+            }
+            if (!any) ev_.close();
+            return any;
+        }
+    private:
+        Events ev_;
+    };
+
+    // The kernel reports movement and knows of no screen, so the position is
+    // the movement added up from 0, 0 and stopped at +-1.
+    class Mouse {
+    public:
+        const char* hint() const { return ev_.hint(); }
+        bool open(double travel) {
+            travel_ = travel;
+            return ev_.open([](int fd) {
+                return Events::has(fd, EV_REL, REL_X) && Events::has(fd, EV_KEY, BTN_LEFT);
+            });
+        }
+        bool read(MouseState& s) {
+            bool any = false;
+            int buttons = 0;
+            for (int fd : ev_.fds) {
+                std::uint8_t down[KEY_MAX / 8 + 1] = {};
+                if (::ioctl(fd, EVIOCGKEY(sizeof down), down) < 0) continue;
+                any = true;
+                input_event e;
+                while (::read(fd, &e, sizeof e) == static_cast<ssize_t>(sizeof e)) {
+                    if (e.type != EV_REL) continue;
+                    if (e.code == REL_X) s.x = std::clamp(s.x + e.value / travel_, -1.0, 1.0);
+                    if (e.code == REL_Y) s.y = std::clamp(s.y - e.value / travel_, -1.0, 1.0);
+                }
+                buttons |= (Events::bit(down, BTN_LEFT) ? 1 : 0) |
+                           (Events::bit(down, BTN_RIGHT) ? 2 : 0) |
+                           (Events::bit(down, BTN_MIDDLE) ? 4 : 0);
+            }
+            s.buttons = buttons;
+            if (!any) ev_.close();
+            return any;
+        }
+    private:
+        Events ev_;
+        double travel_ = 500.0;
+    };
+
+    #endif
+
+    }  // namespace user_input_detail
+}
