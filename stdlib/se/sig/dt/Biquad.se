@@ -52,22 +52,14 @@ node Biquad {
         db0: double(-);  db1: double(-);  db2: double(-);
     }
 
-    // Bilinear transform, s -> K (1 - z^-1) / (1 + z^-1) with K = 2 fs, then
-    // normalised so the discrete a0 is 1.
+    // The bilinear transform, shared by the package (package.se), unprewarped:
+    // the coefficients go in exactly as entered.
     init() {
-        const double K1 = 2.0 * param.fs;
-        const double K2 = K1 * K1;
-
-        const double A0 =  K2 * param.a0 + K1 * param.a1 + param.a2;
-        const double A1 = -2.0 * K2 * param.a0            + 2.0 * param.a2;
-        const double A2 =  K2 * param.a0 - K1 * param.a1 + param.a2;
-
-        const double B0 =  K2 * param.b0 + K1 * param.b1 + param.b2;
-        const double B1 = -2.0 * K2 * param.b0            + 2.0 * param.b2;
-        const double B2 =  K2 * param.b0 - K1 * param.b1 + param.b2;
-
-        var.da1 = A1 / A0;  var.da2 = A2 / A0;
-        var.db0 = B0 / A0;  var.db1 = B1 / A0;  var.db2 = B2 / A0;
+        const auto d = se_sig_dt_detail::bilinear2(param.fs,
+                                                   param.b0, param.b1, param.b2,
+                                                   param.a0, param.a1, param.a2);
+        var.da1 = d.a1;  var.da2 = d.a2;
+        var.db0 = d.b0;  var.db1 = d.b1;  var.db2 = d.b2;
     }
 
     // Feedthrough: the bilinear transform gives db0 != 0 even for a low-pass,

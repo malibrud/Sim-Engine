@@ -44,19 +44,18 @@ node LowPass2 {
     // K = 2 fs counts samples a second, and a setting would read the `(Hz)` of
     // fs as cycles and convert by a 2*pi that does not belong (§4.5). It is
     // honest arithmetic on erased units (§4.4), so it belongs here.
+    //
+    // The transform itself is the package's (package.se); this only moves the
+    // break to where the transform will put it back.
     init() {
         const double K  = 2.0 * param.fs;
         const double wa = K * std::tan(param.wn / K);
         const double a1 = param.a1 * (wa / param.wn);          // rescale to wa
         const double a2 = wa * wa;
 
-        const double K2 = K * K;
-        const double A0 =  K2 + K * a1 + a2;
-        const double A1 = -2.0 * K2    + 2.0 * a2;
-        const double A2 =  K2 - K * a1 + a2;
-
-        var.da1 = A1 / A0;  var.da2 = A2 / A0;
-        var.db0 = a2 / A0;  var.db1 = 2.0 * a2 / A0;  var.db2 = a2 / A0;
+        const auto d = se_sig_dt_detail::bilinear2(param.fs, 0.0, 0.0, a2, 1.0, a1, a2);
+        var.da1 = d.a1;  var.da2 = d.a2;
+        var.db0 = d.b0;  var.db1 = d.b1;  var.db2 = d.b2;
     }
 
     output(x) {

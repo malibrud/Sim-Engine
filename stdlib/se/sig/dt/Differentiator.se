@@ -25,12 +25,11 @@ node Differentiator {
 
     vars { da1: double(-);  db0: double(-);  db1: double(-); }
 
+    // The package's first-order bilinear transform (package.se), unprewarped.
     init() {
-        const double K = 2.0 * param.fs;
-        const double A0 = K + param.wc;
-        var.da1 = (param.wc - K) / A0;
-        var.db0 =  K * param.wc / A0;
-        var.db1 = -K * param.wc / A0;
+        const auto d = se_sig_dt_detail::bilinear1(param.fs, param.wc, 0.0, 1.0, param.wc);
+        var.da1 = d.a1;
+        var.db0 = d.b0;  var.db1 = d.b1;
     }
 
     output(x) {

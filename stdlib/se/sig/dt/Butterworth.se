@@ -54,10 +54,11 @@ node Butterworth {
         b2 [param.nbq]: double(-);
     }
 
-    // Pole placement and the bilinear transform, in C++ because that is where
-    // loops and <cmath> live (§4.4). Runs at §6.2b step 6, so `param.fc` is
-    // already whatever a §14 source overrode it to, and `var.a1.size()` is
-    // already whatever `param.nbq` resolved to at step 4.
+    // Pole placement, then the package's bilinear transform (package.se) per
+    // pair, in C++ because that is where loops and <cmath> live (§4.4). Runs
+    // at §6.2b step 6, so `param.fc` is already whatever a §14 source overrode
+    // it to, and `var.a1.size()` is already whatever `param.nbq` resolved to
+    // at step 4.
     //
     // Prewarping is deliberately not a derived setting, for the reason
     // `se.sig.dt.LowPass2` gives: in `K*tan(pi*fc/fs)`, K = 2 fs counts
@@ -74,16 +75,12 @@ node Butterworth {
 
         for (std::size_t i = 0; i < nbq; ++i) {
             if (odd && i == nbq - 1) {
-                // The lone real pole at s = -wa, as a FIRST-order section with
-                // its second-order terms zeroed. Folding it into the biquad
-                // formula below instead would multiply numerator and
-                // denominator by (1 + z^-1) — algebraically identical, but it
-                // leaves the recursion an undamped pole at z = -1 that only
-                // the numerator's cancelling zero holds down, and roundoff
-                // does not respect a cancellation.
-                const double d0 = K + wa;
-                var.a1[i] = (wa - K) / d0;   var.a2[i] = 0.0;
-                var.b0[i] = wa / d0;         var.b1[i] = wa / d0;
+                // The lone real pole at s = -wa, wa / (s + wa), as a
+                // FIRST-order section run with its second-order terms zeroed:
+                // bilinear1, not bilinear2, for the reason package.se gives.
+                const auto d = se_sig_dt_detail::bilinear1(param.fs, 0.0, wa, 1.0, wa);
+                var.a1[i] = d.a1;   var.a2[i] = 0.0;
+                var.b0[i] = d.b0;   var.b1[i] = d.b1;
                 var.b2[i] = 0.0;
                 continue;
             }
@@ -95,13 +92,11 @@ node Butterworth {
                                               (2.0 * static_cast<double>(N));
             const double ac1 = -2.0 * wa * std::cos(th);
             const double ac2 = wa * wa;
-            const double d0  = K * K + K * ac1 + ac2;
 
-            var.a1[i] = (-2.0 * K * K + 2.0 * ac2) / d0;
-            var.a2[i] = ( K * K - K * ac1 + ac2)   / d0;
-            var.b0[i] = ac2 / d0;
-            var.b1[i] = 2.0 * ac2 / d0;
-            var.b2[i] = ac2 / d0;
+            const auto d = se_sig_dt_detail::bilinear2(param.fs, 0.0, 0.0, ac2, 1.0, ac1, ac2);
+            var.a1[i] = d.a1;   var.a2[i] = d.a2;
+            var.b0[i] = d.b0;   var.b1[i] = d.b1;
+            var.b2[i] = d.b2;
         }
         log.info("order {} = {} section(s), fc {} Hz at {} Hz", N, nbq, param.fc, param.fs);
     }
