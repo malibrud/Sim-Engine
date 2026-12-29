@@ -10,6 +10,20 @@ own inputs, outputs and settings, and it runs the model and draws its curves.
 .\build.ps1 test
 ```
 
+On Linux:
+
+    ./build.sh            # build/linux/composer; also debug, test and run FILE, as with build.ps1
+
+It uses X11 and OpenGL 3.3 and no toolkit; on a Wayland desktop it runs through XWayland. To build it takes
+g++ or clang++ and the headers of X11, Xrandr and OpenGL (on Ubuntu `libx11-dev libxrandr-dev libgl-dev`).
+The Open and Save dialogs are `zenity` or `kdialog`, whichever is installed; without one, a file can
+still be named on the command line or dropped on the window. The size of text follows `Xft.dpi`, read at the start.
+The picture is the same as on Windows, but for a rounding of the colors that no eye can see.
+
+Under WSL it draws in software unless told to use the graphics card:
+
+    LD_LIBRARY_PATH=/usr/lib/wsl/lib GALLIUM_DRIVER=d3d12 ./build/linux/composer FILE
+
 | | |
 |---|---|
 | Drag, wheel, Shift+wheel | pan, zoom at the mouse, pan sideways |
@@ -57,7 +71,8 @@ which is compiled only when something in `src/` has changed. Each file includes 
 | `card.cpp`, `tips.cpp`, `details.cpp` | the card for a block, the smaller tooltips, the Details panel |
 | `app.cpp` | documents, the other panels, the frame |
 | `ui.cpp`, `draw.cpp`, `font.cpp`, `theme.cpp` | the immediate-mode core and what it draws with |
-| `render_d3d11.cpp`, `os_win32.cpp` | what a Linux port replaces |
+| `os_win32.cpp`, `os_linux.cpp` | the window, its input, files and other programs, behind `os.h` |
+| `render_d3d11.cpp`, `render_gl.cpp` | the two shapes everything is drawn with, behind `render.h` |
 
 Fonts: Roboto and Droid Sans (Apache 2.0), Cousine (SIL OFL 1.1). `third_party/stb_truetype.h`
 is Sean Barrett's (MIT or public domain).
@@ -244,7 +259,7 @@ Channels from the same place with the same unit share a plot, and all plots shar
 reads every one of them, a drag across a plot zooms all of them, a double click shows it all again. The
 curves have the rows that `every` in the `.sim` file asks for, and at most 100,000.
 
-The model is built with `sec`'s code generator and the C++ compiler of Visual Studio as a DLL with the C
+The model is built with `sec`'s code generator and the C++ compiler (Visual Studio, or on Linux g++ or clang++) as a library with the C
 interface of SPECIFICATION.md §14.2, in the folder for temporary files, and is taken away at the end. A
 second, hidden process of the composer loads it and runs it, so a model that crashes or never ends does not take unsaved work
 with it. The two talk over a pipe: the values go one way, with where to run to, and the rows come back. The recording and log files that the simulation names are not written. Text

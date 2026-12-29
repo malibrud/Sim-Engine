@@ -1,6 +1,6 @@
 #pragma once
 // What the program needs from the operating system. One implementation per platform:
-// os_win32.cpp now, an X11 one later. Paths and text are UTF-8 on this side of the line.
+// os_win32.cpp and os_linux.cpp. Paths and text are UTF-8 on this side of the line.
 #include "base.h"
 
 enum Key
@@ -57,8 +57,10 @@ bool   os_write_file( const char *path, const void *data, size_t n );
 bool   os_replace_file( const char *path, const void *data, size_t n );    // all of it or, on failure, none
 void   os_full_path( const char *path, char *out, int cap );               // absolute, with /
 void   os_exe_dir( char *out, int cap );
+void   os_make_dir( const char *path );
 bool   os_open_dialog( char *out, int cap );
 bool   os_save_dialog( const char *dir, const char *name, char *out, int cap, bool sim = false );      // asks before one that is there is replaced
+const char *os_dialog_missing();           // after one that was not answered: why there was none to answer, or null
 void   os_clipboard_get( Arena *a, Str *out );
 void   os_open_in_editor( const char *path );
 typedef void ThreadFn( void *arg );
@@ -68,8 +70,12 @@ void   os_fatal( const char *message );
 // Other programs, and models that have been built.
 #ifdef _WIN32
 #define OS_PLATFORM "windows"
+#define OS_LIBRARY  ".dll"
+#define OS_EXEC     ""
 #else
 #define OS_PLATFORM "linux"
+#define OS_LIBRARY  ".so"
+#define OS_EXEC     "exec "      // before the command of one program: in the shell's place, not under it
 #endif
 // Runs one in the folder `dir` with no window, handing over what it prints as it comes. Returns its
 // exit code, OS_NO_START, or OS_STOPPED once `*stop` is set, which ends it and what it started.
@@ -80,7 +86,12 @@ typedef void OutputFn( void *user, const char *p, int n );
 typedef Str  TellFn( void *user );
 int    os_run( const char *command, const char *dir, void *env, volatile bool *stop, OutputFn *fn, void *user, TellFn *tell = nullptr );
 int    os_input( char *out, int cap, bool wait );   // what this program is told: how many bytes, 0 for none yet, below 0 once there will be no more
+Str    os_quoted( Arena *a, const char *path );         // for a command
+const char *os_crash_name( int code );      // what os_run came back with, for a program that crashed
 void  *os_compiler();                       // the surroundings the C++ compiler wants; null when there is none. Slow the first time
+const char *os_compiler_missing();          // what to say then
+// Makes the library `out` of model.cpp and model_c.cpp, in the folder it is run in.
+Str    os_build_command( Arena *a, void *compiler, const char *flags, const Array<Str>& links, const char *out );
 void   os_exe_path( char *out, int cap );
 void   os_temp_dir( char *out, int cap );   // a folder of this process, made here
 void   os_temp_clean( const char *dir );    // takes it away, with the files in it

@@ -2,6 +2,7 @@
 // Tests for the parts that can be right or wrong without anyone looking: loading, layout, and
 // what a click does. The last group runs the real program in a hidden window with a mouse of
 // its own.
+#include <filesystem>
 #include "../code/app.cpp"
 
 static int g_checks, g_failed;
@@ -503,10 +504,23 @@ static char g_tmp[1024];
 // Every save gets the same time, the worst case for noticing one.
 static void same_time( const char *path )
 {
+#ifdef _WIN32
     HANDLE f = CreateFileA( path, FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr );
     FILETIME t = { 0, 31000000 };
     CHECK( SetFileTime( f, nullptr, nullptr, &t ), "set the time of %s", path );
     CloseHandle( f );
+#else
+    const timespec t[2] = { { 1700000000, 0 }, { 1700000000, 0 } };
+    CHECK( !utimensat( AT_FDCWD, path, t, 0 ), "set the time of %s", path );
+#endif
+}
+static void read_only( const char *path, bool on )
+{
+#ifdef _WIN32
+    SetFileAttributesA( path, on ? FILE_ATTRIBUTE_READONLY : FILE_ATTRIBUTE_NORMAL );
+#else
+    chmod( path, on ? 0444 : 0644 );
+#endif
 }
 
 // Units left out of the text, and what the wires say they are.
@@ -1023,10 +1037,10 @@ static void test_files()
         CHECK( file_step( f, true ) && str_eq( f->text, str( mine ? "theirs again" : "mine 2" ) ) && file_step( f, false ), "undo goes to the other: %s", f->text.p );
         CHECK( file_save( f ) == SAVE_OK && str_eq( text_on_disk( path ), f->text ), "and a save works again" );
     }
-    SetFileAttributesA( path, FILE_ATTRIBUTE_READONLY );
+    read_only( path, true );
     file_change( f, EDIT_MOVE, str( "five" ) );
     CHECK( file_save( f ) == SAVE_FAILED && file_dirty( f ), "a read-only file" );
-    SetFileAttributesA( path, FILE_ATTRIBUTE_NORMAL );
+    read_only( path, false );
     CHECK( file_save( f ) == SAVE_OK, "no longer" );
     CHECK( !file_open( "no/such/file.se" ), "no such file" );
 }
@@ -1958,11 +1972,11 @@ static void test_new()
     App *a = &g_app;
     char proj[1100], path[1200], made[1200], text[1200];
     snprintf( proj, sizeof proj, "%s/proj", g_tmp );
-    for ( const char *sub : { "", "/pkg", "/pkg/deep", "/bad-name" } ) { snprintf( path, sizeof path, "%s%s", proj, sub ); CreateDirectoryA( path, nullptr ); }
+    for ( const char *sub : { "", "/pkg", "/pkg/deep", "/bad-name" } ) { snprintf( path, sizeof path, "%s%s", proj, sub ); os_make_dir( path ); }
     snprintf( path, sizeof path, "%s/elsewhere", g_tmp );
-    CreateDirectoryA( path, nullptr );
+    os_make_dir( path );
     snprintf( made, sizeof made, "%s/pkg/Made.se", proj );
-    DeleteFileA( made );
+    remove( made );
     snprintf( path, sizeof path, "%s/pkg/Part.se", proj );
     write_text( path, "package pkg;\nnode Part {\n    inputs { u: double(m); }\n    outputs { y: double(m); }\n    output() { out.y = in.u; }\n}\n" );
     doc_open( path, false );
@@ -2077,7 +2091,7 @@ static void test_new()
     CHECK( a->closing && !a->quit, "it is not lost" );
     a->closing = false;
     snprintf( text, sizeof text, "%s/elsewhere/Alone.se", g_tmp );
-    DeleteFileA( text );
+    remove( text );
     save_to( text );
     CHECK( !a->file->untitled && strstr( a->file->text.p, "package tmp.elsewhere;" ) && !a->doc->errors, "%s\n%s", a->notice, a->doc->log.p );
 }
@@ -2120,7 +2134,8 @@ static void test_blocks()
     app_frame();
     CHECK( a->peek && !strcmp( a->peek->self.name.p, "Integrator" ) && a->peek->self.in.count && a->peek->self.states.count, "read about" );
     CHECK( !strcmp( a->doc->name.p, "Blocks" ) && !a->loading && g_canvas.sel_item < 0, "with the drawing as it was" );
-    CHECK( a->peek->load_ms < 30, "at once: %g ms", a->peek->load_ms );
+    // More on Linux, where the files may be on a Windows disk, as they are under WSL.
+    CHECK( a->peek->load_ms < ( strcmp( OS_PLATFORM, "linux" ) ? 30 : 120 ), "at once: %g ms", a->peek->load_ms );
     settle();
     picture( "peek" );
     click( item_at( "one" ) );
@@ -2361,7 +2376,7 @@ static void test_blocks()
     enter();
     CHECK( strstr( a->notice, "Outer has Empty inside it" ) && !strstr( a->file->text.p, "Outer" ), "%s\n%s", a->notice, a->file->text.p );
     a->notice[0] = 0;
-    DeleteFileA( path );
+    remove( path );
 }
 // Groups by hand: around what is selected, their titles, and away again.
 static void test_groups()
@@ -2992,20 +3007,19 @@ static void test_editing()
     for ( int p = 0; p < PANEL_COUNT; ++p ) { a->panels[p].side = (Side)p; a->panels[p].open = p != PANEL_LOG; }
     char dir[1100], path[1200], from[1200];
     snprintf( dir, sizeof dir, "%s/washout", g_tmp );
-    CreateDirectoryA( dir, nullptr );
+    os_make_dir( dir );
     // A copy of the whole package, so that nothing here can reach the real one.
-    WIN32_FIND_DATAA found;
-    snprintf( from, sizeof from, "%s/examples/washout/*.se", g_repo );
-    HANDLE h = FindFirstFileA( from, &found );
-    do
+    for ( const auto& e : std::filesystem::directory_iterator( str_fmt( ui_arena(), "%s/examples/washout", g_repo ).p ) )
     {
-        snprintf( from, sizeof from, "%s/examples/washout/%s", g_repo, found.cFileName );
-        snprintf( path, sizeof path, "%s/%s", dir, found.cFileName );
-        SetFileAttributesA( path, FILE_ATTRIBUTE_NORMAL );
-        CHECK( CopyFileA( from, path, FALSE ), "%s", path );
+        if ( e.path().extension() != ".se" ) continue;
+        snprintf( from, sizeof from, "%s", e.path().string().c_str() );
+        snprintf( path, sizeof path, "%s/%s", dir, e.path().filename().string().c_str() );
+        read_only( path, false );
+        Arena own = {};
+        Str text;
+        CHECK( os_read_file( &own, from, &text ) && os_write_file( path, text.p, text.n ), "%s", path );
+        arena_free( &own );
     }
-    while ( FindNextFileA( h, &found ) );
-    FindClose( h );
     snprintf( path, sizeof path, "%s/Classical.se", dir );
     static Arena keep;
     const Str original = text_unplaced( &keep, path, str( "Classical" ) );
@@ -3637,15 +3651,15 @@ static void test_simulate_new()
     App *a = &g_app;
     char dir[1100], leaf[1200], top[1200], saved[1200];
     snprintf( dir, sizeof dir, "%s/trouble", g_tmp );
-    CreateDirectoryA( dir, nullptr );
+    os_make_dir( dir );
     snprintf( leaf, sizeof leaf, "%s/Bad.se", dir );
     snprintf( top, sizeof top, "%s/Top.se", dir );
     snprintf( saved, sizeof saved, "%s/Mine.sim", dir );
     for ( const char *name : { "Mine.sim", "Mine.settings", "Top.settings", "Top.sim" } ) { char p[1200]; snprintf( p, sizeof p, "%s/%s", dir, name ); remove( p ); }
-    // With a library of Windows, and a name for its own compiler line.
+    // With a library of the system's, and a name for its own compiler line.
     char package[1200];
     snprintf( package, sizeof package, "%s/package.se", dir );
-    write_text( package, "package trouble;\n\nbuild {\n    link \"winmm\" when windows;\n    define \"TROUBLE_DT=0.001\";\n}\n\ndeclarations {\n    extern \"C\" __declspec(dllimport) unsigned long __stdcall timeGetTime();\n}\n" );
+    write_text( package, "package trouble;\n\nbuild {\n    link \"winmm\" when windows;\n    link \"m\" when linux;\n    define \"TROUBLE_DT=0.001\";\n}\n\ndeclarations {\n    #ifdef _WIN32\n    extern \"C\" __declspec(dllimport) unsigned long __stdcall timeGetTime();\n    #else\n    #include <math.h>\n    inline unsigned long timeGetTime() { volatile double x = 4; return (unsigned long)cbrt(x) + 1; }\n    #endif\n}\n" );
     write_text( leaf, "package trouble;\n\nnode Bad {\n    settings { gain: double(-) = 1; mode: double(-) = 0; }\n    outputs { y: double(-); }\n    states { discrete x: double(-) = 0; }\n    output() { out.y = state.x; }\n    next() {\n        next.x = state.x + (timeGetTime() == 1 ? 0 : param.gain) * TROUBLE_DT;\n"
                       "        if (param.mode == 1 && state.x > 0.5) { volatile int *p = nullptr; *p = 1; }\n        if (param.mode == 2 && state.x > 0.5) sim.abort(\"enough\");\n        if (param.mode == 3) for (volatile int i = 0;; i = i + 1) {}\n    }\n}\n" );
     write_text( top, "package trouble;\n\nnode Top {\n    outputs { y: double(-); }\n    structure {\n        node b: Bad {};\n        b.y --> self.y;\n    }\n}\n" );
@@ -3724,9 +3738,9 @@ int main( int argc, char **argv )
     const char *part = argc > 2 ? argv[2] : "";
     auto runs = [&]( const char *name ) { return !*part || !strcmp( part, name ); };
     os_exe_dir( g_tmp, sizeof g_tmp );
-    if ( *part && strcmp( part, "model" ) ) { strcat( g_tmp, "/" ); strcat( g_tmp, part ); CreateDirectoryA( g_tmp, nullptr ); }
+    if ( *part && strcmp( part, "model" ) ) { strcat( g_tmp, "/" ); strcat( g_tmp, part ); os_make_dir( g_tmp ); }
     strcat( g_tmp, "/tmp" );                // the package of what is in it
-    CreateDirectoryA( g_tmp, nullptr );
+    os_make_dir( g_tmp );
     if ( runs( "model" ) )
     {
         RUN( test_theme );

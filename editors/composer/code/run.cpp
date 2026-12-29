@@ -310,13 +310,12 @@ static void receive( void *user, const char *p, int n )
 static bool compile( const BuildNeeds& needs, int number, Str *why, Arena *a )
 {
     void *env = os_compiler();
-    if ( !env ) { *why = str( "To run a model the composer needs a C++ compiler: Visual Studio with \"Desktop development with C++\"." ); return false; }
-    Str flags = {}, links = {};
-    for ( int i = 0; i < needs.flags.count; ++i ) flags = str_fmt( a, "%s %s", flags.n ? flags.p : "", needs.flags[i].p );
-    for ( int i = 0; i < needs.links.count; ++i ) links = str_fmt( a, "%s %s.lib", links.n ? links.p : "", needs.links[i].p );
-    // /O1: a third of the time of a run without it, for half a second more here.
-    const Str command = str_fmt( a, "cmd /d /s /c \"cl /nologo /std:c++20 /EHsc /permissive- /utf-8 /MD /O1 /MP /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /LD /DSE_BUILD_DLL%s model.cpp model_c.cpp /Fe:model%d.dll /link /INCREMENTAL:NO%s\"",
-                                 flags.n ? flags.p : "", number, links.n ? links.p : "" );
+    if ( !env ) { *why = str( os_compiler_missing() ); return false; }
+    Str flags = str( "" );
+    for ( int i = 0; i < needs.flags.count; ++i ) flags = str_fmt( a, "%s %s", flags.p, needs.flags[i].p );
+    char out[64];
+    snprintf( out, sizeof out, "model%d" OS_LIBRARY, number );
+    const Str command = os_build_command( a, env, flags.p, needs.links, out );
     Gather said = {};
     const int code = os_run( command.p, g_run.dir, env, &g_run.quit, gather, &said );
     push( &said.arena, &said.all, (char)0 );
@@ -366,7 +365,7 @@ static void runner_thread( void *arg )
             for ( int i = 1; built && i < r->number; ++i )
             {
                 char old[1200];
-                snprintf( old, sizeof old, "%s/model%d.dll", r->dir, i );
+                snprintf( old, sizeof old, "%s/model%d" OS_LIBRARY, r->dir, i );
                 remove( old );
             }
             d->build_took = os_time() - t0;
@@ -381,7 +380,7 @@ static void runner_thread( void *arg )
             snprintf( dir, sizeof dir, "%s", job->sim );
             if ( char *slash = strrchr( dir, '/' ) ) *slash = 0;
             // The folder of an untitled one may not be there, and it reads nothing from it then.
-            const Str command = str_fmt( &job->arena, "\"%s\" --run-model \"%s/model%d.dll\"", exe, r->dir, r->number );
+            const Str command = str_fmt( &job->arena, OS_EXEC "%s --run-model %s", os_quoted( &job->arena, exe ).p, os_quoted( &job->arena, str_fmt( &job->arena, "%s/model%d" OS_LIBRARY, r->dir, r->number ).p ).p );
             Receive in = { d };
             in.since = t1;
             in.orders = keep;
@@ -396,7 +395,7 @@ static void runner_thread( void *arg )
             shown = in.shown;
             d->took = os_time() - t1 - in.waited;
             r->paused = false;
-            if ( code && !stopped && !d->failed.n ) d->failed = str_fmt( &d->arena, code == OS_NO_START ? "The run could not be started." : "The model crashed at %.6g s (0x%08x).", d->rows * d->dt, (unsigned)code );
+            if ( code && !stopped && !d->failed.n ) d->failed = str_fmt( &d->arena, code == OS_NO_START ? "The run could not be started." : "The model crashed at %.6g s (%s).", d->rows * d->dt, os_crash_name( code ) );
             // One that you stopped is not begun again by itself. One that a change stopped is.
             if ( !stopped || !r->drop ) r->ran = orders;
         }

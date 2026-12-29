@@ -607,8 +607,8 @@ static SimCheck *sim_check( const char *path, const char *stdlib, Array<WorkText
     {
         if ( !b.when.empty() && b.when != OS_PLATFORM ) continue;
         if ( b.primitive == "link" )             push( &needs->arena, &needs->links, put( &needs->arena, b.argument ) );
-        else if ( b.primitive == "include_dir" ) push( &needs->arena, &needs->flags, put( &needs->arena, "/I\"" + b.argument + "\"" ) );
-        else if ( b.primitive == "define" )      push( &needs->arena, &needs->flags, put( &needs->arena, "/D" + b.argument ) );
+        else if ( b.primitive == "include_dir" ) push( &needs->arena, &needs->flags, str_fmt( &needs->arena, "-I%s", os_quoted( &needs->arena, b.argument.c_str() ).p ) );
+        else if ( b.primitive == "define" )      push( &needs->arena, &needs->flags, put( &needs->arena, "-D" + b.argument ) );
         else if ( b.primitive == "cflag" )       push( &needs->arena, &needs->flags, put( &needs->arena, b.argument ) );
     }
     return out;

@@ -257,7 +257,7 @@ static bool save_sim_first( WorkFile *f )
     auto refuse = [&]( Str why ) { snprintf( a->notice, sizeof a->notice, "%s Not saved.", why.p ); return false; };
     if ( f == g_sim.file && !g_sim.view.root.n ) return refuse( str( "The simulation has no node to run." ) );
     if ( f == g_sim.file && g_sim.view.root.n > 9 && !memcmp( g_sim.view.root.p, "untitled.", 9 ) ) return refuse( str( "Save the model first: the simulation names it." ) );
-    if ( !os_save_dialog( f->beside.p, stem_of( f->path ).p, picked, sizeof picked, true ) ) return false;
+    if ( !os_save_dialog( f->beside.p, stem_of( f->path ).p, picked, sizeof picked, true ) ) return dialog_refused();
     os_full_path( picked, path, sizeof path );
     const size_t n = strlen( path );
     const Str name = stem_of( str( path ) );

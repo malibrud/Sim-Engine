@@ -4,11 +4,20 @@
 #include "os.h"
 #include "render.h"
 
+#ifdef _MSC_VER
 #pragma warning( push, 0 )
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
 #include "../third_party/stb_truetype.h"
+#ifdef _MSC_VER
 #pragma warning( pop )
+#else
+#pragma GCC diagnostic pop
+#endif
 
 enum FontId { FONT_UI, FONT_BOLD, FONT_MONO, FONT_COUNT };
 

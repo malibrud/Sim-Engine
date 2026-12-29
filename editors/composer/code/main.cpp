@@ -52,7 +52,7 @@ int main( int argc, char **argv )
     if ( library )    a->show_library = true;
 
     if ( !os_window_open( "Composer", w, h, !script, app_frame ) ) os_fatal( "cannot open a window" );
-    if ( !r_init( os_window_handle() ) ) os_fatal( "cannot start Direct3D 11" );
+    if ( !r_init( os_window_handle() ) ) os_fatal( "cannot start " R_NAME );
     theme_load( a->theme_name, true );
     if ( file ) doc_open( file, false );
     else doc_start();

@@ -148,6 +148,14 @@ inline Str str_fmt( Arena *a, const char *fmt, ... )
     va_end( vb );
     return { q, n };
 }
+// Into an array, cut to what fits. Unlike snprintf it may be given a part of that same array.
+template<int N> void copy_text( char ( &to )[N], const char *from )
+{
+    size_t n = from ? strlen( from ) : 0;
+    n = min_of( n, (size_t)N - 1 );
+    if ( n ) memmove( to, from, n );
+    to[n] = 0;
+}
 inline int lower_of( int c ) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 inline bool str_has_nocase( Str s, Str part )
 {

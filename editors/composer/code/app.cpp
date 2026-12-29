@@ -86,6 +86,13 @@ struct App
 };
 static App g_app;
 
+// No file was picked: it was cancelled, or there was no dialog to pick one in.
+static bool dialog_refused()
+{
+    if ( const char *why = os_dialog_missing() ) snprintf( g_app.notice, sizeof g_app.notice, "%s", why );
+    return false;
+}
+
 // The open simulation: its two files, what they say, and what came of them. sim_panel.cpp has the rest.
 struct SimState
 {
@@ -136,7 +143,7 @@ static void theme_load( const char *name, bool quiet )
     snprintf( path, sizeof path, "%s/%s.theme", a->themes_dir, name );
     Str text;
     a->theme_time = os_file_stamp( path );
-    snprintf( a->theme_name, sizeof a->theme_name, "%s", name );
+    copy_text( a->theme_name, name );
     if ( !os_read_file( ui_arena(), path, &text ) ) { app_log( 1, "theme: cannot read %s", path ); return; }
     Theme t;
     char bad[256] = "";
@@ -177,7 +184,7 @@ static void state_load()
         int i, x, y;
         float f[3];
         char name[64];
-        if ( sscanf( p, "theme %63s", name ) == 1 ) snprintf( a->theme_name, sizeof a->theme_name, "%s", name );
+        if ( sscanf( p, "theme %63s", name ) == 1 ) copy_text( a->theme_name, name );
         if ( sscanf( p, "wires %d", &i ) == 1 ) g_canvas.wire_style = clamp_of( i, 0, WIRE_STYLES - 1 );
         if ( sscanf( p, "grid %d", &i ) == 1 )  g_canvas.grid_style = clamp_of( i, 0, GRID_STYLES - 1 );
         if ( sscanf( p, "hints %d", &i ) == 1 ) g_canvas.hints = i != 0;
@@ -206,7 +213,7 @@ static void doc_request( const char *path )
 {
     App *a = &g_app;
     if ( canvas_wiring() ) canvas_let_go();         // its ports are the old drawing's
-    if ( a->loading ) { snprintf( a->wanted, sizeof a->wanted, "%s", path ); return; }
+    if ( a->loading ) { copy_text( a->wanted, path ); return; }
     a->loading = true;
     a->wanted[0] = 0;
     a->file = file_open( path );
@@ -220,7 +227,7 @@ static void begin_peek( const char *path )
 {
     App *a = &g_app;
     canvas_clear_selection();
-    snprintf( a->peek_path, sizeof a->peek_path, "%s", path );
+    copy_text( a->peek_path, path );
     a->peek_due = true;
     a->panels[PANEL_DETAILS].open = true;           // or the click would do nothing to be seen
 }
@@ -256,8 +263,8 @@ static void doc_open( const char *path_in, bool remember, const char *inside = "
         snprintf( v->inside, sizeof v->inside, "%s", a->inside );
         v->cam = g_canvas.to;
     }
-    snprintf( a->path, sizeof a->path, "%s", path );
-    snprintf( a->inside, sizeof a->inside, "%s", inside );
+    copy_text( a->path, path );
+    copy_text( a->inside, inside );
     a->keep_view = false;
     doc_request( path );
 }
@@ -640,7 +647,7 @@ static bool still_reads( Str text ) { const App *a = &g_app; return doc_errors( 
 // when its type or value is no good.
 static bool write_member( NewMember m, int lifted, bool name_next )
 {
-    snprintf( m.value, sizeof m.value, "%s", value_typed( m.value ).p );
+    copy_text( m.value, value_typed( m.value ).p );
     App *a = &g_app;
     const Doc *d = a->doc;
     Arena *keep = &a->file->arena;
@@ -676,9 +683,9 @@ static void begin_adding( ItemKind kind, const char *name, const char *far_end, 
 {
     App *a = &g_app;
     a->fresh = { kind };
-    snprintf( a->fresh.name, sizeof a->fresh.name, "%s", name );
-    snprintf( a->fresh.far_end, sizeof a->fresh.far_end, "%s", far_end );
-    snprintf( a->fresh.value, sizeof a->fresh.value, "%s", value );
+    copy_text( a->fresh.name, name );
+    copy_text( a->fresh.far_end, far_end );
+    copy_text( a->fresh.value, value );
     a->fresh.sets = sets;
     a->adding = true;
     a->add_bad = false;
@@ -1097,7 +1104,7 @@ static bool save_first( WorkFile *f )
     char picked[1024], path[1024], old[1024];
     const Str was = stem_of( f->path );
     const Str was_node = str_fmt( ui_arena(), "untitled.%s", was.p );
-    if ( !os_save_dialog( f->beside.p, was.p, picked, sizeof picked ) ) return false;
+    if ( !os_save_dialog( f->beside.p, was.p, picked, sizeof picked ) ) return dialog_refused();
     os_full_path( picked, path, sizeof path );
     const Str name = stem_of( str( path ) );
     auto refuse = [&]( Str why ) { snprintf( a->notice, sizeof a->notice, "%s Not saved.", why.p ); return false; };
@@ -1147,7 +1154,7 @@ static bool save_first( WorkFile *f )
         a->doc->name = str_copy( &f->arena, name.p, name.n );
         a->doc->untitled = false;
     }
-    if ( os_same_path( a->path, old ) ) snprintf( a->path, sizeof a->path, "%s", path );
+    if ( os_same_path( a->path, old ) ) copy_text( a->path, path );
     sim_renamed( was_node, str_fmt( ui_arena(), "%s.%s", package.p, name.p ), f );
     doc_request( a->path );                 // the list of nodes has one more, whichever is open
     return true;
@@ -1794,7 +1801,7 @@ static void toolbar()
     ui_space( S( 6 ) );
     char path[1024];
     if ( ui_button( "New", "Ctrl+N: an empty composite. It gets its name and folder when it is first saved" ) ) doc_new();
-    if ( ui_button( "Open", "Ctrl+O, or drop a .se file on the window" ) && os_open_dialog( path, sizeof path ) ) doc_open( path, true );
+    if ( ui_button( "Open", "Ctrl+O, or drop a .se file on the window" ) && ( os_open_dialog( path, sizeof path ) || dialog_refused() ) ) doc_open( path, true );
     if ( ui_button( "Back", "Alt+Left or Backspace", false, a->back_count > 0 ) ) go_back();
     ui_space( S( 10 ) );
     if ( a->doc )
@@ -1941,7 +1948,7 @@ static void hotkeys()
             if ( e->key == 'S' && a->giving && write_value() ) { a->giving = false; g_ui.focus = 0; }
             if ( e->key == 'S' && a->naming && !name_taken() && !name_wrong() ) { a->naming = false; g_ui.focus = 0; write_name(); }
             if ( e->key == 'N' && !canvas_busy() ) doc_new();
-            if ( e->key == 'O' && os_open_dialog( path, sizeof path ) ) doc_open( path, true );
+            if ( e->key == 'O' && ( os_open_dialog( path, sizeof path ) || dialog_refused() ) ) doc_open( path, true );
             if ( e->key == 'S' ) save_all();
             if ( e->key == 'R' && !canvas_busy() ) sim_run();
             if ( e->key == 'Z' ) history( !( e->mods & MOD_SHIFT ) );
@@ -1961,7 +1968,8 @@ static void hotkeys()
             case 'T': theme_load( strcmp( a->theme_name, "dark" ) ? "dark" : "light", true ); state_save(); break;
             case KEY_F2:
                 if ( a->doc && can_add() && !canvas_busy() && g_canvas.sel_group >= 0 ) begin_title( g_canvas.sel_group );
-                if ( a->doc && can_add() && !canvas_busy() && g_canvas.sel_item >= 0 && a->doc->items[g_canvas.sel_item].kind != ITEM_VALUE ) begin_naming( g_canvas.sel_item ); break;
+                if ( a->doc && can_add() && !canvas_busy() && g_canvas.sel_item >= 0 && a->doc->items[g_canvas.sel_item].kind != ITEM_VALUE ) begin_naming( g_canvas.sel_item );
+                break;
             case KEY_ESC:
                 if ( a->holding ) { a->holding = false; a->held_spent = true; }
                 else if ( canvas_busy() ) { bool moving = canvas_moving(); canvas_let_go(); if ( moving ) doc_request( a->path ); }
@@ -2060,12 +2068,20 @@ static bool app_init()
 {
     App *a = &g_app;
     char dir[1024], path[1200];
+    // The program is in a folder of the build's, somewhere under the one with its fonts and themes.
     os_exe_dir( dir, sizeof dir );
-    snprintf( a->themes_dir, sizeof a->themes_dir, "%s/../themes", dir );
+    for ( char *p = dir; p; )
+    {
+        snprintf( path, sizeof path, "%s/fonts/DroidSans.ttf", dir );
+        if ( os_file_stamp( path ) ) break;
+        p = strrchr( dir, '/' );
+        if ( p ) *p = 0;
+    }
+    snprintf( a->themes_dir, sizeof a->themes_dir, "%s/themes", dir );
     const char *names[FONT_COUNT] = { "DroidSans.ttf", "Roboto-Medium.ttf", "Cousine-Regular.ttf" };
     for ( int i = 0; i < FONT_COUNT; ++i )
     {
-        snprintf( path, sizeof path, "%s/../fonts/%s", dir, names[i] );
+        snprintf( path, sizeof path, "%s/fonts/%s", dir, names[i] );
         if ( !font_load( (FontId)i, path ) ) { fprintf( stderr, "composer: cannot load %s\n", path ); return false; }
     }
     // The toolchain's stdlib: the first `stdlib/se` at or above the program.

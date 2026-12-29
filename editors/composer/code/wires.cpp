@@ -196,7 +196,7 @@ static void add_dots( Canvas *c, const Doc *d, int net, NetWires nets )
         for ( int g = 0; g < d->groups.count; ++g )
         {
             const Wire& x = d->wires[w - 1];
-            V2 at;
+            V2 at = {};
             if ( in_group( d, x.src, g ) != in_group( d, x.dst, g ) && edge_crossings( c->paths[w - 1].whole.pts, group_rect( d->groups[g] ), &at ) ) add( at, g );
         }
 }

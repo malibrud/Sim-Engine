@@ -311,6 +311,7 @@ void os_full_path( const char *path, char *out, int cap )
     to_utf8( full, out, cap );
     for ( char *c = out; *c; ++c ) if ( *c == '\\' ) *c = '/';
 }
+void os_make_dir( const char *path ) { wchar_t w[1024]; to_wide( path, w, 1024 ); CreateDirectoryW( w, nullptr ); }
 void os_exe_dir( char *out, int cap )
 {
     wchar_t w[1024];
@@ -363,6 +364,7 @@ bool os_save_dialog( const char *dir, const char *name, char *out, int cap, bool
     to_utf8( path, out, cap );
     return true;
 }
+const char *os_dialog_missing() { return nullptr; }
 void os_clipboard_get( Arena *a, Str *out )
 {
     *out = {};
@@ -464,6 +466,8 @@ int os_run( const char *command, const char *dir, void *env, volatile bool *stop
     CloseHandle( job );
     return stopped ? OS_STOPPED : (int)code;
 }
+Str os_quoted( Arena *a, const char *path ) { return str_fmt( a, "\"%s\"", path ); }
+const char *os_crash_name( int code ) { static char s[16]; snprintf( s, sizeof s, "0x%08x", (unsigned)code ); return s; }
 struct Gather { Arena arena; Array<char> all; };
 static void gather( void *user, const char *p, int n ) { Gather *g = (Gather *)user; for ( int i = 0; i < n; ++i ) push( &g->arena, &g->all, p[i] ); }
 void *os_compiler()
@@ -512,6 +516,14 @@ void *os_compiler()
     arena_free( &where.arena );
     arena_free( &vars.arena );
     return found;
+}
+const char *os_compiler_missing() { return "To run a model the composer needs a C++ compiler: Visual Studio with \"Desktop development with C++\"."; }
+Str os_build_command( Arena *a, void *, const char *flags, const Array<Str>& links, const char *out )
+{
+    Str libs = str( "" );
+    for ( int i = 0; i < links.count; ++i ) libs = str_fmt( a, "%s %s.lib", libs.p, links[i].p );
+    // /O1: a third of the time of a run without it, for half a second more here.
+    return str_fmt( a, "cmd /d /s /c \"cl /nologo /std:c++20 /EHsc /permissive- /utf-8 /MD /O1 /MP /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /LD /DSE_BUILD_DLL%s model.cpp model_c.cpp /Fe:%s /link /INCREMENTAL:NO%s\"", flags, out, libs.p );
 }
 void os_exe_path( char *out, int cap )
 {

@@ -28,6 +28,11 @@ struct R_Frame
     R_Run  *runs;   int run_count;
 };
 
+#ifdef _WIN32
+#define R_NAME "Direct3D 11"
+#else
+#define R_NAME "OpenGL 3.3"
+#endif
 enum { ATLAS_SIZE = 2048 };
 bool r_init( void *window );
 bool r_wait();                          // blocks until the display wants another frame; false if it already did
