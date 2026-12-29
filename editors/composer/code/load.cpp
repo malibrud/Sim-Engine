@@ -5,6 +5,7 @@
 #include "graph.h"
 #include "prose.cpp"
 #include "os.h"
+#include "roots.cpp"
 #include "scan.cpp"
 
 #include <algorithm>
@@ -1061,20 +1062,25 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
     sort_kinds( L );
 }
 
-// Every node under a root, for the browser panel.
-static void catalog( Doc *d, const string& dir, bool library, const Array<WorkText>& copies )
+// Every node under a root, for the browser panel. What is under another root inside it is that one's.
+static void catalog( Doc *d, const string& dir, const std::vector<string>& roots, bool library, const Array<WorkText>& copies )
 {
+    auto of_another = [&]( const string& path )
+    {
+        for ( const string& r : roots ) if ( is_inside( r, dir ) && ( path == r || is_inside( path, r ) ) ) return true;
+        return false;
+    };
     std::error_code ec;
     std::vector<string> files;
     for ( fs::recursive_directory_iterator it( fs::u8path( dir ), fs::directory_options::skip_permission_denied, ec ), end; it != end && !ec; it.increment( ec ) )
     {
         string name = it->path().filename().u8string();
-        if ( it->is_directory( ec ) && ( name == ".git" || name == "build" || name == "out" ) ) { it.disable_recursion_pending(); continue; }
+        if ( it->is_directory( ec ) && ( name == ".git" || name == "build" || name == "out" || of_another( it->path().generic_u8string() ) ) ) { it.disable_recursion_pending(); continue; }
         if ( it->path().extension() == ".se" && name != "package.se" ) files.push_back( it->path().generic_u8string() );
         if ( files.size() > 5000 ) break;
     }
     for ( int i = 0; i < copies.count; ++i )            // and those that have no file yet
-        if ( const string path = copies[i].path.p; copies[i].unwritten && fs::u8path( path ).extension() == ".se" && !path.compare( 0, dir.size() + 1, dir + "/" ) && std::find( files.begin(), files.end(), path ) == files.end() ) files.push_back( path );
+        if ( const string path = copies[i].path.p; copies[i].unwritten && fs::u8path( path ).extension() == ".se" && is_inside( path, dir ) && !of_another( path ) && std::find( files.begin(), files.end(), path ) == files.end() ) files.push_back( path );
     std::sort( files.begin(), files.end() );
     std::ostringstream sink;
     for ( const string& path : files )
@@ -1107,15 +1113,32 @@ static void catalog( Doc *d, const string& dir, bool library, const Array<WorkTe
 }
 }  // namespace load
 
-// The package path is the directory path (2.1), so the root is that many levels up.
-static std::vector<std::string> roots_of( const std::filesystem::path& file, const se::ast::ModelFile& parsed, const char *stdlib )
+// Where the node in `file` is looked for with all it uses, its own root first. The package path is
+// the directory path (2.1), so that is as many levels up. Its own is there even when `se.roots`
+// leaves it out, which `listed` then says, for the drawing to be of something.
+static std::vector<std::string> roots_of( const std::filesystem::path& file, const se::ast::ModelFile& parsed, const char *stdlib, RootList *listed = nullptr )
 {
     using namespace load;
     std::error_code ec;
     fs::path root = file.parent_path();
     for ( size_t i = 0; i < parsed.package.segs.size(); ++i ) root = root.parent_path();
-    std::vector<string> roots = { root.generic_u8string() };
-    if ( stdlib && *stdlib && fs::weakly_canonical( fs::u8path( stdlib ), ec ) != fs::weakly_canonical( root, ec ) ) roots.push_back( stdlib );
+    const string own = root.generic_u8string(), lib = stdlib ? stdlib : "";
+    std::vector<string> roots = { own };
+    bool frozen = false;                    // then it has a library of its own
+    // The library stands by itself, and so does a new node that is in no project.
+    if ( !same_dir( own, lib ) && fs::is_directory( root, ec ) )
+    {
+        RootList list = roots_near( file.parent_path().generic_u8string() );
+        for ( const string& dir : list.dirs ) add_root( &roots, dir );
+        if ( !list.dirs.empty() && std::none_of( list.dirs.begin(), list.dirs.end(), [&]( const string& dir ) { return same_dir( dir, own ); } ) )
+        {
+            const string line = root.lexically_relative( fs::u8path( list.file ).parent_path() ).generic_u8string();
+            list.wrong += ( list.wrong.empty() ? "" : "; " ) + ( "it leaves out this model's own folder, so sec won't find its nodes. Add a line with \"" + ( line.empty() ? own : line ) + "\"" );
+        }
+        frozen = list.frozen;
+        if ( listed ) *listed = list;
+    }
+    if ( !lib.empty() && !frozen ) add_root( &roots, lib );
     return roots;
 }
 
@@ -1384,6 +1407,7 @@ Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies, 
     string path = file.generic_u8string(), stem = file.stem().u8string();
     d->path = keep( d, path );
     d->name = keep( d, stem );
+    d->roots_stamp = roots_near( file.parent_path().generic_u8string() ).stamp;
 
     std::ostringstream log;
     se::Diagnostics diag( log, false, 50 );
@@ -1411,9 +1435,13 @@ Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies, 
     string package = parsed->package.str();
     d->package = keep( d, package );
 
-    std::vector<string> roots = roots_of( file, *parsed, stdlib );
+    RootList listed;
+    std::vector<string> roots = roots_of( file, *parsed, stdlib, &listed );
     d->root = keep( d, roots[0] );
-    d->library = roots[0] == stdlib || ( stdlib && *stdlib && fs::weakly_canonical( fs::u8path( stdlib ), ec ) == fs::weakly_canonical( fs::u8path( roots[0] ), ec ) );
+    d->frozen = listed.frozen;
+    d->library = ( stdlib && same_dir( roots[0], stdlib ) ) || std::count( listed.copies.begin(), listed.copies.end(), roots[0] );
+    if ( !listed.wrong.empty() ) d->roots_wrong = keep( d, string( listed.frozen ? "In se.frozen: " : "In se.roots: " ) + listed.wrong + "." );
+    else if ( string say = listed.warning; !say.empty() ) { say[0] = 'T'; d->roots_wrong = keep( d, say + "." ); }
 
     if ( !d->unreadable )
     {
@@ -1455,7 +1483,7 @@ Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies, 
     }
     d->errors   = diag.error_count();
     d->warnings = diag.warning_count();
-    for ( size_t i = 0; !about && i < roots.size(); ++i ) catalog( d, roots[i], i > 0 || roots[i] == stdlib, copies );
+    for ( size_t i = 0; !about && i < roots.size(); ++i ) catalog( d, roots[i], roots, ( stdlib && same_dir( roots[i], stdlib ) ) || ( std::count( listed.copies.begin(), listed.copies.end(), roots[i] ) && is_stdlib( roots[i] ) ), copies );
     d->log = keep( d, log.str() );
     double t1 = os_time();
     if ( !about ) doc_layout( d );

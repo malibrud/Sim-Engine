@@ -677,6 +677,77 @@ Check-Roots 'a missing directory in se.roots is a driver error' "../../../tests/
     'se.roots:2: no such directory `nope`' @()
 Check-Roots '--no-default-roots reads neither' $rtLib 1 'SE0304' @('--no-default-roots')
 
+#  Frozen projects (SPEC 2.1a). The project's library is a copy of
+#  tests/emit/lib that the cases may change and take away: a frozen project
+#  must build without it and without the toolchain's stdlib.
+$fzProj  = Join-Path $rtBase 'proj'
+$fzNodes = Join-Path $rtBase 'nodes'
+$fzCopy  = Join-Path $fzProj 'frozen\nodes'
+Copy-Item -Recurse (Join-Path $root 'tests\emit\lib') $fzNodes
+New-Item -ItemType Directory -Force (Join-Path $fzNodes 'build'), (Join-Path $fzNodes '.git') | Out-Null
+[IO.File]::WriteAllText((Join-Path $fzNodes 'build\big.obj'), 'x')
+[IO.File]::WriteAllText((Join-Path $fzNodes '.git\config'), 'x')
+[IO.File]::WriteAllText((Join-Path $fzNodes 'se.roots'), "nowhere`n")
+$fzList = ".`n../nodes   # mine`n"
+
+# One claim about a command on the project: exit code, a fragment of what it
+# says, and a condition on what is there afterwards.
+function Check-Freeze($label, $wantCode, $wantText, [string[]]$options, [scriptblock]$also = { $true }) {
+    $ErrorActionPreference = 'Continue'
+    $text = (& $sec --no-color @options 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    $code = $LASTEXITCODE
+    if ($code -eq $wantCode -and $text.Contains($wantText) -and (& $also)) {
+        Write-Host "ok   freeze: $label" -ForegroundColor Green
+        $script:pass++
+    } else {
+        Write-Host "FAIL freeze: $label : expected exit $wantCode and ``$wantText``, got exit $code" `
+            -ForegroundColor Red
+        Write-Host $text
+        $script:fail++
+    }
+}
+$fzEmit = @('--quiet', '--emit', '-o', $rtOut, $rtSim)
+$fzFile = Join-Path $fzProj 'se.frozen'
+[IO.File]::WriteAllText($rtRoots, $fzList)
+
+Check-Freeze '--version' 0 'sec 0.' @('--version')
+Check-Freeze 'not frozen yet' 2 'not frozen' @('--unfreeze', $rtSim)
+Check-Freeze 'copies the libraries' 0 'frozen/stdlib from' @('--freeze', $rtSim) {
+    (Test-Path "$fzProj\frozen\stdlib\se\math\Sum.se") -and (Test-Path $fzFile) -and
+    [IO.File]::ReadAllText($rtRoots) -eq $fzList }
+Check-Freeze 'leaves out what is no part of a library' 0 'left out' @('--freeze', $rtSim) {
+    -not (Test-Path "$fzCopy\build") -and -not (Test-Path "$fzCopy\.git") -and
+    -not (Test-Path "$fzCopy\se.roots") }
+Check-Freeze 'the copies are the roots' 0 'se.frozen ' (@('--show-roots') + $fzEmit)
+Rename-Item $fzNodes 'nodes.away'
+Check-Freeze 'builds with the library gone' 0 '' $fzEmit
+Check-Freeze 'cannot freeze again without it' 2 'lists `../nodes`, which is not there' @('--freeze', $rtSim)
+Rename-Item (Join-Path $rtBase 'nodes.away') 'nodes'
+
+$fzOne = Get-ChildItem $fzCopy -Recurse -Filter *.se | Select-Object -First 1
+$fzWas = [IO.File]::ReadAllText($fzOne.FullName)
+[IO.File]::WriteAllText($fzOne.FullName, $fzWas.Replace("`r", '').Replace("`n", "`r`n"))
+Check-Freeze 'other line endings are no change' 0 'froze' @('--freeze', $rtSim)
+[IO.File]::WriteAllText($fzOne.FullName, $fzWas + "// mine`n")
+Check-Freeze 'a changed copy is not replaced' 2 "$($fzOne.Name) was changed" @('--freeze', $rtSim) {
+    [IO.File]::ReadAllText($fzOne.FullName).Contains('// mine') }
+Check-Freeze 'nor deleted' 2 "$($fzOne.Name) was changed" @('--unfreeze', $rtSim) { Test-Path $fzFile }
+Check-Freeze 'unless forced' 0 'froze' @('--freeze', '--force', $rtSim) {
+    [IO.File]::ReadAllText($fzOne.FullName) -eq $fzWas }
+[IO.File]::WriteAllText($fzFile, [IO.File]::ReadAllText($fzFile).Replace("`nsec ", "`nsec 9."))
+Check-Freeze 'another version is a warning' 0 'was frozen with sec 9.' $fzEmit
+Check-Freeze 'goes back to the live ones' 0 'live' @('--unfreeze', $rtSim) {
+    -not (Test-Path $fzFile) -and -not (Test-Path "$fzProj\frozen") }
+Check-Freeze 'which then are the roots' 0 'toolchain' (@('--show-roots') + $fzEmit)
+New-Item -ItemType Directory (Join-Path $fzProj 'frozen') | Out-Null
+[IO.File]::WriteAllText((Join-Path $fzProj 'frozen\notes.txt'), 'mine')
+Check-Freeze 'a folder of that name is not touched' 2 'did not make' @('--freeze', '--force', $rtSim) {
+    Test-Path "$fzProj\frozen\notes.txt" }
+Remove-Item -Recurse -Force (Join-Path $fzProj 'frozen')
+[IO.File]::WriteAllText($rtRoots, "..`n")
+Check-Freeze 'a library around the project is refused' 2 'is inside' @('--freeze', $rtSim) {
+    -not (Test-Path $fzFile) -and -not (Test-Path "$fzProj\frozen.new") }
+
 # -----------------------------------------------------------------------------
 #  Documentation (SPEC 3.2 and 6.14).
 # -----------------------------------------------------------------------------

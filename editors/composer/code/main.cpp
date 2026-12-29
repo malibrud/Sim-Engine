@@ -120,7 +120,7 @@ int main( int argc, char **argv )
         V2 m = os_mouse();
         u64 theme_was = a->theme_time;
         watch_files();
-        bool due = os_event_count() || g_ui.animating || a->loaded || g_run.checked || g_run.data || ( g_sim.data && !g_sim.data->done ) || theme_was != a->theme_time || m.x != last_mouse.x || m.y != last_mouse.y || g_ui.active;
+        bool due = os_event_count() || g_ui.animating || a->loaded || g_freeze.done || g_run.checked || g_run.data || ( g_sim.data && !g_sim.data->done ) || theme_was != a->theme_time || m.x != last_mouse.x || m.y != last_mouse.y || g_ui.active;
         if ( due ) settle = 3;
         last_mouse = m;
         if ( settle <= 0 ) continue;
@@ -155,6 +155,7 @@ int main( int argc, char **argv )
         printf( "CPU, one frame: %.2f ms; window %dx%d\n", a->cpu_ms, g_r.width, g_r.height );
         return 0;
     }
+    while ( g_freeze.busy && !g_freeze.done ) os_sleep( 0.01 );      // not half of the copies
     state_save();
     sim_quit();
     return 0;

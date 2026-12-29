@@ -107,12 +107,15 @@ struct Doc
     Arena arena;
     Str   path, name, package;
     Str   root;             // the folder its package path begins in
+    Str   roots_wrong;      // what sec would refuse or warn of in the project's `se.roots` or `se.frozen`, or nothing
+    u64   roots_stamp;      // of that file and what it lists, 0 when there is none
     bool  untitled;         // it has no file yet
     bool  composite;
     bool  leaf;             // a leaf that can be changed: drawn from inside, its states and methods within its edge
     bool  unsaved;          // the text is not what is on the disk
     bool  unreadable;       // the text does not parse; `log` says where
-    bool  library;          // part of the standard library, which the composer does not change
+    bool  library;          // of the standard library, or a frozen copy: the composer does not change it
+    bool  frozen;           // its project is built from copies of the libraries
     bool  has_layout;       // the text has a `layout` section
     bool  placed;           // the author has placed the blocks, and the rest follows them
     int   astray;           // wires with no way around the blocks, drawn straight

@@ -21,6 +21,7 @@
 #include "emit.cpp"
 #include "testgen.cpp"
 #include "doc.cpp"
+#include "freeze.cpp"
 #include "runtime_src.cpp"
 #include "serve_src.cpp"
 #include "topology_page.cpp"

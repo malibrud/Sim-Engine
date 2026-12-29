@@ -77,6 +77,8 @@ which is compiled only when something in `src/` has changed. Each file includes 
 | `app.cpp` | documents, the other panels, the frame |
 | `ui.cpp`, `draw.cpp`, `font.cpp`, `theme.cpp` | the immediate-mode core and what it draws with |
 | `os_win32.cpp`, `os_linux.cpp` | the window, its input, files and other programs, behind `os.h` |
+| `roots.cpp` | the folders nodes are looked for in, from `se.roots` or `se.frozen` |
+| `freeze.cpp` | freezing a project, with the code of `sec` that does it |
 | `portal_linux.cpp` | the desktop's file dialog, over D-Bus |
 | `render_d3d11.cpp`, `render_gl.cpp` | the two shapes everything is drawn with, behind `render.h` |
 
@@ -99,6 +101,31 @@ Nothing reaches the disk before a save, and a save changes only the lines an edi
 file keeps its unsaved changes and its history while others are open. If a file changes on disk
 while there are unsaved changes to it, a bar asks which to keep, and undo goes back to the other.
 The standard library is read-only.
+
+## Nodes from other folders
+
+A project can use nodes from folders outside it, such as your own collection. List them in a file named
+`se.roots` at the top of the project, one a line, relative to that file:
+
+    # se.roots
+    .
+    ../my-nodes
+
+It is the file that `sec` reads, so what the composer finds the compiler finds too. The `.` is the project's
+own folder, which has to be in the list. The nodes appear in the Nodes list and can be opened and changed
+like the project's own. The nearest `se.roots` at or above the open file counts, so a node opened from
+`my-nodes` finds what that folder's own `se.roots` lists, not the project's. The list is read again when the file changes, and
+what `sec` would refuse in it is said at the top of the Nodes list.
+
+## Freezing a project
+
+*Freeze libraries*, under the Nodes list, copies the standard library and every folder that `se.roots` lists
+outside the project into its `frozen` folder. From then on the project is drawn, run and built from the
+copies, and a change to a library no longer reaches it. The project's own nodes stay as they are. The copies are read-only here.
+
+*Update* copies the libraries again as they are now, and *Unfreeze* goes back to the live ones. Both ask first,
+and again if a copy was changed by hand. It is the same as `sec --freeze` and `sec --unfreeze` (SPECIFICATION.md §2.1a), so
+either can undo the other.
 
 ## Starting a new composite
 

@@ -364,6 +364,7 @@ static void doc_adopt()
     {
         // Mid-edit text often does not parse. The last good drawing stays up.
         a->doc->unreadable = true;
+        a->doc->roots_stamp = d->roots_stamp;
         app_log( 2, "%s", d->log.p );
         doc_free( d );
         return;
@@ -427,6 +428,7 @@ static void doc_adopt()
     a->keep_view = false;
     app_log( 0, "%s: %d items, %d wires; read in %.1f ms, laid out in %.1f ms", d->name.p, d->items.count, d->wires.count, d->load_ms, d->layout_ms );
     if ( d->log.n ) app_log( d->errors ? 2 : 1, "%s", d->log.p );
+    if ( d->roots_wrong.n ) app_log( 1, "%s", d->roots_wrong.p );
 }
 
 // ─── Changing the model ──────────────────────────────────────────────────────
@@ -1188,6 +1190,7 @@ static bool save_first( WorkFile *f )
     char head[1024];
     snprintf( head, sizeof head, "%s", path );
     if ( lib && n > lib && path[lib] == '/' ) { head[lib] = 0; if ( os_same_path( head, a->stdlib ) ) return refuse( str( "The standard library is read-only. Pick another folder." ) ); }
+    if ( in_frozen_copy( path ) ) return refuse( str( "The frozen copies are read-only. Pick another folder." ) );
 
     // Its project: the folder its stand-in package is in.
     char root[1024];
@@ -1289,6 +1292,9 @@ static void watch_files()
     if ( a->path[0] && !a->file && os_file_stamp( a->path ) ) doc_request( a->path );       // it has appeared
     for ( WorkFile *f = g_files; f; f = f->next )
         if ( Str was = f->text; file_check( f ) && f == a->file && !str_eq( was, f->text ) ) doc_request( a->path );
+    // The folders its nodes come from, or which they are.
+    if ( const char *slash = a->doc && !a->loading ? strrchr( a->doc->path.p, '/' ) : nullptr )
+        if ( roots_near( std::string( a->doc->path.p, slash ) ).stamp != a->doc->roots_stamp ) { g_sim.checked = 0; doc_request( a->path ); }
     sim_watch();
 }
 
@@ -1741,6 +1747,8 @@ static void write_what_waits()
     else write_block( a->add, a->add_at, a->add_group );
 }
 
+#include "freeze.cpp"
+
 static void column_scope( float pad )
 {
     Box *b = ui_box( BOX_COLUMN, fill(), sum_size() );
@@ -1757,6 +1765,12 @@ static void browser_panel( float )
     Box *list = ui_box( BOX_COLUMN | BOX_SCROLL | BOX_CLIP, fill(), fill(), ui_key( "browser list" ) );
     ui_push( list );
     const Doc *d = a->doc;
+    if ( d && d->roots_wrong.n )
+    {
+        column_scope( S( T().pad ) );
+        ui_prose( d->roots_wrong, S( a->side_size[a->panels[PANEL_BROWSER].side] ) - S( T().pad * 4 ), T().warn );
+        ui_pop();
+    }
     Str last = {};
     int shown = 0;
     bool library = true;                    // shown as well when there is nothing else
@@ -1804,9 +1818,10 @@ static void browser_panel( float )
     else if ( !shown ) ui_label( str( d ? "Nothing matches." : "Open a .se file, or press New, to begin." ), T().text_muted, S( T().pad * 2 ) );
     ui_gap( S( 10 ) );
     ui_pop();
-    if ( only_library ) return;             // nothing else to show, so nothing to hide
     column_scope( S( T().pad ) );
-    if ( ui_button( a->show_library ? "Hide library" : "Show library", "The standard library's nodes", a->show_library ) ) { a->show_library = !a->show_library; state_save(); }
+    // With only the library to show there is nothing to hide.
+    if ( !only_library && ui_button( a->show_library ? "Hide library" : "Show library", "The standard library's nodes", a->show_library ) ) { a->show_library = !a->show_library; state_save(); }
+    freeze_row();
     ui_pop();
 }
 
@@ -1980,7 +1995,7 @@ static void toolbar()
         }
         ui_label( a->file && file_dirty( a->file ) ? str_fmt( ui_arena(), "%s *", a->doc->name.p ) : a->doc->name, T().text )->font = FONT_BOLD;
         ui_space( S( 10 ) );
-        if ( a->doc->library ) ui_label( str( "library, read-only" ), T().text_muted )->font_size = S( T().small_size );
+        if ( a->doc->library ) ui_label( str( a->doc->frozen ? "frozen copy, read-only" : "library, read-only" ), T().text_muted )->font_size = S( T().small_size );
         else if ( a->file )
         {
             const WorkFile *undo = history_file( true ), *redo = history_file( false );
@@ -2016,7 +2031,7 @@ static void question_bar()
     App *a = &g_app;
     WorkFile *conflict = nullptr;
     for ( WorkFile *f : { g_sim.settings, g_sim.file, a->file } ) if ( f && f->conflict ) conflict = f;
-    if ( !a->closing && !a->notice[0] && !conflict ) return;
+    if ( !a->closing && !a->notice[0] && !conflict && !g_freeze.ask ) return;
     Box *bar = ui_box( BOX_CLICK, fill(), px( S( T().row_height + 12 ) ), ui_key( "question" ) );
     bar->fill = color_mix( T().panel_bg, T().warn, 0.18f );
     ui_push( bar );
@@ -2050,6 +2065,7 @@ static void question_bar()
         if ( ui_button( "Close without saving" ) ) a->quit = true;
         if ( ui_button( "Cancel", "Esc" ) ) a->closing = false;
     }
+    else if ( !conflict ) freeze_question();
     else
     {
         ui_label( conflict == a->file ? str( "This file changed on disk, and you have changes here that aren't saved." ) : str_fmt( ui_arena(), "%s changed on disk, and you have changes to it here that aren't saved.", strrchr( conflict->path.p, '/' ) + 1 ), T().text );
@@ -2154,6 +2170,7 @@ static void hotkeys()
                 if ( a->holding ) { a->holding = false; a->held_spent = true; }
                 else if ( canvas_busy() ) { bool moving = canvas_moving(); canvas_let_go(); if ( moving ) doc_request( a->path ); }
                 else if ( a->closing ) a->closing = false;
+                else if ( g_freeze.ask ) g_freeze.ask = FREEZE_ASK_NONE;
                 else { canvas_clear_selection(); end_peek(); }
                 break;
             case KEY_DELETE: delete_selected(); break;
@@ -2177,6 +2194,7 @@ static void app_frame()
     if ( w <= 0 || h <= 0 ) { os_events_clear(); return; }
 
     doc_adopt();
+    freeze_adopt();
     peek_update();
     sim_update();
     title_update();

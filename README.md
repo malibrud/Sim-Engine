@@ -341,6 +341,21 @@ ships with `sec`, so a checkout plus a pinned `sec` builds the same model on any
 machine or CI runner. `--show-roots` prints the list and where each entry came
 from; `--no-default-roots` leaves only `-I` (and `.` if there is none).
 
+**Freezing a project.** To keep a project building the same when its libraries
+change, copy them into it:
+
+```powershell
+.\build\sec.exe --freeze C:\path\to\project
+```
+
+This fills `frozen\` with every folder that `se.roots` lists outside the project, and
+the standard library, and writes `se.frozen`. While that file is there, the project is
+built from the copies only, so the folder can also be handed to someone who has `sec`
+and a C++ compiler but not your libraries. Freeze again to take the libraries as they
+are now; `--unfreeze` goes back to the live ones. Either stops if a copy was changed by
+hand, unless you add `--force`. `sec` itself is not frozen: its version is recorded, and
+building with another one is a warning (§2.1a).
+
 **Editor support.** VS Code gets syntax highlighting for all three file kinds,
 with C++ highlighting inside method bodies, from
 [`editors/vscode`](editors/vscode/README.md):

@@ -185,6 +185,45 @@ error (`SE0305`). A root may be marked `override` in the roots file, which permi
 it to shadow nodes at the same path in earlier roots. Shadowing is therefore
 always a declared, visible act — never silent search-order behaviour.
 
+#### 2.1a Frozen projects
+
+A project normally builds from the libraries as they are on disk, so a change to
+one reaches every project that lists it. **Freezing** a project cuts that link.
+`sec --freeze [path]` finds the project that `path`, or the current directory, is
+in: the directory of the nearest roots file, or the current directory if there is
+none. It copies every root of the roots file that lies outside the project, and the
+toolchain's standard library, whole into `frozen/`, and writes `se.frozen` beside the
+roots file:
+
+```
+sec 0.1.0
+root .
+copy frozen/nodes
+copy frozen/stdlib
+```
+
+`sec` is the version that froze it, `root` a directory of the project itself, `copy`
+a frozen copy; paths are relative to the file.
+
+**While `se.frozen` exists it replaces the roots file.** It is found the same way, is
+preferred to an `se.roots` in the same directory, and with it the toolchain's standard
+library is not a root. `-I` still comes first, and `--no-default-roots` turns it off too.
+`se.roots` is never changed. The project directory is then self-contained: it needs
+`sec` and a C++ compiler, and nothing else but the external libraries that a package's
+build metadata names (§12.1).
+
+- Freezing again replaces the copies with the libraries as they are then.
+  `sec --unfreeze` deletes the copies and `se.frozen`.
+- The copies are not to be edited. `frozen/files.txt` holds a hash of each file, blind
+  to line endings, and both commands refuse when a copy was changed, added or removed
+  by hand, unless given `--force`.
+- Not copied: names that begin with a dot, roots files, links to directories, and
+  directories called `build` or `out` with no `.se` file in them. The last two are reported.
+- A project inside one of its own library roots cannot be frozen, since its package
+  paths begin in that library.
+- A build by another version of `sec` than the one recorded is a warning, not an error.
+  Freezing pins the libraries, not the compiler.
+
 ### 2.2 The `package` declaration
 
 Every `.se` file begins with a `package` declaration:

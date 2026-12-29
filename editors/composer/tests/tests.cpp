@@ -1279,6 +1279,8 @@ static void test_blocks();
 static void test_groups();
 static void test_drops();
 static void test_new();
+static void test_roots();
+static void test_freeze();
 static void test_leaf();
 static void test_leaf_in_place();
 static void test_edge();
@@ -2077,6 +2079,215 @@ static void test_values()
     CHECK( !a->giving && a->doc->items[item( a->doc, "low" )].x > was_x, "a drag moves it" );
     while ( a->file->undo.count ) { press_with( MOD_CTRL, 'Z' ); wait_doc(); }
     CHECK( str_eq( a->file->text, original ), "all the way back:\n%s", a->file->text.p );
+}
+// A project whose `se.roots` lists its own folder, one of the author's inside it and one beside it.
+static void test_roots()
+{
+    App *a = &g_app;
+    char at[1100], path[1200], text[2000], bar[1200], list[1200];
+    snprintf( at, sizeof at, "%s/rooted", g_tmp );
+    std::error_code ec;
+    std::filesystem::remove_all( std::filesystem::u8path( at ), ec );           // of the last run
+    for ( const char *sub : { "", "/app", "/app/car", "/app/lib", "/app/lib/mine", "/nodes", "/nodes/mark", "/nodes/mark/fresh" } ) { snprintf( path, sizeof path, "%s%s", at, sub ); os_make_dir( path ); }
+    auto node = [&]( const char *file, const char *package, const char *name )
+    {
+        snprintf( path, sizeof path, "%s/%s", at, file );
+        snprintf( text, sizeof text, "package %s;\nnode %s {\n    inputs { u: double(m); }\n    outputs { y: double(m); }\n    output() { out.y = in.u; }\n}\n", package, name );
+        write_text( path, text );
+    };
+    node( "app/car/Part.se", "car", "Part" );
+    node( "app/lib/mine/Gain.se", "mine", "Gain" );
+    node( "nodes/mark/Trim.se", "mark", "Trim" );
+    snprintf( bar, sizeof bar, "%s/app/car/Bar.se", at );
+    write_text( bar, "package car;\nuse mark.Trim;\nuse mine.Gain;\nnode Bar {\n    structure {\n        node trim: Trim;\n        node gain: Gain;\n        trim.y --> gain.u;\n    }\n}\n" );
+    snprintf( list, sizeof list, "%s/app/se.roots", at );
+    auto count = [&]( const char *name ) { int n = 0; for ( int i = 0; i < a->doc->catalog.count; ++i ) n += !strcmp( a->doc->catalog[i].name.p, name ); return n; };
+    auto found = [&]( const char *name ) { const int i = item( a->doc, name ); return i >= 0 && !a->doc->items[i].missing; };
+    auto look = [&] { a->watch_at = 0; watch_files(); wait_doc(); };             // as the main loop does
+    auto settled = [&]( bool ( *is )( const Doc * ) ) { for ( const double end = os_time() + 5; !is( a->doc ) && os_time() < end; ) look(); return is( a->doc ); };
+
+    doc_open( bar, false );
+    wait_doc();
+    CHECK( a->doc->errors && !found( "trim" ) && !count( "Trim" ), "without the file it is not found: %s", a->doc->log.p );
+    // It is noticed when the file appears, and what its lines are.
+    write_text( list, "# where nodes are\n.\nlib/   # mine\n  ../nodes\n" );
+    CHECK( settled( []( const Doc *d ) { return !d->errors; } ), "%s", a->doc->log.p );
+    CHECK( found( "trim" ) && found( "gain" ) && !a->doc->roots_wrong.n, "%s", a->doc->roots_wrong.p );
+    CHECK( count( "Trim" ) == 1 && count( "Gain" ) == 1 && count( "Part" ) == 1 && count( "Sum" ) == 1, "each once: %d %d %d %d", count( "Trim" ), count( "Gain" ), count( "Part" ), count( "Sum" ) );
+    for ( int i = 0; i < a->doc->catalog.count; ++i )
+    {
+        const CatalogEntry& e = a->doc->catalog[i];
+        CHECK( e.library == !strncmp( e.package.p, "se", 2 ), "%s.%s", e.package.p, e.name.p );
+    }
+    picture( "roots" );
+
+    // One of them goes in as a block, and the text still reads.
+    move( rect_mid( g_canvas.view ) );
+    add_event( EV_TEXT )->text = ' ';
+    app_frame();
+    for ( const char *s = "trim"; *s; ++s ) { add_event( EV_TEXT )->text = (u32)*s; app_frame(); }
+    press_key( KEY_ENTER );
+    wait_doc();
+    press_key( KEY_ENTER );
+    wait_doc();
+    CHECK( item( a->doc, "trim2" ) >= 0 && !a->doc->errors, "%s\n%s", a->file->text.p, a->doc->log.p );
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+
+    // Theirs can be changed, and are not found from the other project's folder.
+    snprintf( path, sizeof path, "%s/nodes/mark/Trim.se", at );
+    doc_open( path, false );
+    wait_doc();
+    CHECK( can_edit() && a->doc->leaf && !a->doc->errors && !count( "Part" ), "%s", a->doc->log.p );
+
+    // A new one that is saved into a folder of the list has its package counted from there.
+    doc_open( bar, false );
+    wait_doc();
+    snprintf( path, sizeof path, "%s/app/lib/mine/deep", at );
+    os_make_dir( path );
+    CHECK( !strcmp( package_for( ui_arena(), str_fmt( ui_arena(), "%s/New.se", path ).p, a->doc->root.p ).p, "mine.deep" ), "from the nearest root" );
+    press_with( MOD_CTRL, 'N' );
+    wait_doc();
+    CHECK( count( "Trim" ) == 1 && !a->doc->errors && !a->doc->roots_wrong.n, "a new one has them too: %s", a->doc->log.p );
+
+    // What sec would refuse is said, and the drawing stays.
+    doc_open( bar, false );
+    wait_doc();
+    write_text( list, "lib\n../nodes\n../gone\n" );
+    CHECK( settled( []( const Doc *d ) { return d->roots_wrong.n > 0; } ), "said" );
+    CHECK( a->doc->roots_wrong.n && strstr( a->doc->roots_wrong.p, "no folder \"../gone\"" ) && strstr( a->doc->roots_wrong.p, "a line with \".\"" ) && !a->doc->errors, "%s", a->doc->roots_wrong.p );
+    picture( "roots-wrong" );
+    write_text( list, ".\nlib\n../nodes\n" );
+    CHECK( settled( []( const Doc *d ) { return !d->roots_wrong.n; } ), "and gone when it is put right" );
+
+    // A simulation finds them in the same places.
+    snprintf( path, sizeof path, "%s/app/Bar.sim", at );
+    write_text( path, "sim Bar {\n    root: car.Bar;\n    step: 10 (ms);\n    solver: rk4;\n    duration: 1 (s);\n}\n" );
+    CHECK( !strcmp( sim_root_file( ui_arena(), path, str( "car.Bar" ), a->stdlib, {} ).p, bar ), "%s", sim_root_file( ui_arena(), path, str( "car.Bar" ), a->stdlib, {} ).p );
+
+    // While the text does not read, a list that changes is looked at once and not for ever.
+    write_text( bar, "package car;\nnode Bar {\n    structure {\n" );
+    CHECK( settled( []( const Doc *d ) { return d->unreadable; } ), "unreadable" );
+    write_text( list, ".\n" );
+    for ( int i = 0; i < 3; ++i ) look();
+    const int said = a->log.count;
+    for ( int i = 0; i < 5; ++i ) look();
+    CHECK( a->log.count == said, "%d more", a->log.count - said );
+}
+static void test_freeze()
+{
+    App *a = &g_app;
+    namespace fs = std::filesystem;
+    char at[1100], path[1200], text[2000], bar[1200], copy[1200];
+    snprintf( at, sizeof at, "%s/icy", g_tmp );
+    std::error_code ec;
+    fs::remove_all( fs::u8path( at ), ec );             // of the last run
+    for ( const char *sub : { "", "/app", "/app/car", "/nodes", "/nodes/mark" } ) { snprintf( path, sizeof path, "%s%s", at, sub ); os_make_dir( path ); }
+    auto trim = [&]( const char *port )
+    {
+        snprintf( path, sizeof path, "%s/nodes/mark/Trim.se", at );
+        snprintf( text, sizeof text, "package mark;\nnode Trim {\n    inputs { u: double(m); }\n    outputs { %s: double(m); }\n    output() { out.%s = in.u; }\n}\n", port, port );
+        write_text( path, text );
+    };
+    trim( "y" );
+    snprintf( path, sizeof path, "%s/app/se.roots", at );
+    write_text( path, ".\n../nodes\n" );
+    snprintf( bar, sizeof bar, "%s/app/car/Bar.se", at );
+    write_text( bar, "package car;\nuse mark.Trim;\nuse se.math.Sum;\nnode Bar {\n    structure {\n        node trim: Trim;\n        node sum: Sum(m);\n        trim.y --> sum.a;\n    }\n}\n" );
+    snprintf( copy, sizeof copy, "%s/app/frozen/nodes/mark/Trim.se", at );
+    auto there = []( const char *file ) { return os_file_stamp( file ) != 0; };
+    auto entry = [&]( const char *name ) -> const CatalogEntry * { const CatalogEntry *e = nullptr; int n = 0; for ( int i = 0; i < a->doc->catalog.count; ++i ) if ( !strcmp( a->doc->catalog[i].name.p, name ) ) { e = &a->doc->catalog[i]; ++n; } CHECK( n == 1, "%s: %d", name, n ); return e; };
+    // Until it is done and what is drawn is from what it did.
+    auto wait = [&]
+    {
+        for ( const double end = os_time() + 20; ( g_freeze.busy || g_freeze.done ) && os_time() < end; ) { os_poll( 2 ); app_frame(); }
+        a->watch_at = 0;
+        watch_files();
+        wait_doc();
+    };
+    auto press = [&]( const char *row, const char *label ) { settle(); click( box_at( ui_key( label, ui_key( row ) ) ) ); wait(); };
+
+    doc_open( bar, false );
+    wait_doc();
+    CHECK( !a->doc->errors && !a->doc->frozen && !strstr( entry( "Trim" )->path.p, "frozen" ), "%s", a->doc->log.p );
+    picture( "freeze-live" );
+    press( "freeze row", "Freeze libraries" );
+    CHECK( !a->notice[0] && a->doc->frozen && !a->doc->errors && !a->doc->roots_wrong.n, "%s %s %s", a->notice, a->doc->log.p, a->doc->roots_wrong.p );
+    CHECK( there( copy ) && !strcmp( entry( "Trim" )->path.p, copy ) && !entry( "Trim" )->library, "%s", entry( "Trim" )->path.p );
+    CHECK( strstr( entry( "Sum" )->path.p, "/app/frozen/stdlib/" ) && entry( "Sum" )->library, "%s", entry( "Sum" )->path.p );
+    CHECK( can_edit(), "the project can be changed as before" );
+    picture( "freeze-on" );
+
+    // A change to the library no longer reaches it.
+    trim( "z" );
+    doc_request( a->path );
+    wait_doc();
+    CHECK( !a->doc->errors, "%s", a->doc->log.p );
+    // Its simulation is of the copies too, and one is put together with them.
+    snprintf( path, sizeof path, "%s/app/Bar.sim", at );
+    write_text( path, "sim Bar {\n    root: car.Bar;\n    step: 10 (ms);\n    solver: rk4;\n    duration: 1 (s);\n}\n" );
+    study::string of;
+    const std::vector<study::string> dirs = study::roots( path, "car.Bar", a->stdlib, study::Copies{}, &of );
+    CHECK( dirs.size() == 3 && !strcmp( of.c_str(), bar ) && std::none_of( dirs.begin(), dirs.end(), [&]( const study::string& d ) { return same_dir( d, a->stdlib ); } ), "%d", (int)dirs.size() );
+
+    // The copies can be looked at and not changed, nor saved among.
+    doc_open( copy, false );
+    wait_doc();
+    CHECK( !can_edit() && a->doc->library && a->doc->frozen && !a->doc->errors, "%s", a->doc->log.p );
+    snprintf( path, sizeof path, "%s/app/frozen/nodes/mark/New.se", at );
+    CHECK( in_frozen_copy( path ) && !in_frozen_copy( bar ), "which files are copies" );
+    doc_open( bar, false );
+    wait_doc();
+
+    // One that was changed all the same is asked about, and kept until then.
+    Str was;
+    CHECK( os_read_file( ui_arena(), copy, &was ), "read" );
+    write_text( copy, str_fmt( ui_arena(), "%s// mine\n", was.p ).p );
+    press( "freeze row", "Update" );
+    CHECK( g_freeze.ask == FREEZE_ASK_UPDATE && !g_freeze.changed[0], "asks first" );
+    picture( "freeze-ask" );
+    press_key( KEY_ESC );
+    CHECK( !g_freeze.ask, "Esc is no" );
+    press( "freeze row", "Update" );
+    press( "question", "Replace" );
+    CHECK( g_freeze.ask == FREEZE_ASK_UPDATE && strstr( g_freeze.changed, "Trim.se was changed" ), "%s %s", g_freeze.changed, a->notice );
+    CHECK( os_read_file( ui_arena(), copy, &was ) && strstr( was.p, "// mine" ), "still there" );
+    picture( "freeze-changed" );
+    press( "question", "Replace anyway" );
+    CHECK( os_read_file( ui_arena(), copy, &was ) && strstr( was.p, "out.z" ) && !strstr( was.p, "// mine" ), "the library as it is now: %s", was.p );
+    const Item& trimmed = a->doc->items[item( a->doc, "trim" )];
+    CHECK( trimmed.out.count == 1 && !strcmp( trimmed.out[0].name.p, "z" ), "which the drawing is made of at once" );
+
+    // What is not saved is not copied, so it is not frozen.
+    trim( "y" );
+    snprintf( path, sizeof path, "%s/nodes/mark/Trim.se", at );
+    WorkFile *theirs = file_open( path );
+    CHECK( theirs != nullptr, "open" );
+    file_check( theirs, true );
+    const Str kept = theirs->text;
+    theirs->text = str_fmt( &theirs->arena, "%s// more\n", kept.p );
+    if ( file_dirty( theirs ) )
+    {
+        press( "freeze row", "Update" );
+        press( "question", "Replace" );
+        CHECK( strstr( a->notice, "Trim.se has changes" ), "%s", a->notice );
+        a->notice[0] = 0;
+    }
+    else CHECK( false, "it is not seen as changed" );
+    theirs->text = kept;
+
+    press( "freeze row", "Unfreeze" );
+    CHECK( g_freeze.ask == FREEZE_ASK_UNFREEZE, "asks first" );
+    press( "question", "Unfreeze them" );
+    CHECK( !a->doc->frozen && !a->doc->errors && !there( copy ) && !strstr( entry( "Trim" )->path.p, "frozen" ), "%s %s", a->notice, a->doc->log.p );
+
+    // What stops it is said.
+    snprintf( path, sizeof path, "%s/app/frozen", at );
+    os_make_dir( path );
+    press( "freeze row", "Freeze libraries" );
+    CHECK( strstr( a->notice, "did not make" ) && !a->doc->frozen, "%s", a->notice );
+    a->notice[0] = 0;
+    fs::remove( fs::u8path( path ), ec );
 }
 static void test_new()
 {
@@ -4318,7 +4529,7 @@ int main( int argc, char **argv )
     if ( runs( "program" ) ) RUN( test_program );
     if ( runs( "editing" ) ) RUN( test_editing );
     if ( runs( "wiring" ) )  RUN( test_wiring );
-    if ( runs( "blocks" ) )  { RUN( test_blocks ); RUN( test_new ); RUN( test_leaf ); RUN( test_leaf_in_place ); }
+    if ( runs( "blocks" ) )  { RUN( test_blocks ); RUN( test_new ); RUN( test_roots ); RUN( test_freeze ); RUN( test_leaf ); RUN( test_leaf_in_place ); }
     if ( runs( "groups" ) )  { RUN( test_groups ); RUN( test_drops ); }
     if ( runs( "edge" ) )    { RUN( test_edge ); RUN( test_slots ); RUN( test_values ); }
     if ( runs( "simulate" ) ) { RUN( test_sim_check ); RUN( test_simulate ); RUN( test_simulate_new ); sim_quit(); }

@@ -4,7 +4,6 @@
 // the text, is read again before it is handed over, and is refused when it says more than was asked.
 #include "edit.cpp"
 #include "study.h"
-#include <fstream>
 
 namespace study
 {
@@ -68,13 +67,6 @@ static std::vector<string> problems_of( const string& log )
 
 // ─── Reading ─────────────────────────────────────────────────────────────────
 
-static string trimmed( const string& s )
-{
-    size_t from = 0, to = s.size();
-    while ( from < to && isspace( (unsigned char)s[from] ) ) ++from;
-    while ( to > from && isspace( (unsigned char)s[to - 1] ) ) --to;
-    return s.substr( from, to - from );
-}
 // Between the mark after `at` and the semicolon.
 struct Span { size_t from, to; };
 static Span value_span( const string& t, size_t at, char mark )
@@ -340,32 +332,20 @@ static string dir_of( const string& path ) { const size_t slash = path.find_last
 static string beside( const string& path, const string& name ) { return fs::u8path( name ).is_absolute() ? name : fs::u8path( dir_of( path ) + "/" + name ).lexically_normal().generic_u8string(); }
 
 // Where the packages of a simulation begin: what the nearest `se.roots` lists, or else the first
-// folder at or above it that has the node it runs. Then the library.
+// folder at or above it that has the node it runs. Then the library, unless it is frozen with its own.
 static std::vector<string> roots( const string& sim, const string& root, const char *stdlib, const Copies& copies, string *file )
 {
     string rel = root;
     std::replace( rel.begin(), rel.end(), '.', '/' );
     rel += ".se";
-    std::vector<string> out;
-    std::error_code ec;
-    for ( fs::path at = fs::u8path( dir_of( sim ) );; at = at.parent_path() )
-    {
-        std::ifstream list( at / "se.roots" );
-        for ( string line; list && std::getline( list, line ); )
-        {
-            line = trimmed( line.substr( 0, line.find( '#' ) ) );
-            if ( !line.empty() ) out.push_back( ( at / fs::u8path( line ) ).lexically_normal().generic_u8string() );
-        }
-        if ( !out.empty() || !at.has_relative_path() ) break;
-    }
+    const RootList list = roots_near( dir_of( sim ) );
+    std::vector<string> out = list.dirs;
     for ( fs::path at = fs::u8path( dir_of( sim ) ); out.empty(); at = at.parent_path() )
     {
         if ( copies.has( at.generic_u8string() + "/" + rel ) ) out.push_back( at.generic_u8string() );
         if ( !at.has_relative_path() ) break;
     }
-    bool has_lib = !stdlib || !*stdlib;
-    for ( const string& r : out ) has_lib = has_lib || os_same_path( r.c_str(), stdlib );
-    if ( !has_lib ) out.push_back( stdlib );
+    if ( stdlib && *stdlib && !list.frozen ) add_root( &out, stdlib );
     file->clear();
     for ( const string& r : out ) if ( file->empty() && copies.has( r + "/" + rel ) ) *file = r + "/" + rel;
     return out;

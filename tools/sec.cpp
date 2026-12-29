@@ -25,6 +25,12 @@
 //      --no-default-roots do not read se.roots or add the toolchain stdlib
 //      --show-roots       print each root and where it came from; with no
 //                         input files, print them and stop
+//      --freeze           copy the libraries of the project that the input, or
+//                         the current directory, is in into the project, and
+//                         build from the copies from then on (§2.1a)
+//      --unfreeze         go back to the live libraries, deleting the copies
+//      --force            with either, also when copies were changed by hand
+//      --version          print the version
 //      -o <dir>          output directory for --emit (default `.`), created
 //                         if it does not exist
 //      --stem=<name>      output base name for --emit (default: the sim name)
@@ -49,6 +55,9 @@
 //  no se.roots, `.` is a root. There is deliberately no environment variable:
 //  both sources are checked in or shipped, so builds are reproducible.
 //
+//  An `se.frozen` beside or above the input, written by --freeze, is read
+//  instead of `se.roots`, and then the toolchain's stdlib is not a root.
+//
 //  Exit status (§16.2): 0 clean, 1 at least one error, 2 driver failure.
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -68,11 +77,13 @@
 #include "../src/dump.hpp"
 #include "../src/elaborate.hpp"
 #include "../src/emit.hpp"
+#include "../src/freeze.hpp"
 #include "../src/lexer.hpp"
 #include "../src/parser.hpp"
 #include "../src/resolve.hpp"
 #include "../src/schedule.hpp"
 #include "../src/testgen.hpp"
+#include "../src/version.hpp"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -90,7 +101,7 @@ namespace {
 namespace fs = std::filesystem;
 
 enum class Kind { Model, Sim, Settings };
-enum class Mode { Parse, Emit, Test, Doc, DumpAst, DumpTokens };
+enum class Mode { Parse, Emit, Test, Doc, DumpAst, DumpTokens, Freeze, Unfreeze };
 
 void usage(std::ostream& o) {
     o << "sec — sim-engine compiler\n\n"
@@ -107,6 +118,11 @@ void usage(std::ostream& o) {
          "  -I <dir>           add a root directory; repeatable\n"
          "  --no-default-roots do not read se.roots or add the toolchain stdlib\n"
          "  --show-roots       print each root and its source (no files: then stop)\n"
+         "  --freeze [path]    copy the project's libraries into it, and build from\n"
+         "                     the copies from then on\n"
+         "  --unfreeze [path]  go back to the live libraries, deleting the copies\n"
+         "  --force            with either, also when copies were changed by hand\n"
+         "  --version          print the version\n"
          "  -o <dir>           output directory for --emit (default `.`),\n"
          "                     created if it does not exist\n"
          "  --stem=<name>      output base name for --emit (default: the sim name)\n"
@@ -243,75 +259,89 @@ fs::path exe_dir(const char* argv0) {
     return ec ? fs::path() : q.parent_path();
 }
 
-// The nearest `se.roots` at or above `start`, or empty, found the way an
-// editor finds `.clang-format`.
-fs::path find_roots_file(const std::string& start) {
-    std::error_code ec;
-    fs::path dir = fs::absolute(start, ec).lexically_normal();
-    if (ec) return {};
-    for (;;) {
-        const fs::path f = dir / "se.roots";
-        if (fs::is_regular_file(f, ec)) return f;
-        const fs::path up = dir.parent_path();
-        if (up.empty() || up == dir) return {};
-        dir = up;
-    }
-}
-
-// Appends the roots listed in `file`: one path per line, relative to the
-// file, `#` to the end of the line a comment. A listed directory that does
-// not exist is a driver error, since the file is the model's own checked-in
-// claim about where its packages are.
-bool read_roots_file(const fs::path& file, std::vector<Root>& out) {
-    std::ifstream in(file);
-    if (!in) {
-        std::cerr << "sec: " << file.generic_string() << ": cannot read\n";
+// Appends the roots of an `se.roots` or `se.frozen` (§2.1, §2.1a). A listed
+// directory that does not exist is a driver error, since the file is the
+// model's own checked-in claim about where its packages are.
+bool add_roots_file(const se::RootsFile& list, std::vector<Root>& out) {
+    using Wrong = se::RootsFile::Wrong;
+    if (!list.errors.empty()) {
+        const se::RootsFile::Error& e = list.errors.front();
+        std::cerr << "sec: " << list.file.generic_string();
+        if (e.line) std::cerr << ":" << e.line;
+        if (e.what == Wrong::Unreadable) std::cerr << ": cannot read\n";
+        if (e.what == Wrong::Override) std::cerr << ": `override` is not implemented yet (§2.1)\n";
+        if (e.what == Wrong::NoFolder) std::cerr << ": no such directory `" << e.text << "`\n";
+        if (e.what == Wrong::NotUnderstood) std::cerr << ": cannot make sense of `" << e.text << "`\n";
         return false;
     }
-    const std::string from = "se.roots " + file.generic_string();
-    std::string line;
-    for (int n = 1; std::getline(in, line); ++n) {
-        const std::size_t hash = line.find('#');
-        if (hash != std::string::npos) line.erase(hash);
-        const std::size_t b = line.find_first_not_of(" \t\r");
-        if (b == std::string::npos) continue;
-        line = line.substr(b, line.find_last_not_of(" \t\r") - b + 1);
-        if (line.rfind("override ", 0) == 0) {
-            std::cerr << "sec: " << file.generic_string() << ":" << n
-                      << ": `override` is not implemented yet (§2.1)\n";
-            return false;
-        }
-        const fs::path dir = (file.parent_path() / line).lexically_normal();
-        std::error_code ec;
-        if (!fs::is_directory(dir, ec)) {
-            std::cerr << "sec: " << file.generic_string() << ":" << n
-                      << ": no such directory `" << line << "`\n";
-            return false;
-        }
-        out.push_back({dir.generic_string(), from});
-    }
+    if (const std::string w = se::version_warning(list); !w.empty())
+        std::cerr << "sec: " << list.file.generic_string() << ": warning: " << w << "\n";
+    const std::string from = (list.frozen ? "se.frozen " : "se.roots ") + list.file.generic_string();
+    for (const se::RootsFile::Entry& e : list.roots) out.push_back({e.dir.generic_string(), from});
     return true;
 }
 
-// -I first, then se.roots, then `.` if neither gave a root, then the
-// toolchain stdlib. A directory reached twice keeps its first place, so
+// The standard library that travels with this executable, or empty.
+fs::path toolchain_stdlib(const char* argv0) {
+    const fs::path bin = exe_dir(argv0);
+    std::error_code ec;
+    if (bin.empty()) return {};
+    const fs::path lib = (bin.parent_path() / "stdlib").lexically_normal();
+    return fs::is_directory(lib / "se", ec) ? lib : fs::path();
+}
+
+// --freeze and --unfreeze (§2.1a), of the project that `input` is in: a file, a
+// directory, or empty for the current one.
+int freeze_project(bool on, const std::string& input, const char* argv0, bool force, bool quiet) {
+    std::error_code ec;
+    if (!input.empty() && !fs::exists(input, ec)) {
+        std::cerr << "sec: " << input << ": no such file or directory\n";
+        return 2;
+    }
+    const fs::path start = input.empty() ? fs::path(".") : fs::is_directory(input, ec) ? fs::path(input) : fs::path(dir_of(input));
+    const se::FreezeResult r = on ? se::freeze(start, ".", toolchain_stdlib(argv0), force) : se::unfreeze(start, force);
+    if (!r.ok) {
+        std::cerr << "sec: " << r.error << "\n";
+        for (const std::string& c : r.changed) std::cerr << "  " << c << "\n";
+        if (!r.changed.empty())
+            std::cerr << "sec: nothing was done; --force " << (on ? "replaces" : "deletes") << " them all the same\n";
+        return 2;
+    }
+    if (!on)
+        for (const std::string& s : r.skipped) std::cerr << "sec: warning: could not delete all of " << s << "\n";
+    if (quiet) return 0;
+    const std::string where = r.project.generic_u8string();
+    if (!on) {
+        std::printf("sec: %s uses the live libraries again\n", where.c_str());
+        return 0;
+    }
+    std::printf("sec: froze %s: %zu files, %llu KB\n", where.c_str(), r.files,
+                static_cast<unsigned long long>((r.bytes + 1023) / 1024));
+    for (const std::string& c : r.copied) std::printf("  %s\n", c.c_str());
+    for (const std::string& s : r.skipped) std::printf("  left out %s\n", s.c_str());
+    return 0;
+}
+
+// -I first, then the roots file, then `.` if neither gave a root, then the
+// toolchain stdlib, unless the project is frozen and has its own. A directory reached twice keeps its first place, so
 // `-I stdlib` beside the toolchain's own copy is not an SE0305 collision.
 bool assemble_roots(const std::vector<std::string>& cli, bool defaults,
                     const std::string& first_input, const char* argv0,
                     std::vector<Root>& out) {
     for (const std::string& r : cli) out.push_back({r, "-I"});
+    bool frozen = false;
     if (defaults) {
-        const fs::path file = find_roots_file(dir_of(first_input));
-        if (!file.empty() && !read_roots_file(file, out)) return false;
+        const fs::path file = se::find_roots(dir_of(first_input));
+        if (!file.empty()) {
+            const se::RootsFile list = se::read_roots(file);
+            if (!add_roots_file(list, out)) return false;
+            frozen = list.frozen;
+        }
     }
     if (out.empty()) out.push_back({".", "default"});
-    if (defaults) {
-        const fs::path bin = exe_dir(argv0);
-        std::error_code ec;
-        if (!bin.empty()) {
-            const fs::path lib = (bin.parent_path() / "stdlib").lexically_normal();
-            if (fs::is_directory(lib / "se", ec)) out.push_back({lib.generic_string(), "toolchain"});
-        }
+    if (defaults && !frozen) {
+        const fs::path lib = toolchain_stdlib(argv0);
+        if (!lib.empty()) out.push_back({lib.generic_string(), "toolchain"});
     }
     std::set<std::string> seen;
     std::vector<Root> kept;
@@ -337,6 +367,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> roots;
     bool default_roots = true;
     bool show_roots = false;
+    bool force = false;
     se::EmitOptions emit_opt;
     se::DocOptions doc_opt;
 
@@ -344,6 +375,9 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         if (a == "-h" || a == "--help") {
             usage(std::cout);
+            return 0;
+        } else if (a == "--version") {
+            std::cout << "sec " << se::kVersion << "\n";
             return 0;
         } else if (a == "-I") {
             if (++i >= argc) {
@@ -403,6 +437,12 @@ int main(int argc, char** argv) {
             mode = Mode::Doc;
         } else if (a.rfind("--spec=", 0) == 0) {
             doc_opt.spec_path = a.substr(7);
+        } else if (a == "--freeze") {
+            mode = Mode::Freeze;
+        } else if (a == "--unfreeze") {
+            mode = Mode::Unfreeze;
+        } else if (a == "--force") {
+            force = true;
         } else if (a == "--parse") {
             mode = Mode::Parse;
         } else if (a == "--dump-ast") {
@@ -431,6 +471,15 @@ int main(int argc, char** argv) {
         } else {
             files.push_back(a);
         }
+    }
+
+    if (mode == Mode::Freeze || mode == Mode::Unfreeze) {
+        if (files.size() > 1 || !roots.empty() || !default_roots) {
+            std::cerr << (files.size() > 1 ? "sec: --freeze and --unfreeze take one project at a time\n"
+                                           : "sec: --freeze copies what se.roots lists: put the folder there, not in an option\n");
+            return 2;
+        }
+        return freeze_project(mode == Mode::Freeze, files.empty() ? "" : files.front(), argv[0], force, emit_opt.quiet);
     }
 
     // Only the modes that resolve need roots, so a broken se.roots does not

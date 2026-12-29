@@ -1351,8 +1351,8 @@ static bool edit_title( Arena *a, Str text, Str from, Str to, Str package, Str *
 }
 
 // The package of a new file: its folder, counted from where the package paths of the files beside
-// it begin, or else from `root`, the project it was made in, or else from where those of the files
-// further up do. With none of them, the folder alone. Empty when a folder on the way has a name
+// it begin, or else from the folder of `se.roots` that it is in, or else from `root`, the project it
+// was made in, or else from where those of the files further up do. With none of them, the folder alone. Empty when a folder on the way has a name
 // that no package can have.
 static Str package_for( Arena *a, const char *path, const char *root )
 {
@@ -1375,6 +1375,12 @@ static Str package_for( Arena *a, const char *path, const char *root )
     fs::path at = dir;
     for ( int up = 0; package.empty() && up < 12 && at.has_relative_path(); ++up, at = at.parent_path() )
     {
+        if ( up == 1 )
+        {
+            for ( const string& r : roots_near( dir.generic_u8string() ).dirs )
+                if ( const string in = below( fs::weakly_canonical( fs::u8path( r ), ec ) ); !in.empty() && ( package.empty() || in.size() < package.size() ) ) package = in;
+            if ( !package.empty() ) break;
+        }
         if ( up == 1 && root && *root && !( package = below( fs::weakly_canonical( fs::u8path( root ), ec ) ) ).empty() ) break;
         for ( fs::directory_iterator it( at, fs::directory_options::skip_permission_denied, ec ), end; !ec && it != end && package.empty(); it.increment( ec ) )
         {

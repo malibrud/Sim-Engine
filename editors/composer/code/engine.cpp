@@ -3,6 +3,7 @@
 #include "../../../src/diag.cpp"
 #include "../../../src/doc.cpp"
 #include "../../../src/dump.cpp"
+#include "../../../src/freeze.cpp"
 #include "../../../src/lexer.cpp"
 #include "../../../src/parser.cpp"
 #include "../../../src/units.cpp"
