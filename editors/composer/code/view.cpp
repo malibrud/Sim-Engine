@@ -25,13 +25,14 @@ struct WirePath
 };
 struct Dot { V2 at; int net; int group; bool setting; };        // group: whose edge it sits on, or -1 for a branch
 struct End { int item, port; bool output; };        // of a wire: a port. No item: nowhere
-// An end that is not there yet: an input, output or setting that the wire would make.
-enum { NO_ITEM = -1, NEW_SETTING = -2, NEW_INPUT = -3, NEW_OUTPUT = -4 };
+// An end that is not there yet: an input, output or setting that the wire would make. A state is
+// added in the same way, though no wire goes to it.
+enum { NO_ITEM = -1, NEW_SETTING = -2, NEW_INPUT = -3, NEW_OUTPUT = -4, NEW_STATE = -5 };
 static bool is_new( End e ) { return e.item <= NEW_SETTING; }
 static bool is_end( End e ) { return e.item != NO_ITEM; }
-static ItemKind new_kind( End e ) { return e.item == NEW_SETTING ? ITEM_SETTING : e.item == NEW_INPUT ? ITEM_INPUT : ITEM_OUTPUT; }
-static End new_end( ItemKind kind ) { return { kind == ITEM_SETTING ? NEW_SETTING : kind == ITEM_INPUT ? NEW_INPUT : NEW_OUTPUT, 0, kind != ITEM_OUTPUT }; }
-static const char *kind_word( ItemKind kind ) { return kind == ITEM_SETTING ? "setting" : kind == ITEM_INPUT ? "input" : kind == ITEM_OUTPUT ? "output" : "block"; }
+static ItemKind new_kind( End e ) { return e.item == NEW_SETTING ? ITEM_SETTING : e.item == NEW_INPUT ? ITEM_INPUT : e.item == NEW_STATE ? ITEM_STATE : ITEM_OUTPUT; }
+static End new_end( ItemKind kind ) { return { kind == ITEM_SETTING ? NEW_SETTING : kind == ITEM_INPUT ? NEW_INPUT : kind == ITEM_STATE ? NEW_STATE : NEW_OUTPUT, 0, kind != ITEM_OUTPUT }; }
+static const char *kind_word( ItemKind kind ) { return kind == ITEM_SETTING ? "setting" : kind == ITEM_INPUT ? "input" : kind == ITEM_OUTPUT ? "output" : kind == ITEM_STATE ? "state" : kind == ITEM_METHOD ? "method" : "block"; }
 struct Canvas
 {
     const Doc *built_for;                   // `paths` and `dots` belong to this doc and style

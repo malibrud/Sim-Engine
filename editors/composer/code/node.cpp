@@ -41,8 +41,8 @@ static float edge_text( float u ) { return max_of( u * layout::PORT_SIZE, 11.5f 
 static float edge_gap( float u )  { return max_of( u * 0.5f, 9 * g_ui.scale ); }
 static bool  edge_named( float u ) { return u > 5 * g_ui.scale; }
 
-static Str   edge_word( ItemKind kind ) { return str( kind == ITEM_SETTING ? "SETTINGS" : kind == ITEM_INPUT ? "INPUTS" : "OUTPUTS" ); }
-static Color edge_color( ItemKind kind ) { return kind == ITEM_SETTING ? T().setting : kind == ITEM_INPUT ? T().edge_input : T().edge_output; }
+static Str   edge_word( ItemKind kind ) { return str( kind == ITEM_SETTING ? "SETTINGS" : kind == ITEM_INPUT ? "INPUTS" : kind == ITEM_STATE ? "STATES" : kind == ITEM_METHOD ? "METHODS" : "OUTPUTS" ); }
+static Color edge_color( ItemKind kind ) { return kind == ITEM_SETTING ? T().setting : kind == ITEM_INPUT ? T().edge_input : kind == ITEM_STATE ? T().text_state : kind == ITEM_METHOD ? T().text_muted : T().edge_output; }
 
 // A mark, and the name outside it.
 static void draw_edge_item( const Doc *d, const Item& it, Rect r, const ItemLook& k )
@@ -72,6 +72,31 @@ static void draw_edge_item( const Doc *d, const Item& it, Rect r, const ItemLook
     else draw_port( { edge, mid }, color, open, mark );
 }
 
+// A row in the box of a leaf: a state with its mark, or a method, `derivative( u )`. What it is goes on the right.
+static void draw_leaf_row( const Item& it, Rect r, const ItemLook& k )
+{
+    const float u = k.u, size = u * layout::PORT_SIZE;
+    if ( k.sel ) d_box( r, k.dim( T().hover ), T().select, u * 0.2f, k.line );
+    else if ( k.hot ) d_rect( r, T().hover );
+    if ( u < NAMES_ONLY * g_ui.scale * 0.6f ) return;
+    const Color text = k.mark ? k.mark : k.hot || k.sel ? T().block_text : T().port_text;
+    float x = r.x0 + u * 0.5f;
+    auto word = [&]( Str s, Color c ) { d_text_in( FONT_UI, size, { x, r.y0, r.x1, r.y1 }, k.dim( c ), s ); x += text_width( FONT_UI, size, s ); };
+    const bool empty = it.kind == ITEM_METHOD && !it.code;
+    if ( it.kind == ITEM_STATE )
+    {
+        draw_state_mark( { x + u * 0.27f, ( r.y0 + r.y1 ) * 0.5f }, it.states[0].kind, k.dim( T().text_state ), u );
+        x += u * layout::STATE_MARK;
+        word( it.name, text );
+    }
+    else
+    {
+        word( it.writes.n ? str_fmt( ui_arena(), "%s %s", it.name.p, it.writes.p ) : it.name, text );
+        word( str_fmt( ui_arena(), "(%s)", it.type.n ? it.type.p : "" ), k.mark ? k.mark : T().text_muted );
+    }
+    d_text_in( FONT_UI, u * layout::TYPE_SIZE, { x, r.y0, r.x1 - u * 0.5f, r.y1 }, k.dim( empty ? T().warn : T().text_muted ), it.note, ALIGN_RIGHT );
+}
+
 // Over each list on the edge: what it is, in the color of the marks below, and where it can be
 // added to, a + on the edge. An empty list shows only then. On the screen.
 struct EdgeHeading { Rect text, plus, all; float size; bool shown; };
@@ -85,6 +110,15 @@ static EdgeHeading edge_heading( const Doc *d, ItemKind kind )
     const V2 at = to_screen( layout::edge_head( d, kind ) );
     const float w = text_width( FONT_BOLD, h.size, edge_word( kind ) ) + 2, x = floorf( at.x ), y = floorf( at.y ), half = floorf( clamp_of( u * 0.42f, 6 * g_ui.scale, 11 * g_ui.scale ) );
     const float out = max_of( gap, half + 5 * g_ui.scale );
+    if ( kind == ITEM_STATE || kind == ITEM_METHOD )        // in the box, over its rows
+    {
+        const float from = x + floorf( u * 0.5f );
+        h.shown = true;
+        h.text = { from, y - h.size, from + w, y + h.size };
+        h.plus = { h.text.x1 + 4 * g_ui.scale, y - half, h.text.x1 + 4 * g_ui.scale + 2 * half + 1, y + half + 1 };
+        h.all  = rect_grow( follow::rect_join( { h.text.x0, y - h.size * 0.7f, h.text.x1, y + h.size * 0.7f }, h.plus ), 2 * g_ui.scale );
+        return h;
+    }
     h.text = kind == ITEM_OUTPUT ? Rect{ x + out, y - h.size, x + out + w, y + h.size } : Rect{ x - out - w, y - h.size, x - out, y + h.size };
     h.plus = { x - half, y - half, x + half + 1, y + half + 1 };
     h.all  = rect_grow( follow::rect_join( { h.text.x0, y - h.size * 0.7f, h.text.x1, y + h.size * 0.7f }, h.plus ), 2 * g_ui.scale );
@@ -103,15 +137,15 @@ static void draw_plus( Rect r, Color color, bool square, bool lit )
 static void draw_edge_headings( const Doc *d, float fade )
 {
     if ( !edge_named( unit_px( g_canvas.cam.zoom ) ) ) return;
-    for ( ItemKind kind : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT } )
+    for ( ItemKind kind : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT, ITEM_STATE, ITEM_METHOD } )
     {
         const EdgeHeading h = edge_heading( d, kind );
-        if ( !h.shown ) continue;
+        if ( !h.shown || ( kind >= ITEM_STATE && !d->leaf ) ) continue;
         const End e = new_end( kind );
         const bool held = hand_shown() && ( same_end( e, g_canvas.wire_end ) || same_end( e, g_canvas.wire_drop ) ), lit = held || same_end( e, g_canvas.hot_end );
         const Color color = held ? T().select : edge_color( kind );
-        d_text_in( FONT_BOLD, h.size, h.text, color_fade( color, held ? 1 : fade ), edge_word( kind ), kind == ITEM_OUTPUT ? ALIGN_LEFT : ALIGN_RIGHT );
-        if ( g_canvas.heads ) draw_plus( h.plus, color_mix( T().canvas_bg, color, lit ? 1 : max_of( fade, 0.5f ) ), kind == ITEM_SETTING, lit );
+        d_text_in( FONT_BOLD, h.size, h.text, color_fade( color, held ? 1 : fade ), edge_word( kind ), kind == ITEM_OUTPUT || kind >= ITEM_STATE ? ALIGN_LEFT : ALIGN_RIGHT );
+        if ( g_canvas.heads && kind != ITEM_METHOD ) draw_plus( h.plus, color_mix( T().canvas_bg, color, lit ? 1 : max_of( fade, 0.5f ) ), kind == ITEM_SETTING, lit );
     }
 }
 
@@ -283,5 +317,6 @@ static void draw_item( const Doc *d, int index, float fade, Attention attention 
     k.mark = attention == ATT_FED ? T().wire_out : attention == ATT_FEEDS ? T().wire_in : 0;
     if ( it.kind == ITEM_BLOCK )      draw_block( d, it, r, k );
     else if ( it.kind == ITEM_VALUE ) draw_value( it, r, k );
+    else if ( it.kind >= ITEM_STATE ) draw_leaf_row( it, r, k );
     else                              draw_edge_item( d, it, r, k );
 }

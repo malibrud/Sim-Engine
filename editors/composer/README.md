@@ -2,7 +2,8 @@
 
 A native tool for `.se` composites: it draws them, and is on the way to authoring them. It is a
 prototype. So far it adds, names, moves, wires, groups and deletes blocks, and the composite's
-own inputs, outputs and settings, and it runs the model and draws its curves.
+own inputs, outputs and settings, and it runs the model and draws its curves. Of a leaf it makes
+everything but the code, which is written in your own editor.
 
 ```powershell
 .\build.ps1                                                     # build\composer.exe
@@ -16,8 +17,9 @@ On Linux:
 
 It uses X11 and OpenGL 3.3 and no toolkit; on a Wayland desktop it runs through XWayland. To build it takes
 g++ or clang++ and the headers of X11, Xrandr and OpenGL (on Ubuntu `libx11-dev libxrandr-dev libgl-dev`).
-The Open and Save dialogs are `zenity` or `kdialog`, whichever is installed; without one, a file can
-still be named on the command line or dropped on the window. The size of text follows `Xft.dpi`, read at the start.
+The Open and Save dialogs are the desktop's own, asked for from `xdg-desktop-portal`, which Ubuntu and
+Omarchy come with; where it has none, `zenity` or `kdialog` is used if installed. Without any, a file
+can still be named on the command line or dropped on the window. The size of text follows `Xft.dpi`, read at the start.
 The picture is the same as on Windows, but for a rounding of the colors that no eye can see.
 
 Under WSL it draws in software unless told to use the graphics card:
@@ -38,15 +40,17 @@ Under WSL it draws in software unless told to use the graphics card:
 | F, Z | fit everything, go to the selection |
 | Drag from a port | draw a wire, or take the one on an input somewhere else |
 | Drag from a block's port to the edge | make an input or output of the composite, wired to it |
-| + on the edge | add an input, output or setting: click and type it in, or drag to a block's port |
+| + on the edge | add an input, output or setting: click and type it in, or drag to a block's port. In a leaf, a state too |
 | Click a port | the same as a drag from it, carried to the next click, with pan and zoom on the way |
-| Drag from Nodes, Space | add a block: from the list, or by part of its name, at the mouse |
+| Drag from Nodes, Space | add a block: from the list, or by part of its name, at the mouse. Space makes a new leaf too |
 | Ctrl+G, Ctrl+Shift+G | put a group around the selected blocks, take the selected group away |
-| F2 | rename the selected block, group, input, output or setting |
+| F2 | rename the selected block, group, input, output, setting or state |
 | Delete | take out what is selected: blocks, a wire, an input, output or setting; of a group only the box |
 | W, G, T, H | wire style, grid, theme, the list of keys in the corner |
 | Ctrl+R | run the simulation |
-| Ctrl+N, Ctrl+O, Ctrl+F | new, open, filter the node list |
+| Double-click a method of a leaf | open the file in your editor |
+| Ctrl+N, Ctrl+Shift+N | a new composite, a new leaf |
+| Ctrl+O, Ctrl+F | open, filter the node list |
 
 The open `.se` file and the theme reload when they are saved. Every color, size and speed is
 in `themes/*.theme`. The button in a panel's title moves it to the next side of the window.
@@ -58,6 +62,7 @@ which is compiled only when something in `src/` has changed. Each file includes 
 |---|---|
 | `load.cpp`, `prose.cpp` | reads a `.se` file into the plain structs of `graph.h`. With `edit.cpp` and `study.cpp`, all that knows about `sec` |
 | `edit.cpp` | changes to the text of a model, found with `sec`'s parser |
+| `scan.cpp` | finds braces and names in that text, past comments and strings, also in the C++ of a leaf |
 | `study.cpp` | reads and changes `.sim` and `.settings` files, puts the model together, and tells a new value from a new program |
 | `run.cpp` | the worker that builds and runs a model, and the hidden process that hosts it |
 | `sim_panel.cpp`, `plot.cpp` | the Simulate panel, and its curves |
@@ -72,6 +77,7 @@ which is compiled only when something in `src/` has changed. Each file includes 
 | `app.cpp` | documents, the other panels, the frame |
 | `ui.cpp`, `draw.cpp`, `font.cpp`, `theme.cpp` | the immediate-mode core and what it draws with |
 | `os_win32.cpp`, `os_linux.cpp` | the window, its input, files and other programs, behind `os.h` |
+| `portal_linux.cpp` | the desktop's file dialog, over D-Bus |
 | `render_d3d11.cpp`, `render_gl.cpp` | the two shapes everything is drawn with, behind `render.h` |
 
 Fonts: Roboto and Droid Sans (Apache 2.0), Cousine (SIL OFL 1.1). `third_party/stb_truetype.h`
@@ -105,6 +111,37 @@ paths of the files beside it begin, or from the top of the project. The history 
 A save that would leave something unusable is refused, with the reason: a name the language does
 not allow, or a folder from which the blocks in it can't be found.
 
+## Writing a leaf
+
+A leaf is a node with code of its own instead of blocks. *New leaf*, or Ctrl+Shift+N, opens an empty
+one, which is saved the way a composite is. One of the project's leaves opens the same way: settings
+and inputs on the left edge, outputs on the right, and inside a box with its states and its methods.
+A leaf of the library is shown as the block it is.
+
+The + of a list adds to it, F2 renames and Delete removes, as on a composite. A state also has a kind,
+*continuous*, *discrete* or *finite*, and what it starts at. `int` alone is taken as `int(-)`, a number
+with no unit, and a bool starts at 0 or 1.
+
+The composer puts in the methods the language then requires, with nothing in them: `output()` for
+the outputs, `derivative()` for continuous states, `next()` for the others. An empty one builds, and
+gives zeros, so the leaf can be put in a model before it is written. Until there is something between
+its braces, the composer also keeps its list of inputs: all of them for `derivative()` and `next()`, and
+for `output()` all of them too, or none once there is a state. An empty one goes when nothing needs it.
+
+A method with anything in it, even a comment, is the author's. Then only names change in it: a new
+name for an input, output, setting or state is put in wherever the code has `in.`, `out.`, `param.`, `state.`,
+`der.` or `next.` in front of the old one. What the code still uses can't be deleted, and the message
+says where it is. A new input has to be put in the parentheses by hand.
+
+*Edit source*, or a double-click on a method, opens the file in the program that `.se` files open with. With unsaved
+changes the button says *Save and edit source* and does that, and a double-click only says so. Each save in
+the editor shows here at once. Details of a method lists what it has to write and what it can read, by the
+names they have in the code. Orange is what is left to do: a method to be written, an output
+that no code writes, a setting or an input that no code uses. These are found by name, not by running the C++.
+
+`vars`, `native`, helper functions, output groups, `init()` and `final()` are written in the editor. The composer
+shows such methods and leaves the rest as it is.
+
 ## Adding, naming and deleting blocks
 
 A click on a node in the Nodes list shows in Details what it does, with its settings, ports and
@@ -129,6 +166,20 @@ that needs two shows `(m, ?)` until both are known. To type them, or change them
 the block's name; Details has a field for them too. A plain number the block was given stays as it is
 and is in the new unit from then on. Wires that no longer fit turn red, and a value in a unit of its
 own that no longer fits is said at the top. Opening a file never writes any.
+
+### A leaf that does not exist yet
+
+Below what Space finds is *New leaf*, with what was typed as its name, unless there is a node called
+that already. The first letter is made a capital. It makes an empty leaf and a block of it, so a
+missing part gets its place first and its ports and code later: a double-click on the block opens it.
+When nothing else matches, Enter takes it.
+
+The leaf goes beside the composite and in its package. Like any change it is in no file until the
+composite is saved, and then the leaf's file is written first. It is in the Nodes list and in
+simulations before that. A composite that has no file yet is saved first, since the leaf needs a folder.
+
+Making the leaf is one undo step, with its block. Undo takes both away, but not a leaf that has
+been changed since or that has a file by then: that one stays in the Nodes list.
 
 ## Groups
 

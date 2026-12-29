@@ -78,6 +78,8 @@ static void link_row( const Doc *d, u64 id, Str text, Color color, int to, int w
     if ( s.clicked ) canvas_show_item( d, to );
 }
 
+static void method_link( const Doc *d, int item, int id, Color color, float width ) { link_row( d, ( 3ull << 32 ) + id, str_fmt( ui_arena(), "%s()", d->items[item].name.p ), color, item, -1, width ); }
+
 static void setting_row( const Item& it, const Setting& s, float width )
 {
     DetailRow row = { MARK_SETTING, setting_lacks( it, s ), s.name, setting_text( it, s ), {}, s.brief };
@@ -193,7 +195,9 @@ static void heading( Str name, Str under, float width )
 // A file to see, an item (its number and 1) to name anew, the blocks selected to be a group or the
 // group selected to be none or to get another title, new units for the block selected, or a
 // new type or default for what is selected on the edge.
-struct DetailsAsk { Str open; int rename; bool group, ungroup, title; bool typed; Str units; bool typed_type, typed_value; Str type, value; };
+// `source`: the text of the open node is to be written in the editor. `edit`: that of a block's, at this path.
+// `state_kind`: what a state is to be.
+struct DetailsAsk { bool source; Str edit; Str state_kind; Str open; int rename; bool group, ungroup, title; bool typed; Str units; bool typed_type, typed_value; Str type, value; };
 // A block, or the open node itself when `item` is -1.
 // Why there is an orange line around a block or a group.
 static void overlap_rows( const Doc *d, int item, int group, float width )
@@ -259,6 +263,14 @@ static bool units_field( const Doc *d, const Item& it, float width )
     else if ( it.units_due ) ui_prose( str( now[0] ? "The ? is still to be settled, by a wire or here." : "Settled by the first wire that says what they are, or here." ), width, T().warn );
     return done;
 }
+// The editor reads the file, so what is only here has to be there first.
+static bool has_changes( const char *path );        // that are not saved
+static bool source_button( const Doc *d )
+{
+    if ( d->untitled ) return ui_button( "Save and edit source", "It needs a file for your editor to open: asks for its name and folder" );
+    if ( d->unsaved )  return ui_button( "Save and edit source", "What you changed here is saved first, so that your editor has it too" );
+    return ui_button( "Edit source", d->path.p );
+}
 // `listed`: it was picked in the list of nodes, and is not what the drawing shows.
 static DetailsAsk block_details( const Doc *d, const Item& it, int item, bool editable, bool listed, float width )
 {
@@ -276,7 +288,8 @@ static DetailsAsk block_details( const Doc *d, const Item& it, int item, bool ed
     ui_push( ui_box( 0, sum_size(), sum_size(), ui_key( "open row" ) ) );
     if ( listed && ui_button( "Open", "Or double-click it in the list" ) ) ask.open = it.path;
     if ( !it.whole && ui_button( it.composite ? "Look inside" : "View node", "Or double-click the block" ) ) ask.open = it.path;
-    if ( ( item >= 0 || !d->untitled ) && ui_button( "Edit source", it.path.p ) ) os_open_in_editor( it.path.p );
+    if ( item < 0 && !listed && !d->library ) ask.source = source_button( d );
+    else if ( has_changes( it.path.p ) ? ui_button( "Save and edit source", "What you changed in it is saved first, so that your editor has it too" ) : ui_button( "Edit source", it.path.p ) ) ask.edit = it.path;
     if ( item >= 0 && editable && ui_button( "Rename", "F2" ) ) ask.rename = item + 1;
     ui_pop();
     if ( item >= 0 && editable && it.unit_names.n && units_field( d, it, width ) ) { ask.typed = true; ask.units = str( g_units.text ); }
@@ -302,12 +315,23 @@ static DetailsAsk block_details( const Doc *d, const Item& it, int item, bool ed
 static const char *TYPE_HINT  = "like m/s^2, - for no unit, or math.Vec3(m)";
 static const char *TYPE_BAD   = "There is no such unit or type here. A unit looks like m/s^2, or - for none, and a type like math.Vec3(m).";
 static const char *VALUE_HINT = "none: set where it is used";
-// An input, output or setting of the open composite, or a literal.
+static const char *STATE_TYPE_HINT = "like m/s, int, bool, or a finite type";
+static const char *STATE_KINDS[] = { "continuous", "discrete", "finite" };
+// A button for each kind of state, the one it is lit. Returns another when that is pressed.
+static const char *state_kinds( Str now )
+{
+    static const char *TIPS[] = { "It flows: derivative() says how fast it changes, and the solver does the rest", "It jumps once a step, in next(), and holds the outputs in between",
+                                  "The state of a state machine, a gear or a mode: it jumps in next()" };
+    const char *to = nullptr;
+    for ( int k = 0; k < 3; ++k ) if ( ui_button( STATE_KINDS[k], TIPS[k], str_eq( now, str( STATE_KINDS[k] ) ) ) && !str_eq( now, str( STATE_KINDS[k] ) ) ) to = STATE_KINDS[k];
+    return to;
+}
+// An input, output or setting of the open node, a state of a leaf, or a literal.
 static DetailsAsk edge_details( const Doc *d, int item, bool editable, float width )
 {
     DetailsAsk ask = {};
     const Item& it = d->items[item];
-    const char *what = it.kind == ITEM_INPUT ? "input" : it.kind == ITEM_OUTPUT ? "output" : "setting";
+    const char *what = it.kind == ITEM_INPUT ? "input" : it.kind == ITEM_OUTPUT ? "output" : it.kind == ITEM_STATE ? "state" : "setting";
     heading( it.name, it.kind == ITEM_VALUE ? str( "constant" ) : str_fmt( ui_arena(), "%s of %s", what, d->name.p ), width );
     if ( it.doc.n ) { ui_gap( S( 8 ) ); ui_prose( it.doc, width, T().text ); }
     editable = editable && it.kind != ITEM_VALUE && it.text_type.n;
@@ -317,8 +341,15 @@ static DetailsAsk edge_details( const Doc *d, int item, bool editable, float wid
         ui_push( ui_box( 0, sum_size(), sum_size(), ui_key( "open row" ) ) );
         if ( ui_button( "Rename", "F2" ) ) ask.rename = item + 1;
         ui_pop();
+        if ( it.kind == ITEM_STATE )
+        {
+            section_title( "KIND" );
+            ui_push( ui_box( 0, sum_size(), sum_size(), ui_key( "kind row" ) ) );
+            if ( const char *to = state_kinds( it.states[0].kind ) ) ask.state_kind = str( to );
+            ui_pop();
+        }
         section_title( "UNIT OR TYPE" );
-        if ( text_field( &g_type, "type", field_owner( d, it ), it.text_type.p, {}, TYPE_HINT, width ) ) { ask.typed_type = true; ask.type = str( g_type.text ); }
+        if ( text_field( &g_type, "type", field_owner( d, it ), it.text_type.p, {}, it.kind == ITEM_STATE ? STATE_TYPE_HINT : TYPE_HINT, width ) ) { ask.typed_type = true; ask.type = str( g_type.text ); }
         if ( g_type.bad ) ui_prose( str( TYPE_BAD ), width, T().warn );
     }
     const Setting *known = it.kind == ITEM_SETTING ? setting_named( d->settings, it.name ) : nullptr;
@@ -329,6 +360,13 @@ static DetailsAsk edge_details( const Doc *d, int item, bool editable, float wid
         if ( text_field( &g_value, "value", field_owner( d, it ), known->value.n ? value_bare( known->value ).p : "", {}, VALUE_HINT, width ) ) { ask.typed_value = true; ask.value = str( g_value.text ); }
         if ( g_value.bad ) ui_prose( str( g_value_why ), width, T().warn );
     }
+    const State *state = it.kind == ITEM_STATE ? &it.states.v[0] : nullptr;
+    if ( editable && state && state->initial.n < (int)sizeof g_value.text - 1 )
+    {
+        section_title( "STARTS AT" );
+        if ( text_field( &g_value, "value", field_owner( d, it ), state->initial.n ? value_bare( state->initial ).p : "", {}, "0", width ) ) { ask.typed_value = true; ask.value = str( g_value.text ); }
+        if ( g_value.bad ) ui_prose( str( g_value_why ), width, T().warn );
+    }
     if ( known && !( editable && fits ) )
     {
         Setting s = *known;
@@ -336,7 +374,7 @@ static DetailsAsk edge_details( const Doc *d, int item, bool editable, float wid
         section_title( "VALUE" );
         setting_row( d->self, s, width );
     }
-    else if ( !known && it.kind != ITEM_VALUE )
+    else if ( !known && it.kind != ITEM_VALUE && !state )
     {
         if ( !editable ) section_title( "TYPE" );
         if ( !editable ) detail_row( { MARK_PORT, it.kind == ITEM_OUTPUT && !it.in[0].wires, it.name, member_text( {}, it.type, it.scalar ), {}, {} }, width );
@@ -344,10 +382,24 @@ static DetailsAsk edge_details( const Doc *d, int item, bool editable, float wid
             if ( str_eq( d->self.out[p].name, it.name ) ) kind_row( d->self.out[p], width );
     }
     // Everything it reaches: other settings of this node, then blocks.
-    section_title( it.kind == ITEM_OUTPUT ? "COMES FROM" : "USED BY" );
     int count = 0;
-    for ( int i = 0; it.kind == ITEM_SETTING && i < d->uses.count; ++i )
-        if ( d->uses[i].from == item ) { link_row( d, ( 1ull << 32 ) + i, str_fmt( ui_arena(), "sets %s", d->items[d->uses[i].to].name.p ), T().wire_out, d->uses[i].to, -1, width ); ++count; }
+    if ( state )
+    {
+        section_title( "WRITTEN BY" );
+        for ( int i = 0; i < d->uses.count; ++i ) if ( d->uses[i].to == item ) { method_link( d, d->uses[i].from, i, T().wire_in, width ); ++count; }
+        if ( !count ) ui_label( str( "no code writes it yet" ), T().warn, S( GUTTER ) );
+        count = 0;
+    }
+    section_title( it.kind == ITEM_OUTPUT ? d->leaf ? "WRITTEN BY" : "COMES FROM" : "USED BY" );
+    for ( int i = 0; i < d->uses.count; ++i )
+    {
+        const Use& u = d->uses[i];
+        const bool out = u.from == item;
+        if ( !out && ( u.to != item || it.kind != ITEM_OUTPUT ) ) continue;
+        if ( const int other = out ? u.to : u.from; d->items[other].kind == ITEM_METHOD ) method_link( d, other, d->uses.count + i, out ? T().wire_out : T().wire_in, width );
+        else link_row( d, ( 1ull << 32 ) + i, use_text( d, u ), T().wire_out, other, -1, width );
+        ++count;
+    }
     for ( int w = 0; w < d->wires.count; ++w )
     {
         const Wire& x = d->wires[w];
@@ -356,7 +408,69 @@ static DetailsAsk edge_details( const Doc *d, int item, bool editable, float wid
         else continue;
         ++count;
     }
-    if ( !count ) ui_label( str( it.kind == ITEM_OUTPUT ? "needs a source" : "nothing uses it" ), T().warn, S( GUTTER ) );
+    if ( !count ) ui_label( str( d->leaf ? it.kind == ITEM_OUTPUT ? "no code writes it yet" : "no code uses it yet" : it.kind == ITEM_OUTPUT ? "needs a source" : "nothing uses it" ), T().warn, S( GUTTER ) );
+    return ask;
+}
+// What the code of a method has to work with, by the names it goes by there. That is what the
+// author wants beside the editor.
+static DetailsAsk method_details( const Doc *d, int item, bool editable, float width )
+{
+    DetailsAsk ask = {};
+    const Item& it = d->items[item];
+    const Str name = it.name;
+    auto is = [&]( const char *s ) { return str_eq( name, str( s ) ); };
+    heading( str_fmt( ui_arena(), "%s%s%s(%s)", name.p, it.writes.n ? " " : "", it.writes.n ? it.writes.p : "", it.type.n ? it.type.p : "" ), str_fmt( ui_arena(), "method of %s, %s", d->name.p, it.note.p ), width );
+    ui_gap( S( 8 ) );
+    ui_prose( str( method_about( name ) ), width, T().text );
+    if ( it.doc.n ) { ui_gap( S( 6 ) ); ui_prose( it.doc, width, note_color() ); }
+    if ( editable )
+    {
+        ui_gap( S( 8 ) );
+        ui_push( ui_box( 0, sum_size(), sum_size(), ui_key( "open row" ) ) );
+        ask.source = source_button( d );
+        ui_pop();
+    }
+    auto row = [&]( MarkKind mark, const char *word, const Item& of, Str what ) { detail_row( { mark, false, str_fmt( ui_arena(), "%s.%s", word, of.name.p ), what, of.kind == ITEM_STATE ? of.states[0].kind : Str{}, {} }, width ); };
+    auto in_list = [&]( Str list, Str s )
+    {
+        for ( int from = 0, at = 0; at <= list.n; ++at )
+            if ( at == list.n || list.p[at] == ',' ) { if ( str_eq( { list.p + from, at - from }, s ) ) return true; from = at + 2; }
+        return false;
+    };
+    const bool run_end = is( "final" ), starts = is( "init" );
+    if ( !run_end ) section_title( "TO WRITE" );
+    int count = 0;
+    for ( int i = 0; !run_end && i < d->items.count; ++i )
+    {
+        const Item& of = d->items[i];
+        const bool state = of.kind == ITEM_STATE, flows = state && str_eq( of.states[0].kind, str( "continuous" ) );
+        if ( is( "output" ) && of.kind == ITEM_OUTPUT && ( !it.writes.n || in_list( it.writes, of.name ) ) ) row( MARK_PORT, "out", of, member_text( {}, of.type, of.scalar ) );
+        else if ( is( "derivative" ) && flows ) row( MARK_STATE, "der", of, toned( TONE_UNIT, of.states[0].rate ) );
+        else if ( is( "next" ) && state )       row( MARK_STATE, "next", of, tone_join( member_text( {}, of.type, of.scalar ), toned( TONE_QUIET, str( flows ? "only if it jumps" : "" ) ) ) );
+        else if ( starts && state )             row( MARK_STATE, "state", of, member_text( {}, of.type, of.scalar ) );
+        else continue;
+        ++count;
+    }
+    if ( !count && !run_end ) ui_label( str( "nothing" ), T().text_muted, S( GUTTER ) );
+    section_title( "TO READ" );
+    count = 0;
+    bool left_out = false;
+    for ( ItemKind kind : { ITEM_SETTING, ITEM_INPUT, ITEM_STATE } )
+        for ( int i = 0; i < d->items.count; ++i )
+        {
+            const Item& of = d->items[i];
+            if ( of.kind != kind || ( kind == ITEM_STATE && starts ) ) continue;
+            if ( kind == ITEM_INPUT && !in_list( it.type, of.name ) ) { left_out = true; continue; }
+            row( kind == ITEM_SETTING ? MARK_SETTING : kind == ITEM_INPUT ? MARK_PORT : MARK_STATE, kind == ITEM_SETTING ? "param" : kind == ITEM_INPUT ? "in" : "state", of, member_text( {}, kind == ITEM_SETTING && of.out.count ? of.out.v[0].type : of.type, kind == ITEM_SETTING && of.out.count ? of.out.v[0].scalar : of.scalar ) );
+            ++count;
+        }
+    if ( !count ) ui_label( str( "nothing" ), T().text_muted, S( GUTTER ) );
+    if ( left_out && !starts && !run_end )
+    {
+        ui_gap( S( 6 ) );
+        ui_prose( str( is( "output" ) ? "An input is there once it is named between the parentheses, output(u). The output then depends on it directly, which a loop in the model must not do all the way round."
+                                      : "An input is there once it is named between the parentheses." ), width, note_color() );
+    }
     return ask;
 }
 static DetailsAsk group_details( const Doc *d, int group, bool editable, float width )
@@ -432,6 +546,7 @@ static DetailsAsk details_panel( const Doc *d, bool editable, bool listed, float
     width -= 2 * b->pad + S( 4 );
     if ( !d )            ui_label( str( "Nothing open." ), T().text_muted );
     else if ( g_canvas.many.count ) ask = many_details( d, editable, width );
+    else if ( item >= 0 && d->items[item].kind == ITEM_METHOD ) ask = method_details( d, item, editable, width );
     else if ( item >= 0 && d->items[item].kind != ITEM_BLOCK ) ask = edge_details( d, item, editable, width );
     else if ( item >= 0 && d->composite ) ask = block_details( d, d->items[item], item, editable, false, width );
     else if ( wire >= 0 )        wire_details( d, wire, width );

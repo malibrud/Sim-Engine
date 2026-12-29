@@ -5,6 +5,7 @@
 #include "graph.h"
 #include "prose.cpp"
 #include "os.h"
+#include "scan.cpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -581,6 +582,7 @@ struct Loader
             out.type    = keep( d, type_label( s.type, binding ) );
             out.scalar  = is_scalar( s.type );
             out.kind    = str( se::ast::state_kind_name( s.kind ) );
+            out.rate    = keep( d, s.der_unit.str() );
             if ( s.initial ) out.initial = keep( d, se::expr_to_string( s.initial ) );
             out.brief   = keep( d, first_sentence( member_comment( *def.file, s.loc.line ) ) );
             push( &d->arena, &it->states, out );
@@ -642,6 +644,32 @@ struct Loader
         return add( it, s );
     }
 
+    // The open node's own inputs or outputs.
+    void boundary( const std::vector<se::Field>& fields, ItemKind kind, const se::FileInfo& file )
+    {
+        for ( const se::Field& f : fields )
+        {
+            Item it = {};
+            it.kind  = kind;
+            it.group = -1;
+            it.name  = keep( d, f.name );
+            it.type  = keep( d, type_label( f.type, {} ) );
+            it.scalar = is_scalar( f.type );
+            it.doc   = keep( d, member_comment( file, f.loc.line ) );
+            it.brief = keep( d, first_sentence( member_comment( file, f.loc.line ) ) );
+            it.line  = (int)f.loc.line;
+            Port p = {};
+            p.name = it.name;
+            p.type = it.type;
+            p.scalar = it.scalar;
+            p.whole_type = keep( d, whole_type( f.type ) );
+            push( &d->arena, kind == ITEM_INPUT ? &it.out : &it.in, p );
+            Side s;
+            s.value_type = f.type;
+            s.typed = true;
+            add( it, s );
+        }
+    }
     // Every setting of the open node, whether or not anything uses it.
     void setting_items( const se::NodeInfo& node )
     {
@@ -808,6 +836,98 @@ static void sort_kinds( Loader& L )
     for ( int a = 0; a < d->kinds; ++a ) for ( int b = 0; b < d->kinds; ++b ) d->fits[a * d->kinds + b] = types_fit( types[a], types[b] );
 }
 
+// The types of what is the node's own, as they can be typed.
+static void say_types( Loader& L, const se::NodeInfo& root )
+{
+    auto typed_as = [&]( ItemKind kind, const string& name, const se::ast::TypeRef& type ) { int i = L.item_named( kind, name ); if ( i >= 0 ) L.d->items[i].text_type = keep( L.d, text_type( *root.file->src, type ) ); };
+    for ( const se::ast::SettingDecl& s : root.def->settings ) typed_as( ITEM_SETTING, s.name, s.type );
+    for ( const se::ast::FieldDecl& f : root.def->inputs )     typed_as( ITEM_INPUT, f.name, f.type );
+    for ( const se::ast::FieldDecl& f : root.def->outputs )    typed_as( ITEM_OUTPUT, f.name, f.type );
+    for ( const se::ast::StateDecl& s : root.def->states )     typed_as( ITEM_STATE, s.name, s.type );
+}
+
+// A leaf from inside. What its methods read and write is looked up in their code by name. A node
+// has no wires for that, so it only tells what belongs together, and what nothing uses yet.
+static void load_leaf( Loader& L, const se::NodeInfo& root )
+{
+    Doc *d = L.d;
+    const string text( root.file->src->text() );
+    L.setting_items( root );
+    L.boundary( root.inputs, ITEM_INPUT, *root.file );
+    for ( size_t i = 0; i < root.states.size(); ++i )
+    {
+        Item it = {};
+        it.kind   = ITEM_STATE;
+        it.group  = -1;
+        it.name   = keep( d, root.states[i].name );
+        it.type   = d->self.states[(int)i].type;
+        it.scalar = d->self.states[(int)i].scalar;
+        it.line   = (int)root.states[i].loc.line;
+        it.doc    = keep( d, member_comment( *root.file, root.states[i].loc.line ) );
+        it.brief  = d->self.states[(int)i].brief;
+        push( &d->arena, &it.states, d->self.states[(int)i] );
+        it.note = it.states[0].kind;
+        L.add( it, {} );
+    }
+    const int first = d->items.count;
+    for ( const se::ast::Method& m : root.def->methods )
+    {
+        Item it = {};
+        it.kind  = ITEM_METHOD;
+        it.group = -1;
+        it.name  = keep( d, m.name() );
+        string reads, writes;
+        for ( const string& p : m.params ) reads += ( reads.empty() ? "" : ", " ) + p;
+        for ( const string& w : m.writes ) writes += ( writes.empty() ? "" : ", " ) + w;
+        it.type   = keep( d, reads );
+        it.writes = keep( d, writes );
+        it.line   = (int)m.loc.line;
+        it.doc    = keep( d, member_comment( *root.file, m.loc.line ) );
+        it.brief  = keep( d, first_sentence( member_comment( *root.file, m.loc.line ) ) );
+        bool any = false;
+        for ( char c : m.body.text ) { if ( c == '\n' ) any = false; else if ( !any && !isspace( (unsigned char)c ) ) { any = true; ++it.code; } }
+        it.note = keep( d, !it.code ? "to be written" : std::to_string( it.code ) + ( it.code == 1 ? " line" : " lines" ) );
+        L.add( it, {} );
+    }
+    L.boundary( root.outputs, ITEM_OUTPUT, *root.file );
+
+    for ( size_t i = 0; i < root.def->methods.size(); ++i )
+    {
+        const se::ast::Method& m = root.def->methods[i];
+        const int at = first + (int)i;
+        const size_t from = m.body.open.offset, to = edit::close_of( text, from );
+        auto has = [&]( const char *word, const string& name ) { return !edit::uses_of( text, from, to, word, name ).empty(); };
+        for ( const string& p : m.params ) L.use( L.item_named( ITEM_INPUT, p ), at );
+        for ( const auto& s : root.settings ) if ( has( "param", s.name ) ) L.use( L.item_named( ITEM_SETTING, s.name ), at );
+        for ( const auto& s : root.states )
+        {
+            const int state = L.item_named( ITEM_STATE, s.name );
+            if ( has( "state", s.name ) ) L.use( state, at );
+            if ( has( "der", s.name ) || has( "next", s.name ) ) L.use( at, state );
+        }
+        if ( m.which != se::ast::Method::Which::Output ) continue;
+        for ( const se::Field& f : root.outputs )
+        {
+            // `fill( out )` may write any of them.
+            const bool whole = !edit::whole_uses( text, from, to, "out" ).empty();
+            if ( !has( "out", f.name ) && !( whole && ( m.writes.empty() || std::count( m.writes.begin(), m.writes.end(), f.name ) ) ) ) continue;
+            const int out = L.item_named( ITEM_OUTPUT, f.name );
+            L.use( at, out );
+            d->items[out].in[0].wires = 1;
+        }
+    }
+    for ( int i = 0; i < d->items.count; ++i )
+    {
+        Item *it = &d->items[i];
+        it->unused = it->kind == ITEM_SETTING || it->kind == ITEM_INPUT;
+        for ( int u = 0; u < d->uses.count; ++u ) if ( d->uses[u].from == i ) it->unused = false;
+        // What a state starts at, how long an array is, and helper functions can go by a setting too.
+        if ( it->unused && it->kind == ITEM_SETTING ) it->unused = edit::uses_of( text, root.def->loc.offset, root.def->close.offset, "param", it->name.p ).empty();
+    }
+    say_types( L, root );
+    sort_kinds( L );
+}
+
 static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics& diag )
 {
     Doc *d = L.d;
@@ -823,33 +943,8 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
         out.parent = g.parent == (size_t)-1 ? -1 : (int)g.parent;
         push( &d->arena, &d->groups, out );
     }
-    auto boundary = [&]( const std::vector<se::Field>& fields, ItemKind kind )
-    {
-        for ( const se::Field& f : fields )
-        {
-            Item it = {};
-            it.kind  = kind;
-            it.group = -1;
-            it.name  = keep( d, f.name );
-            it.type  = keep( d, type_label( f.type, {} ) );
-            it.scalar = is_scalar( f.type );
-            it.doc   = keep( d, member_comment( *root.file, f.loc.line ) );
-            it.brief = keep( d, first_sentence( member_comment( *root.file, f.loc.line ) ) );
-            it.line  = (int)f.loc.line;
-            Port p = {};
-            p.name = it.name;
-            p.type = it.type;
-            p.scalar = it.scalar;
-            p.whole_type = keep( d, whole_type( f.type ) );
-            push( &d->arena, kind == ITEM_INPUT ? &it.out : &it.in, p );
-            Side s;
-            s.value_type = f.type;
-            s.typed = true;
-            L.add( it, s );
-        }
-    };
     L.setting_items( root );
-    boundary( root.inputs, ITEM_INPUT );
+    L.boundary( root.inputs, ITEM_INPUT, *root.file );
     std::map<string, Units> units = units_of( root, diag );
     for ( const se::ast::Instance& inst : st.instances )
     {
@@ -888,7 +983,7 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
         it.more      |= more || !formula.empty();
         L.add( it, s );
     }
-    boundary( root.outputs, ITEM_OUTPUT );
+    L.boundary( root.outputs, ITEM_OUTPUT, *root.file );
 
     int link = 0;
     for ( const se::ast::Wire& w : st.wires )
@@ -961,16 +1056,13 @@ static void load_composite( Loader& L, const se::NodeInfo& root, se::Diagnostics
         it->unused = it->kind == ITEM_SETTING && !it->out[0].wires;
         for ( int u = 0; u < d->uses.count; ++u ) if ( d->uses[u].from == i ) it->unused = false;
     }
-    auto typed_as = [&]( ItemKind kind, const string& name, const se::ast::TypeRef& type ) { int i = L.item_named( kind, name ); if ( i >= 0 ) d->items[i].text_type = keep( d, text_type( *root.file->src, type ) ); };
-    for ( const se::ast::SettingDecl& s : root.def->settings ) typed_as( ITEM_SETTING, s.name, s.type );
-    for ( const se::ast::FieldDecl& f : root.def->inputs )     typed_as( ITEM_INPUT, f.name, f.type );
-    for ( const se::ast::FieldDecl& f : root.def->outputs )    typed_as( ITEM_OUTPUT, f.name, f.type );
+    say_types( L, root );
     d->net_count = (int)L.seen_nets.size();
     sort_kinds( L );
 }
 
 // Every node under a root, for the browser panel.
-static void catalog( Doc *d, const string& dir, bool library )
+static void catalog( Doc *d, const string& dir, bool library, const Array<WorkText>& copies )
 {
     std::error_code ec;
     std::vector<string> files;
@@ -981,13 +1073,18 @@ static void catalog( Doc *d, const string& dir, bool library )
         if ( it->path().extension() == ".se" && name != "package.se" ) files.push_back( it->path().generic_u8string() );
         if ( files.size() > 5000 ) break;
     }
+    for ( int i = 0; i < copies.count; ++i )            // and those that have no file yet
+        if ( const string path = copies[i].path.p; copies[i].unwritten && fs::u8path( path ).extension() == ".se" && !path.compare( 0, dir.size() + 1, dir + "/" ) && std::find( files.begin(), files.end(), path ) == files.end() ) files.push_back( path );
     std::sort( files.begin(), files.end() );
     std::ostringstream sink;
     for ( const string& path : files )
     {
         se::Source src;
         string error;
-        if ( !se::Source::load( path, src, error ) ) continue;
+        const WorkText *copy = nullptr;
+        for ( int i = 0; i < copies.count; ++i ) if ( copies[i].unwritten && path == copies[i].path.p ) copy = &copies[i];
+        if ( copy ) src = se::Source( path, string( copy->text.p, copy->text.n ) );
+        else if ( !se::Source::load( path, src, error ) ) continue;
         se::Diagnostics diag( sink, false );
         std::unique_ptr<se::ast::ModelFile> file = se::Parser( src, diag ).parse_model_file();
         string stem = fs::u8path( path ).stem().u8string();
@@ -1045,7 +1142,7 @@ template <typename F> static void with_node( const char *path_in, const char *st
     resolver.use_working_copies( copy_of );
     string package = parsed->package.str();
     const se::NodeInfo *node = resolver.resolve_root( package.empty() ? stem : package + "." + stem, src, parsed->has_package ? parsed->package.loc : se::Loc{} );
-    if ( node && node->composite ) fn( *node, diag );
+    if ( node ) fn( *node, diag );
 }
 
 static bool has_inside( const se::NodeInfo& in, const se::NodeInfo& what, std::set<const se::NodeInfo *> *seen )
@@ -1108,6 +1205,7 @@ static string not_known( const se::ast::Expr *e, const se::NodeInfo& in )
     if ( e->kind == K::String ) return "Text in quotes can't be part of a number.";
     if ( e->kind == K::Name )
     {
+        if ( e->text == "true" || e->text == "false" ) return "Yes and no are written 1 and 0 here.";
         if ( e->text == "pi" || e->text == "e" || e->text == "inf" || e->text == "sample_rate" || e->text == "time_step" ) return "";
         return "There is nothing called " + e->text + " here." + ( in.setting( e->text ) ? " For the setting, write param." + e->text + "." : "" );
     }
@@ -1234,13 +1332,16 @@ static bool from_params( const se::Type& t )
     return any;
 }
 }  // namespace load
-Str doc_value_wrong( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Str block, Str setting )
+Str doc_value_wrong( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Str block, Str setting, bool state )
 {
     using namespace load;
     string why = "It can't be read there.";
     const string of( block.p ? block.p : "", block.n ), name( setting.p, setting.n );
     with_node( path, stdlib, copies, [&]( const se::NodeInfo& node, se::Diagnostics& diag )
     {
+        for ( const se::NodeInfo::StateInfo& s : node.states )
+            if ( state && s.name == name ) why = s.initial ? value_wrong( s.initial, s.type, name, node, diag ) : "";
+        if ( state ) return;
         if ( of.empty() )
         {
             const se::NodeInfo::SettingInfo *s = node.setting( name );
@@ -1312,6 +1413,7 @@ Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies, 
 
     std::vector<string> roots = roots_of( file, *parsed, stdlib );
     d->root = keep( d, roots[0] );
+    d->library = roots[0] == stdlib || ( stdlib && *stdlib && fs::weakly_canonical( fs::u8path( stdlib ), ec ) == fs::weakly_canonical( fs::u8path( roots[0] ), ec ) );
 
     if ( !d->unreadable )
     {
@@ -1337,6 +1439,7 @@ Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies, 
             L.define( self, *node, {}, node_comment( *node ) );
             if ( about ) {}
             else if ( node->composite ) load_composite( L, *node, diag );
+            else if ( !d->library ) { d->leaf = true; load_leaf( L, *node ); }
             else
             {
                 // A leaf has no diagram of its own. It is shown as the block others see.
@@ -1350,10 +1453,9 @@ Doc *doc_load( const char *path_in, const char *stdlib, Array<WorkText> copies, 
             }
         }
     }
-    d->library  = roots[0] == stdlib || ( stdlib && *stdlib && fs::weakly_canonical( fs::u8path( stdlib ), ec ) == fs::weakly_canonical( fs::u8path( roots[0] ), ec ) );
     d->errors   = diag.error_count();
     d->warnings = diag.warning_count();
-    for ( size_t i = 0; !about && i < roots.size(); ++i ) catalog( d, roots[i], i > 0 || roots[i] == stdlib );
+    for ( size_t i = 0; !about && i < roots.size(); ++i ) catalog( d, roots[i], i > 0 || roots[i] == stdlib, copies );
     d->log = keep( d, log.str() );
     double t1 = os_time();
     if ( !about ) doc_layout( d );

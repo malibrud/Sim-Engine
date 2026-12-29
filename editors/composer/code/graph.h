@@ -11,6 +11,8 @@ enum ItemKind
     ITEM_OUTPUT,        // one of its outputs, at the right edge
     ITEM_SETTING,       // one of its settings, at the left edge above the inputs
     ITEM_VALUE,         // a literal used as a wire source, beside its reader
+    ITEM_STATE,         // a state of the open leaf, inside it. `states` has the one
+    ITEM_METHOD,        // one of its methods: `name` is "output", `type` the inputs it takes, "u, v"
 };
 enum PkgKind { PKG_PROJECT, PKG_MATH, PKG_SIG, PKG_KIN, PKG_NET };
 
@@ -38,7 +40,7 @@ struct Setting
     Str  real, from;    // `param.headPos` followed to what it holds, and the setting it came from
     bool given, required, scalar;
 };
-struct State { Str name, type, kind, initial, brief; bool scalar; };
+struct State { Str name, type, kind, initial, brief; bool scalar; Str rate; };       // `rate`: the unit of its derivative
 struct Item
 {
     ItemKind kind;
@@ -57,7 +59,10 @@ struct Item
     PkgKind pkg;
     bool composite, missing, scalar;
     bool whole;         // the open node itself: nothing is wired to it, and a setting may well be unset
-    bool unused;        // a setting that nothing reads
+    bool unused;        // a setting that nothing reads. An input too, in a leaf
+    int  code;          // a method: how many lines of code it has. 0: it is still to be written
+    Str  writes;        // and which outputs, when it says so: "y, z"
+    Str  note;          // what the row of a state or a method says on its right: "continuous", "3 lines"
     bool placed;        // x and y are the author's
     bool raised;        // dragged last, so drawn over the others
     bool overlaps;      // on another block, or in the box of a group it is not in
@@ -90,7 +95,8 @@ struct Wire
     Array<Step> steps;
 };
 // A setting named in the default of another setting of the open node. Both are on its edge, so
-// no line is drawn. These are items of a composite, or slots of a leaf.
+// no line is drawn. These are items of a composite, or slots of a leaf that is only shown. In a
+// leaf that can be changed they also run to a method from what it reads, and on to what it writes.
 struct Use { int from, to; };
 struct Group { Str label, doc, brief; int parent; float x, y, w, h; bool raised, overlaps; };
 
@@ -103,6 +109,8 @@ struct Doc
     Str   root;             // the folder its package path begins in
     bool  untitled;         // it has no file yet
     bool  composite;
+    bool  leaf;             // a leaf that can be changed: drawn from inside, its states and methods within its edge
+    bool  unsaved;          // the text is not what is on the disk
     bool  unreadable;       // the text does not parse; `log` says where
     bool  library;          // part of the standard library, which the composer does not change
     bool  has_layout;       // the text has a `layout` section
@@ -123,19 +131,24 @@ struct Doc
     int   kinds;            // how many types its ports have between them,
     bool *fits;             // and which goes into which: [from * kinds + to]
     Rect  frame;            // the composite's own edge, where its settings, inputs and outputs sit
+    Rect  inner;            // in a leaf: the box with its states and methods,
+    float states_at, methods_at;    // and where their headings are
     Rect  bounds;
     Str   log;              // what the compiler said, as it says it
     int   errors, warnings;
     double load_ms, layout_ms;
 };
 
+// Whether it is drawn with its own edge around it, which can be added to.
+inline bool has_edge( const Doc *d ) { return d->composite || d->leaf; }
 // Whether a wire from one port to the other is one sec would accept, as far as is known.
 inline bool ports_fit( const Doc *d, const Port& from, const Port& to ) { return !from.kind || !to.kind || d->fits[( from.kind - 1 ) * d->kinds + to.kind - 1]; }
 // Where a wire lands: an input of a block or of the composite's far edge, or a setting's row.
 inline Port& wire_end( const Doc *d, const Wire& w ) { const Item& to = d->items[w.dst]; return w.sets ? to.slots.v[w.dst_port] : to.in.v[w.dst_port]; }
 
 // `copies`: the files whose text is not to be read from the disk, with what to read instead.
-struct WorkText { Str path, text; };
+// `unwritten`: there is no such file yet, though there will be.
+struct WorkText { Str path, text; bool unwritten = false; };
 // How many errors the front end finds with these texts, whatever they are.
 int doc_errors( const char *path, const char *stdlib, Array<WorkText> copies );
 // The units that wires settle, of the blocks whose units the text at `path` does not say. Only those
@@ -143,11 +156,11 @@ int doc_errors( const char *path, const char *stdlib, Array<WorkText> copies );
 struct Settled { Str block, units; };
 void doc_settled( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Array<Settled> *out );
 // Whether a setting's value is one its type can have: of a block, or of the open node itself when
-// `block` is empty. The front end only says so once a whole simulation is put together.
-Str  doc_value_wrong( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Str block, Str setting );
-// Whether the composite at `path`, one of `copies`, has itself somewhere inside, which nothing can build.
-// The types of its blocks that no root has, each once. False when the composite itself does not resolve.
+// `block` is empty, or what one of its states starts at. The front end only says so once a whole simulation is put together.
+Str  doc_value_wrong( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Str block, Str setting, bool state = false );
+// The types of its blocks that no root has, each once. False when the node itself does not resolve.
 bool doc_missing( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Array<Str> *out );
+// Whether the composite at `path`, one of `copies`, has itself somewhere inside, which nothing can build.
 bool doc_in_itself( const char *path, const char *stdlib, Array<WorkText> copies );
 // `about`: only what the node is, in `self`. No drawing and no catalog, so it is quick.
 Doc *doc_load( const char *path, const char *stdlib, Array<WorkText> copies = {}, bool about = false );

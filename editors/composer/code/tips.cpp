@@ -22,8 +22,8 @@ static void tip_readers( const Doc *d, int item, int port, int first )
     int count = 0;
     auto line = [&]( Str s ) { if ( count++ < MOST ) tip_line( TONE_QUIET, s ); };
     if ( first >= 0 ) line( reach_text( d, d->wires[first] ) );
-    for ( int i = 0; d->items[item].kind == ITEM_SETTING && first < 0 && i < d->uses.count; ++i )
-        if ( d->uses[i].from == item ) line( str_fmt( ui_arena(), "sets %s", d->items[d->uses[i].to].name.p ) );
+    for ( int i = 0; first < 0 && i < d->uses.count; ++i )
+        if ( d->uses[i].from == item ) line( use_text( d, d->uses[i] ) );
     for ( int w = 0; w < d->wires.count; ++w )
         if ( w != first && d->wires[w].src == item && d->wires[w].src_port == port ) line( reach_text( d, d->wires[w] ) );
     if ( count > MOST ) tip_line( TONE_QUIET, str_fmt( ui_arena(), "and %d more", count - MOST ) );
@@ -61,6 +61,13 @@ static void slot_tip( const Doc *d, int item, int slot )
     if ( g_canvas.hot_value ) tip_line( TONE_QUIET, str( "Click to type a value" ) );
     for ( int i = 0; it.whole && i < d->uses.count; ++i )
         if ( d->uses[i].from == slot ) tip_line( TONE_QUIET, str_fmt( ui_arena(), "sets %s", it.slots[d->uses[i].to].name.p ) );
+}
+static void method_tip( const Doc *d, const Item& it )
+{
+    tip_line( TONE_PLAIN, str( method_about( it.name ) ) );
+    tip_line( TONE_PLAIN, it.brief );
+    if ( !it.code ) tip_line( TONE_WARN, str( "it has no code yet" ) );
+    if ( g_canvas.heads ) tip_line( TONE_QUIET, str( d->untitled || d->unsaved ? "Save it, then double-click to write its code in your editor" : "Double-click to write its code in your editor" ) );
 }
 static void state_tip( const State& s )
 {
@@ -104,7 +111,8 @@ static void edge_tip( const Doc *d, int item )
     tip_line( TONE_PLAIN, it.brief );
     if ( it.kind == ITEM_OUTPUT ) tip_sources( d, item, 0 );
     else tip_readers( d, item, 0, -1 );
-    if ( it.unused ) tip_line( TONE_WARN, str( "nothing uses it" ) );
+    if ( it.unused ) tip_line( TONE_WARN, str( d->leaf ? "no code uses it yet" : "nothing uses it" ) );
+    if ( d->leaf && it.kind == ITEM_OUTPUT && !it.in[0].wires ) tip_line( TONE_WARN, str( "no code writes it yet" ) );
 }
 static void wire_tip( const Doc *d, int wire )
 {
@@ -127,7 +135,8 @@ static void canvas_tip( const Doc *d )
     if ( is_new( c->hot_end ) )
     {
         const ItemKind kind = new_kind( c->hot_end );
-        tip_line( TONE_PLAIN, str_fmt( ui_arena(), "Click to add %s %s", kind == ITEM_SETTING ? "a" : "an", kind_word( kind ) ) );
+        tip_line( TONE_PLAIN, str_fmt( ui_arena(), "Click to add %s %s", kind == ITEM_SETTING || kind == ITEM_STATE ? "a" : "an", kind_word( kind ) ) );
+        if ( d->leaf ) return;
         tip_line( TONE_QUIET, str_fmt( ui_arena(), "Or drag from here to %s, and it takes the name and type", kind == ITEM_OUTPUT ? "a block's output" : kind == ITEM_SETTING ? "a block's setting or input" : "a block's input" ) );
     }
     else if ( c->hot_item >= 0 )
@@ -144,6 +153,8 @@ static void canvas_tip( const Doc *d )
         else if ( c->hot_state >= 0 )     state_tip( it.states[c->hot_state] );
         else if ( c->hot_port >= 0 )      port_tip( d, c->hot_item, c->hot_port / 2, c->hot_port & 1 );
         else if ( it.kind == ITEM_BLOCK ) block_tip( it );
+        else if ( it.kind == ITEM_STATE )  state_tip( it.states[0] );
+        else if ( it.kind == ITEM_METHOD ) method_tip( d, it );
         else                              edge_tip( d, c->hot_item );
     }
     else if ( c->hot_wire >= 0 )  wire_tip( d, c->hot_wire );

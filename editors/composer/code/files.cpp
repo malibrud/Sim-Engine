@@ -12,6 +12,7 @@ struct Edit                     // one step of a history: what was done, and the
     Array<Move> moves;          // EDIT_MOVE: what was asked for, so that it could be done to another text
     Str text;
     Str what;                   // EDIT_MODEL: in words, after "undo"
+    struct WorkFile *made;      // EDIT_MODEL: the file of a new leaf, which came with it
     u64 when;                   // counts up over all files, so that undo takes back the last thing done
 };
 struct WorkFile
@@ -20,6 +21,7 @@ struct WorkFile
     Arena arena;                // every text of the history, for as long as the program runs
     bool  untitled;             // there is no file yet. `path` is where it would be in the project it was made in
     Str   beside;               // and the folder to offer when it gets one
+    bool  unwritten;            // it is to be a file at `path`, and is not one yet
     bool  bom;                  // the file begins with a byte order mark, which `text` leaves out
     Str   text;                 // the working copy
     Str   saved;                // what the file held when it was last read or written
@@ -80,13 +82,26 @@ static WorkFile *file_make( const char *path, Str text )
 {
     WorkFile *f = file_new( path, "", text );
     f->untitled = false;
+    f->unwritten = true;
     f->saved = {};
     return f;
+}
+// Out of the list, as if it had never been made. The history that made it can put it back.
+static void file_drop( WorkFile *f )
+{
+    for ( WorkFile **at = &g_files; *at; at = &( *at )->next ) if ( *at == f ) { *at = f->next; f->next = nullptr; return; }
+}
+// The text of every open file, with `text` in place of that of `but`.
+static Array<WorkText> open_texts( Arena *a, const WorkFile *but = nullptr, Str text = {} )
+{
+    Array<WorkText> out = {};
+    for ( const WorkFile *f = g_files; f; f = f->next ) push( a, &out, WorkText{ str_copy( a, f->path.p, f->path.n ), f == but ? text : f->text, f->unwritten } );
+    return out;
 }
 
 static void file_change( WorkFile *f, EditKind kind, Str text, Array<Move> moves = {}, Str what = {} )
 {
-    push( &f->arena, &f->undo, Edit{ kind, moves, f->text, what, ++g_edits } );
+    push( &f->arena, &f->undo, Edit{ kind, moves, f->text, what, nullptr, ++g_edits } );
     f->redo.count = 0;
     f->text = text;
 }
@@ -97,6 +112,12 @@ static bool file_step( WorkFile *f, bool back )
     if ( !from->count ) return false;
     Edit e = ( *from )[--from->count];
     swap_of( e.text, f->text );
+    // A leaf made in this step goes with it, unless it has a file by now or something was done in it.
+    if ( WorkFile *m = e.made; m && m->unwritten )
+    {
+        if ( back && !m->undo.count && !m->redo.count ) file_drop( m );
+        if ( !back && !file_named( m->path.p ) && !os_file_stamp( m->path.p ) ) { m->next = g_files; g_files = m; }
+    }
     push( &f->arena, to, e );
     return true;
 }
@@ -154,6 +175,7 @@ static SaveResult file_save( WorkFile *f )
     arena_free( &a );
     if ( !ok ) return SAVE_FAILED;
     f->saved = f->text;
+    f->unwritten = false;
     f->stamp = os_file_stamp( f->path.p );
     return SAVE_OK;
 }

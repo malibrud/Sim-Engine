@@ -52,6 +52,11 @@ if [ "$target" = test ]; then
     parts='model program editing wiring blocks groups edge simulate'
     pids=
     for part in $parts; do "$out/$exe" "$root" "$part" >"$out/$part.log" 2>&1 & pids="$pids $!"; done
+    # The file dialogs with a desktop made up for them.
+    if command -v dbus-run-session >/dev/null 2>&1 && python3 -c 'import dbus, gi' 2>/dev/null; then
+        COMPOSER_TEST_BUS=1 dbus-run-session -- "$out/$exe" "$root" dialogs >"$out/dialogs.log" 2>&1 & pids="$pids $!"
+        parts="$parts dialogs"
+    else echo 'composer dialogs: SKIPPED, it wants dbus-run-session, and dbus and gi for python3'; fi
     failed=0
     set -- $pids
     for part in $parts; do

@@ -28,7 +28,7 @@ static V2 end_at( const Doc *d, End e )
     return { e.output ? it.x + it.w : it.x, it.y + layout::item_port_y( &it, e.port, e.output ) };
 }
 // A constant belongs to the one wire it is written in, so nothing else starts there.
-static bool can_hold( const Item& it ) { return it.kind != ITEM_VALUE; }
+static bool can_hold( const Item& it ) { return it.kind < ITEM_VALUE; }
 
 // The port nearest to a point within `reach`: any, or only outputs or only inputs. What is
 // covered by the item `top` is out of reach.

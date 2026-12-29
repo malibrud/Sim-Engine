@@ -187,3 +187,17 @@ static Str reach_text( const Doc *d, const Wire& w )
     if ( w.sets ) return str_fmt( ui_arena(), "sets %s.%s", d->items[w.dst].name.p, wire_end( d, w ).name.p );
     return str_fmt( ui_arena(), "to %s", end_text( d, w.dst, w.dst_port, false ).p );
 }
+// The other use of a name, in the open node itself: "sets half", "used by derivative()".
+static Str use_text( const Doc *d, const Use& u )
+{
+    const Item& to = d->items[u.to];
+    return to.kind == ITEM_METHOD ? str_fmt( ui_arena(), "used by %s()", to.name.p ) : str_fmt( ui_arena(), "sets %s", to.name.p );
+}
+static const char *method_about( Str name )
+{
+    if ( str_eq( name, str( "init" ) ) )       return "Runs once, before the first step.";
+    if ( str_eq( name, str( "derivative" ) ) ) return "How fast each continuous state is changing.";
+    if ( str_eq( name, str( "next" ) ) )       return "Runs once a step, and says what the states jump to.";
+    if ( str_eq( name, str( "output" ) ) )     return "What the outputs are now.";
+    return "Runs once, when the run is over.";
+}

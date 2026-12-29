@@ -64,9 +64,9 @@ static void find_hot( const Doc *d, V2 world, bool editable )
     // A port can be taken hold of when it can be seen: on a block, its mark; on the edge, its name too.
     if ( !editable || c->stale || !edge_named( u ) ) return;
     if ( c->hot_item < 0 )
-        for ( ItemKind kind : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT } )
-            if ( rect_has( edge_heading( d, kind ).all, to_screen( world ) ) ) { c->hot_end = new_end( kind ); c->hot_wire = c->hot_group = -1; return; }
-    if ( c->hot_group >= 0 && c->hot_item < 0 ) return;
+        for ( ItemKind kind : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT, ITEM_STATE } )
+            if ( ( kind != ITEM_STATE || d->leaf ) && rect_has( edge_heading( d, kind ).all, to_screen( world ) ) ) { c->hot_end = new_end( kind ); c->hot_wire = c->hot_group = -1; return; }
+    if ( !d->composite || ( c->hot_group >= 0 && c->hot_item < 0 ) ) return;        // a leaf has no wires
     if ( c->hot_item >= 0 && d->items[c->hot_item].kind != ITEM_BLOCK )
     {
         if ( can_hold( d->items[c->hot_item] ) ) c->hot_end = { c->hot_item, 0, d->items[c->hot_item].kind != ITEM_OUTPUT };
@@ -241,7 +241,7 @@ static bool follow_press( Doc *d, const Signal& s, bool editable, WireAsk *wired
     if ( s.dragging && c->press == Canvas::PRESS_NONE )
     {
         bool left = g_ui.active_button == MOUSE_LEFT, on_blocks = c->press_item >= 0 || c->press_group >= 0;
-        c->press = c->carried ? Canvas::PRESS_PAN : left && editable && is_end( c->press_end ) ? Canvas::PRESS_WIRE : left && ( os_mods() & MOD_SHIFT ) && c->press_item < 0 ? Canvas::PRESS_BOX : left && on_blocks && editable ? ( os_mods() & MOD_CTRL ? Canvas::PRESS_COPY : Canvas::PRESS_MOVE ) : Canvas::PRESS_PAN;
+        c->press = c->carried ? Canvas::PRESS_PAN : left && editable && d->composite && is_end( c->press_end ) ? Canvas::PRESS_WIRE : left && ( os_mods() & MOD_SHIFT ) && c->press_item < 0 ? Canvas::PRESS_BOX : left && on_blocks && editable ? ( os_mods() & MOD_CTRL ? Canvas::PRESS_COPY : Canvas::PRESS_MOVE ) : Canvas::PRESS_PAN;
         if ( canvas_moving() || canvas_copying() ) begin_move( d );
         if ( c->press == Canvas::PRESS_WIRE ) begin_wire( d, c->press_end );
     }
@@ -274,7 +274,7 @@ static CanvasAsk canvas_input( Doc *d, const Box *box, bool editable )
 {
     Canvas *c = &g_canvas;
     Signal s = ui_signal( box );
-    editable = c->heads = editable && d->composite && !d->unreadable;
+    editable = c->heads = editable && has_edge( d ) && !d->unreadable;
     WireAsk wired = {};
     const End none = { NO_ITEM, 0, false };
     bool moved = follow_press( d, s, editable, &wired ), carried = c->carried;
@@ -366,11 +366,18 @@ static void draw_frames( const Doc *d, float others )
 {
     Canvas *c = &g_canvas;
     float round = T().block_radius * g_ui.scale * 1.5f;
-    if ( d->composite )
+    if ( has_edge( d ) )
     {
         Rect r = screen_rect( d->frame );
         d_box( r, T().frame_bg, T().frame_line, round, max_of( 1.f, floorf( T().block_border * 1.5f * g_ui.scale + 0.5f ) ) );
         draw_title( r, T().block_text, d->name );
+    }
+    if ( d->leaf )
+    {
+        const Rect r = screen_rect( d->inner );
+        const float line = max_of( 1.f, floorf( g_ui.scale ) ), y = to_screen( { 0, d->methods_at - 0.7f } ).y;
+        d_box( r, T().block_bg, T().block_line, round * 0.7f, line );
+        d_rect( { r.x0 + line, floorf( y ), r.x1 - line, floorf( y ) + line }, T().block_line );
     }
     for ( int raised = 0; raised < 2; ++raised )
         for ( int g = 0; g < d->groups.count; ++g )
@@ -615,33 +622,42 @@ static void draw_copies( const Doc *d )
 static void draw_hints( const Doc *d )
 {
     Canvas *c = &g_canvas;
-    struct Hint { const char *keys, *what; bool editing; };
+    enum Where : u8 { ALWAYS, IN_COMPOSITE, IN_LEAF, IN_BOTH };      // in what the hint is true
+    struct Hint { const char *keys, *what; Where where; };
     static const Hint HINTS[] = {
         { "Wheel",        "zoom" },
         { "Drag",         "pan" },
-        { "Drag a block", "move it, into a group or out; Ctrl+drag copies it, or a group by its title", true },
-        { "Drag a port",  "draw a wire, or take one off an input", true },
-        { "Drag to the edge", "make a port there an input or output", true },
-        { "+ on the edge", "add a setting, input or output: click, or drag to a block", true },
-        { "Click a value", "type over it, or over the units below a block's name", true },
-        { "Click a port", "carry a wire to the next click, pan and zoom on the way", true },
-        { "Click",        "select, trace its wires" },
-        { "Ctrl+click",   "select one more, or Shift+drag a box around some" },
-        { "Space",        "add a block, or drag one from Nodes", true },
-        { "Ctrl+G",       "group the selected blocks, Ctrl+Shift+G ungroup", true },
-        { "F2, Delete",   "rename what is selected, take it out", true },
-        { "Double-click", "go inside, Backspace back" },
-        { "Esc",          "cancel a drag, or clear", true },
-        { "Ctrl+Z",       "undo, Ctrl+Shift+Z redo", true },
+        { "Drag a block", "move it, into a group or out; Ctrl+drag copies it, or a group by its title", IN_COMPOSITE },
+        { "Drag a port",  "draw a wire, or take one off an input", IN_COMPOSITE },
+        { "Drag to the edge", "make a port there an input or output", IN_COMPOSITE },
+        { "+ on the edge", "add a setting, input or output: click, or drag to a block", IN_COMPOSITE },
+        { "Click a +",    "add a setting, input, output or state", IN_LEAF },
+        { "Click a value", "type over it, or over the units below a block's name", IN_COMPOSITE },
+        { "Click a port", "carry a wire to the next click, pan and zoom on the way", IN_COMPOSITE },
+        { "Click",        "select, trace its wires", IN_COMPOSITE },
+        { "Click",        "select, and see what belongs with it", IN_LEAF },
+        { "Ctrl+click",   "select one more, or Shift+drag a box around some", IN_COMPOSITE },
+        { "Space",        "add a block, or drag one from Nodes", IN_COMPOSITE },
+        { "Ctrl+G",       "group the selected blocks, Ctrl+Shift+G ungroup", IN_COMPOSITE },
+        { "F2, Delete",   "rename what is selected, take it out", IN_BOTH },
+        { "Double-click", "go inside, Backspace back", IN_COMPOSITE },
+        { "Double-click a method", "write its code in your editor", IN_LEAF },
+        { "Esc",          "cancel a drag, or clear", IN_BOTH },
+        { "Ctrl+Z",       "undo, Ctrl+Shift+Z redo", IN_BOTH },
         { "F",            "fit all" },
         { "H",            "hide this" },
     };
-    bool editing = d->composite && !d->library;
+    // Of a library node only what looks and does not touch.
+    auto shown = [&]( const Hint& h )
+    {
+        if ( d->library || !has_edge( d ) ) return h.where == ALWAYS || ( h.where == IN_COMPOSITE && ( !strcmp( h.keys, "Click" ) || !strcmp( h.keys, "Double-click" ) || !strcmp( h.keys, "Ctrl+click" ) ) );
+        return h.where == ALWAYS || h.where == IN_BOTH || ( h.where == IN_LEAF ) == d->leaf;
+    };
     float size = S( T().small_size - 1 ), row = floorf( size * 1.55f ), gap = S( 12 ), pad = S( 8 ), keys = 0, what = 0;
     int rows = 0;
     for ( const Hint& h : HINTS )
     {
-        if ( h.editing && !editing ) continue;
+        if ( !shown( h ) ) continue;
         keys = max_of( keys, text_width( FONT_UI, size, str( h.keys ) ) );
         what = max_of( what, text_width( FONT_UI, size, str( h.what ) ) );
         ++rows;
@@ -657,7 +673,7 @@ static void draw_hints( const Doc *d )
     float y = r.y0 + pad;
     for ( const Hint& h : HINTS )
     {
-        if ( h.editing && !editing ) continue;
+        if ( !shown( h ) ) continue;
         float x = r.x0 + pad;
         d_text_in( FONT_UI, size, { x, y, x + keys + 1, y + row }, color_fade( T().text_muted, 0.85f * c->hints_seen ), str( h.keys ) );
         d_text_in( FONT_UI, size, { x + keys + gap, y, r.x1, y + row }, color_fade( T().text_muted, 0.55f * c->hints_seen ), str( h.what ) );
@@ -692,7 +708,7 @@ static void canvas_draw( Box *b )
     if ( !d ) return;
     if ( !d->items.count )
     {
-        if ( d->composite )
+        if ( has_edge( d ) )
         {
             draw_frames( d, 1 );
             draw_edge_headings( d, 1 );
@@ -722,7 +738,7 @@ static void canvas_draw( Box *b )
     Array<LitWire> lit = draw_wires( d, focus, width, others, attention );
     if ( unit_px( c->cam.zoom ) > 7 ) draw_dots( d, lit, width, others );
     // There is no line between two settings on the edge.
-    for ( int i = 0; focus.item >= 0 && d->composite && c->hot_port < 0 && i < d->uses.count; ++i )
+    for ( int i = 0; focus.item >= 0 && has_edge( d ) && c->hot_port < 0 && i < d->uses.count; ++i )
     {
         if ( d->uses[i].from == focus.item ) attention[d->uses[i].to] = ATT_FED;
         if ( d->uses[i].to == focus.item )   attention[d->uses[i].from] = ATT_FEEDS;
@@ -731,7 +747,7 @@ static void canvas_draw( Box *b )
     if ( hand_shown() ) for ( int i = 0; i < d->items.count; ++i ) attention[i] = item_called( d, i ) ? ATT_NEAR : ATT_NONE;
     for ( int raised = 0; raised < 2; ++raised )
         for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].raised == !!raised ) draw_item( d, i, attention[i] ? 1.f : others, attention[i] );
-    if ( d->composite ) draw_edge_headings( d, others );
+    if ( has_edge( d ) ) draw_edge_headings( d, others );
     draw_ghost();
     draw_copies( d );
     draw_drop_words( d );

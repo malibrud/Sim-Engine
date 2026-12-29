@@ -850,6 +850,7 @@ namespace layout
 {
 // Where the heading of a list crosses the composite's edge: over the first of the list, or where
 // the first would be when there is none.
+static const float HEAD_OVER = 1.2f;
 static V2 edge_head( const Doc *d, ItemKind kind )
 {
     auto list = [&]( ItemKind k, float *top, float *bottom )
@@ -859,7 +860,9 @@ static V2 edge_head( const Doc *d, ItemKind kind )
             if ( d->items[i].kind == k ) { *top = min_of( *top, d->items[i].y ); *bottom = max_of( *bottom, d->items[i].y + d->items[i].h ); }
         return *top < 1e9f;
     };
-    const float OVER = 1.2f, APART = 2;
+    if ( kind == ITEM_STATE )  return { d->inner.x0, d->states_at };
+    if ( kind == ITEM_METHOD ) return { d->inner.x0, d->methods_at };
+    const float OVER = HEAD_OVER, APART = 2;
     float top, bottom;
     const float x = kind == ITEM_OUTPUT ? d->frame.x1 : d->frame.x0;
     if ( list( kind, &top, &bottom ) ) return { x, top - OVER };
@@ -877,6 +880,60 @@ static void room_for_heads( Doc *d )
     d->bounds.y1 = max_of( d->bounds.y1, d->frame.y1 );
 }
 }  // namespace layout
+
+static float row_name_width( const Item& it )
+{
+    float w = text_width( FONT_UI, layout::PORT_SIZE, it.name );
+    if ( it.kind == ITEM_METHOD ) w += text_width( FONT_UI, layout::PORT_SIZE, it.writes ) + text_width( FONT_UI, layout::PORT_SIZE, it.type ) + 0.8f;
+    return w;
+}
+// A leaf: its settings and inputs down the left edge, its outputs down the right, and between them
+// a box with its states and its methods, a row for each.
+static void doc_layout_leaf( Doc *d )
+{
+    using namespace layout;
+    const float TOP = 4, SIDE_GAP = 3, ROW_HEAD = 0.7f;        // the middle of a heading over its first row
+    float left = TOP, right = TOP, wide = 13, settings = 0, inputs = 0, states = 0;
+    for ( int i = 0; i < d->items.count; ++i )
+    {
+        Item *it = &d->items[i];
+        item_size( it );
+        settings += it->kind == ITEM_SETTING;
+        inputs += it->kind == ITEM_INPUT;
+        states += it->kind == ITEM_STATE;
+        if ( it->kind == ITEM_STATE || it->kind == ITEM_METHOD ) wide = max_of( wide, ceilf( row_name_width( *it ) + text_width( FONT_UI, TYPE_SIZE, it->note ) + STATE_MARK + 3 ) );
+    }
+    // As on a composite: names a row apart, and a wider break where the inputs begin, or where they would.
+    float next[2] = { TOP, settings ? TOP + 2 * settings + KINDS_GAP - 1 : TOP + 2 };
+    left = inputs ? next[1] + 2 * inputs : settings ? next[1] : TOP + 2;
+    d->inner.x0 = SIDE_GAP;
+    d->inner.x1 = d->inner.x0 + wide;
+    d->frame = { 0, 0, d->inner.x1 + SIDE_GAP, 0 };
+    d->states_at = TOP - ROW_HEAD;
+    float state = TOP, method = TOP + states + 2;
+    d->methods_at = method - ROW_HEAD;
+    for ( int i = 0; i < d->items.count; ++i )
+    {
+        Item *it = &d->items[i];
+        it->x = it->kind == ITEM_OUTPUT ? d->frame.x1 : d->frame.x0 - it->w;
+        if ( it->kind == ITEM_SETTING )     { it->y = next[0]; next[0] += 2; }
+        else if ( it->kind == ITEM_INPUT )  { it->y = next[1]; next[1] += 2; }
+        else if ( it->kind == ITEM_OUTPUT ) { it->y = right; right += 2; }
+        else
+        {
+            float *y = it->kind == ITEM_STATE ? &state : &method;
+            it->x = d->inner.x0;
+            it->w = wide;
+            it->y = ( *y )++;
+        }
+    }
+    d->inner.y0 = 2.4f;
+    d->inner.y1 = method + 0.5f;
+    d->frame.y1 = ceilf( max_of( d->inner.y1 + 1, max_of( left, right ) ) );
+    d->bounds = d->frame;
+    for ( int i = 0; i < d->items.count; ++i ) { d->bounds.x0 = min_of( d->bounds.x0, d->items[i].x ); d->bounds.x1 = max_of( d->bounds.x1, d->items[i].x + d->items[i].w ); }
+    ++d->drawn;
+}
 
 static void doc_layout_auto( Doc *d )
 {

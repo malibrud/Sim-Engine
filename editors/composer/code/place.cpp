@@ -563,6 +563,7 @@ void doc_follow( Doc *d, bool quick )
 
 void doc_layout( Doc *d )
 {
+    if ( d->leaf ) { doc_layout_leaf( d ); return; }
     bool placed = false, inside = false;
     for ( int i = 0; i < d->items.count; ++i )
     {

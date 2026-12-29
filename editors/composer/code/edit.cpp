@@ -209,18 +209,6 @@ static std::vector<string> links_of( const se::ast::NodeDef& node )     // "a.x 
     return out;
 }
 
-// Past a comment or a string that begins at `i`, or `i` when none does.
-static size_t past_inert( const string& t, size_t i )
-{
-    if ( !t.compare( i, 2, "//" ) ) { while ( i < t.size() && t[i] != '\n' ) ++i; return i; }
-    if ( !t.compare( i, 2, "/*" ) ) { size_t e = t.find( "*/", i + 2 ); return e == string::npos ? t.size() : e + 2; }
-    if ( i < t.size() && t[i] == '"' )
-    {
-        for ( ++i; i < t.size() && t[i] != '"'; ++i ) if ( t[i] == '\\' ) ++i;
-        return min_of( i + 1, t.size() );
-    }
-    return i;
-}
 // The end of what is written from `i` on: before the next arrow, comma or semicolon, and before
 // any space or comment in front of that.
 static size_t endpoint_end( const string& t, size_t i )
@@ -235,11 +223,6 @@ static size_t endpoint_end( const string& t, size_t i )
         ++i;
     }
     return end;
-}
-static size_t find_mark( const string& t, size_t i, char mark )
-{
-    while ( i < t.size() && t[i] != mark ) { size_t past = past_inert( t, i ); i = past != i ? past : i + 1; }
-    return i;
 }
 static string slice( const string& t, const se::ast::Endpoint& e ) { return t.substr( e.loc.offset, endpoint_end( t, e.loc.offset ) - e.loc.offset ); }
 static void rewrite( string *t, const se::ast::Endpoint& e, const string& with ) { t->replace( e.loc.offset, endpoint_end( *t, e.loc.offset ) - e.loc.offset, with ); }
@@ -306,20 +289,6 @@ static string cut_link( string t, const se::ast::NodeDef& node, int link, bool t
     return {};
 }
 
-// The brace that closes the one at `open`.
-static size_t close_of( const string& t, size_t open )
-{
-    size_t i = open + 1;
-    for ( int depth = 1; i < t.size(); )
-    {
-        size_t past = past_inert( t, i );
-        if ( past != i ) { i = past; continue; }
-        depth += t[i] == '{' ? 1 : t[i] == '}' ? -1 : 0;
-        if ( !depth ) break;
-        ++i;
-    }
-    return min_of( i, t.size() );
-}
 // How the lines directly inside the braces around `at` are indented.
 static string indent_inside( const string& t, size_t structure, size_t at )
 {
@@ -1438,25 +1407,27 @@ static Str package_for( Arena *a, const char *path, const char *root )
 namespace edit
 {
 // One of the node's own, wherever it is kept.
-struct Member { string name; const se::ast::TypeRef *type; const se::ast::Expr *value; size_t at; };
+// `at`: where it begins, which for a state is at its kind, and `name_at` its name.
+struct Member { string name; const se::ast::TypeRef *type; const se::ast::Expr *value; size_t at, name_at; string kind; };
 static std::vector<Member> members( const se::ast::NodeDef& node, ItemKind kind )
 {
     std::vector<Member> out;
-    if ( kind == ITEM_SETTING ) for ( const se::ast::SettingDecl& s : node.settings ) out.push_back( { s.name, &s.type, s.default_value.get(), s.loc.offset } );
-    else for ( const se::ast::FieldDecl& f : kind == ITEM_INPUT ? node.inputs : node.outputs ) out.push_back( { f.name, &f.type, nullptr, f.loc.offset } );
+    if ( kind == ITEM_SETTING ) for ( const se::ast::SettingDecl& s : node.settings ) out.push_back( { s.name, &s.type, s.default_value.get(), s.loc.offset, s.loc.offset, "" } );
+    else if ( kind == ITEM_STATE ) for ( const se::ast::StateDecl& s : node.states ) out.push_back( { s.name, &s.type, s.initial.get(), s.kind_loc.offset, s.loc.offset, se::ast::state_kind_name( s.kind ) } );
+    else for ( const se::ast::FieldDecl& f : kind == ITEM_INPUT ? node.inputs : node.outputs ) out.push_back( { f.name, &f.type, nullptr, f.loc.offset, f.loc.offset, "" } );
     return out;
 }
-static const se::ast::SectionMark& section( const se::ast::NodeDef& node, ItemKind kind ) { return kind == ITEM_SETTING ? node.sec_settings : kind == ITEM_INPUT ? node.sec_inputs : node.sec_outputs; }
+static const se::ast::SectionMark& section( const se::ast::NodeDef& node, ItemKind kind ) { return kind == ITEM_SETTING ? node.sec_settings : kind == ITEM_INPUT ? node.sec_inputs : kind == ITEM_STATE ? node.sec_states : node.sec_outputs; }
 // "u, g = 9.8": what there is, to see that an edit touched nothing else.
 static std::vector<string> say_members( const se::ast::NodeDef& node, ItemKind kind )
 {
     std::vector<string> out;
-    for ( const Member& m : members( node, kind ) ) out.push_back( m.name + ( m.value ? " = " + se::expr_to_string( m.value ) : "" ) );
+    for ( const Member& m : members( node, kind ) ) out.push_back( m.kind + " " + m.name + ( m.value ? " = " + se::expr_to_string( m.value ) : "" ) );
     return out;
 }
 static bool same_but( const se::ast::NodeDef& a, const se::ast::NodeDef& b, ItemKind kind )
 {
-    for ( ItemKind k : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT } ) if ( k != kind && say_members( a, k ) != say_members( b, k ) ) return false;
+    for ( ItemKind k : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT, ITEM_STATE } ) if ( k != kind && say_members( a, k ) != say_members( b, k ) ) return false;
     return names_of( a ) == names_of( b );
 }
 static bool is_unit( const string& s )
@@ -1475,6 +1446,7 @@ static bool is_unit( const string& s )
 static string type_here( string *t, const se::ast::ModelFile& file, string type, const Array<Str>& packages )
 {
     if ( is_unit( type ) ) return "double(" + type + ")";
+    if ( type == "int" || type == "double" || type == "float" ) return type + "(-)";
     size_t end = 0;
     while ( end < type.size() && ( isalnum( (unsigned char)type[end] ) || type[end] == '_' || type[end] == '.' ) ) ++end;
     const string path = type.substr( 0, end ), rest = type.substr( end );
@@ -1492,7 +1464,14 @@ static string type_here( string *t, const se::ast::ModelFile& file, string type,
     return type;
 }
 
-// A line more in one of the three sections, which it makes if there is none.
+// How what is directly in the node is indented.
+static string inside_of( const string& t, const se::ast::NodeDef& node )
+{
+    if ( node.sec_structure.present ) return indent_at( t, node.sec_structure.loc.offset );
+    if ( !node.methods.empty() )      return indent_at( t, node.methods[0].loc.offset );
+    return indent_at( t, node.loc.offset ) + "    ";
+}
+// A line more in one of the sections, which it makes if there is none.
 static string add_member( string t, const se::ast::NodeDef& node, ItemKind kind, const string& name, const string& say )
 {
     const string nl = newline_of( t );
@@ -1522,46 +1501,46 @@ static string add_member( string t, const se::ast::NodeDef& node, ItemKind kind,
         size_t next = line_end( t, open );
         return next > close || !blank( t, open + 1, next ) ? t.insert( open + 1, " " + line ) : t.insert( next, in + line + nl );
     }
-    // Settings, inputs, outputs: below whichever of those before it there is, or first in the node.
-    const char *word = kind == ITEM_SETTING ? "settings" : kind == ITEM_INPUT ? "inputs" : "outputs";
+    // Settings, inputs, outputs, states: below whichever of those before it there is, or first in the node.
+    const char *word = kind == ITEM_SETTING ? "settings" : kind == ITEM_INPUT ? "inputs" : kind == ITEM_STATE ? "states" : "outputs";
     const se::ast::SectionMark *before = nullptr;
     if ( node.sec_units.present ) before = &node.sec_units;
-    if ( kind != ITEM_SETTING && node.sec_settings.present ) before = &node.sec_settings;
-    if ( kind == ITEM_OUTPUT && node.sec_inputs.present ) before = &node.sec_inputs;
+    for ( ItemKind k : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT, ITEM_STATE } )
+    {
+        if ( k == kind ) break;
+        if ( section( node, k ).present ) before = &section( node, k );
+    }
     size_t at = find_mark( t, before ? before->loc.offset : node.loc.offset, '{' );
     if ( before ) at = close_of( t, at );
     ++at;
     size_t stop = line_end( t, at ), rest = at;
     while ( rest < stop && isspace( (unsigned char)t[rest] ) ) ++rest;
     if ( rest < stop && t.compare( rest, 2, "//" ) ) return t.insert( at, string( " " ) + word + " { " + line + " }" );
-    const string in = before ? indent_at( t, before->loc.offset ) : indent_at( t, node.sec_structure.loc.offset );
+    const string in = before ? indent_at( t, before->loc.offset ) : inside_of( t, node );
     const string deep = in + ( !in.empty() && in[0] == '\t' ? "\t" : "    " );
     const string block = in + word + " {" + nl + deep + line + nl + in + "}" + nl;
-    if ( before ) return t.insert( stop, ( blank( t, stop, line_end( t, stop ) ) ? nl : "" ) + block );
-    return t.insert( stop, block + ( blank( t, stop, line_end( t, stop ) ) ? "" : nl ) );
+    const bool last = blank( t, stop, node.close.offset ), space = blank( t, stop, line_end( t, stop ) );       // nothing but the end of the node follows
+    if ( before ) return t.insert( stop, ( space || last ? nl : "" ) + block );
+    return t.insert( stop, block + ( space || last ? "" : nl ) );
 }
 
-// Where `word.name` is written between two places, `param.g` in `2 * param.g.z`: at the name.
-static std::vector<size_t> uses_of( const string& t, size_t from, size_t to, const string& word, const string& name )
-{
-    auto letter = [&]( size_t i ) { return i < t.size() && ( isalnum( (unsigned char)t[i] ) || t[i] == '_' ); };
-    const string all = word + "." + name;
-    std::vector<size_t> out;
-    for ( size_t i = from; i < to; )
-    {
-        size_t past = past_inert( t, i );
-        if ( past != i ) { i = past; continue; }
-        if ( !t.compare( i, all.size(), all ) && !letter( i + all.size() ) && ( !i || ( !letter( i - 1 ) && t[i - 1] != '.' ) ) ) out.push_back( i + word.size() + 1 );
-        ++i;
-    }
-    return out;
-}
 // In the tests of the node its ports are `in.u` and `out.y`.
 static std::vector<size_t> uses_in_tests( const string& t, const se::ast::NodeDef& node, ItemKind kind, const string& name )
 {
     if ( !node.sec_tests.present || kind == ITEM_SETTING ) return {};
     const size_t from = node.sec_tests.loc.offset;
     return uses_of( t, from, close_of( t, find_mark( t, from, '{' ) ), kind == ITEM_INPUT ? "in" : "out", name );
+}
+// Everywhere the text of a leaf goes by it: in the code of its methods, its tests, and in what others start at.
+static std::vector<size_t> uses_in_leaf( const string& t, const se::ast::NodeDef& node, ItemKind kind, const string& name )
+{
+    std::vector<size_t> out;
+    auto look = [&]( const char *word ) { for ( size_t i : uses_of( t, node.loc.offset, node.close.offset, word, name ) ) out.push_back( i ); };
+    if ( kind == ITEM_SETTING ) look( "param" );
+    if ( kind == ITEM_INPUT )   look( "in" );
+    if ( kind == ITEM_OUTPUT )  look( "out" );
+    if ( kind == ITEM_STATE )   for ( const char *word : { "state", "der", "next" } ) look( word );
+    return out;
 }
 // Whether this end of a wire is that member. A bare `self` is the only port there is.
 static bool is_member( const se::ast::Endpoint& e, bool source, ItemKind kind, const string& name, bool only )
@@ -1570,17 +1549,118 @@ static bool is_member( const se::ast::Endpoint& e, bool source, ItemKind kind, c
     if ( kind == ITEM_SETTING ) return source && !e.is_self && e.segs.size() > 1 && e.segs[0] == "param" && e.segs[1] == name;
     return e.is_self && source == ( kind == ITEM_INPUT ) && ( e.segs.empty() ? only : e.segs[0] == name );
 }
+
+// ─── The methods of a leaf ───────────────────────────────────────────────────
+// The language wants a method for whatever a leaf has: `output()` for its outputs, `derivative()` for its
+// continuous states, `next()` for the others. They are put in with nothing between the braces, and
+// what goes there is written in the author's editor. Until it is, the composer looks after the list of
+// inputs as well. From then on it only takes out what is no longer there.
+
+static bool is_leaf( const se::ast::NodeDef& node ) { return !node.sec_structure.present; }
+static bool is_empty( const se::ast::Method& m ) { return m.body.text.find_first_not_of( " \t\r\n" ) == string::npos; }
+static string listed( const std::vector<string>& names )
+{
+    string out;
+    for ( const string& s : names ) out += ( out.empty() ? "" : ", " ) + s;
+    return out;
+}
+static size_t method_end( const string& t, const se::ast::Method& m ) { return min_of( close_of( t, m.body.open.offset ) + 1, t.size() ); }
+static string add_method( string t, const se::ast::NodeDef& node, const string& head )
+{
+    const string nl = newline_of( t ), in = inside_of( t, node ), say = in + head + " {" + nl + in + "}" + nl;
+    if ( !node.methods.empty() )
+    {
+        const size_t end = method_end( t, node.methods.back() ), stop = line_end( t, end );
+        if ( stop <= node.close.offset && t[stop - 1] == '\n' ) return t.insert( stop, nl + say + ( blank( t, stop, line_end( t, stop ) ) || blank( t, stop, node.close.offset ) ? "" : nl ) );
+        return t.insert( end, nl + nl + say );
+    }
+    const size_t at = node.sec_tests.present ? node.sec_tests.loc.offset : node.close.offset, start = line_start( t, at );
+    if ( !blank( t, start, at ) ) return t.insert( at, nl + nl + say );
+    const bool top = blank( t, find_mark( t, node.loc.offset, '{' ) + 1, start ) || blank( t, start ? line_start( t, start - 1 ) : 0, start );
+    return t.insert( start, ( top ? "" : nl ) + say + ( node.sec_tests.present ? nl : "" ) );
+}
+// The next thing to do about them, or nothing. `lists`: the inputs or the states are not what they were.
+static string mend_methods( const string& t, const se::ast::NodeDef& node, bool lists )
+{
+    typedef se::ast::Method::Which Which;
+    std::vector<string> ins, left;
+    bool flows = false, jumps = false, der = false, next = false, plain = false, groups = false;
+    for ( const se::ast::FieldDecl& f : node.inputs )  ins.push_back( f.name );
+    for ( const se::ast::FieldDecl& f : node.outputs ) left.push_back( f.name );
+    for ( const se::ast::StateDecl& s : node.states ) ( s.kind == se::ast::StateKind::Continuous ? flows : jumps ) = true;
+    auto has = []( const std::vector<string>& v, const string& s ) { return std::find( v.begin(), v.end(), s ) != v.end(); };
+    // With states an output most often comes from them alone, which is also what keeps a loop from being algebraic.
+    const std::vector<string> direct = node.states.empty() ? ins : std::vector<string>{};
+    for ( const se::ast::Method& m : node.methods )
+    {
+        const bool out = m.which == Which::Output;
+        der |= m.which == Which::Derivative;
+        next |= m.which == Which::Next;
+        auto drop = [&]() { return drop_range( t, m.loc.offset, method_end( t, m ), true ); };
+        if ( is_empty( m ) && ( ( out && node.outputs.empty() ) || ( m.which == Which::Derivative && !flows ) || ( m.which == Which::Next && lists && !jumps ) ) ) return drop();
+        const size_t open = find_mark( t, m.loc.offset, '(' ), end = find_mark( t, open, ')' );
+        std::vector<string> keep;
+        for ( const string& p : m.params ) if ( has( ins, p ) ) keep.push_back( p );
+        if ( keep.size() == m.params.size() && lists && is_empty( m ) && m.writes.empty() && !m.is_default && m.which != Which::Init && m.which != Which::Final ) keep = out ? direct : ins;
+        if ( keep != m.params ) return t.substr( 0, open + 1 ) + listed( keep ) + t.substr( end );
+        if ( !out ) continue;
+        plain |= m.writes.empty();
+        groups |= !m.writes.empty();
+        std::vector<string> writes;
+        for ( const string& w : m.writes )
+        {
+            const auto at = std::find( left.begin(), left.end(), w );
+            if ( at != left.end() ) { writes.push_back( w ); left.erase( at ); }
+        }
+        if ( writes.size() == m.writes.size() ) continue;
+        if ( writes.empty() ) return is_empty( m ) ? drop() : t;
+        const size_t from = m.write_locs[0].offset, to = m.write_locs.back().offset + m.writes.back().size();
+        return t.substr( 0, from ) + listed( writes ) + t.substr( to );
+    }
+    if ( flows && !der )  return add_method( t, node, "derivative(" + listed( ins ) + ")" );
+    if ( jumps && !next ) return add_method( t, node, "next(" + listed( ins ) + ")" );
+    if ( !left.empty() && !plain ) return add_method( t, node, "output" + ( groups ? " " + listed( left ) + " " : string() ) + "(" + listed( direct ) + ")" );
+    return t;
+}
+static bool with_methods( string *t, const string& name, bool lists )
+{
+    for ( int round = 0; round < 64; ++round )
+    {
+        Parsed p = parse( *t, name );
+        if ( !p.node ) return false;
+        if ( !is_leaf( *p.node ) ) return true;
+        const string now = mend_methods( *t, *p.node, lists );
+        if ( now == *t ) return true;
+        *t = now;
+    }
+    return false;
+}
+static string method_text( const se::ast::Method& m ) { return string( m.name() ) + ( m.writes.empty() ? "" : " " + listed( m.writes ) ) + "()"; }
+// The first place in the code of a leaf that goes by it, "derivative()", or "".
+static string used_in( const string& text, const string& name, ItemKind kind, const string& what )
+{
+    const Parsed p = parse( text, name );
+    if ( !p.node || !is_leaf( *p.node ) ) return "";
+    for ( size_t at : uses_in_leaf( text, *p.node, kind, what ) )
+    {
+        for ( const se::ast::Method& m : p.node->methods ) if ( at > m.body.open.offset && at < method_end( text, m ) ) return method_text( m );
+        if ( p.node->sec_tests.present && at > p.node->sec_tests.loc.offset ) return "its tests";
+        return "its declarations";
+    }
+    return "";
+}
 }  // namespace edit
 
 // An input, output or setting more, the last of its kind. `type` is a type, or only a unit for a
 // number, and `value` a setting's default or nothing. With `far`, an end of a wire as the text has
-// it, there is a wire between the two as well, and those in `gone` make way for it.
-static bool edit_member_add( Arena *a, Str text, Str node, ItemKind kind, Str name, Str type, Str value, const Array<Str>& packages, Str far_end, Array<int> gone, Str *out )
+// it, there is a wire between the two as well, and those in `gone` make way for it. A leaf can have
+// states too, of the kind `state`, and gets the methods it then needs.
+static bool edit_member_add( Arena *a, Str text, Str node, ItemKind kind, Str name, Str type, Str value, const Array<Str>& packages, Str far_end, Array<int> gone, Str *out, Str state = {} )
 {
     using namespace edit;
     string t = text_of( text ), n = text_of( node ), call = text_of( name ), say = text_of( type ), val = text_of( value );
     Parsed p = parse( t, n );
-    if ( !p.node || !p.node->sec_structure.present || !is_name( call ) || say.empty() || !one_line( say ) || say.find_first_of( "{}=\"" ) != string::npos || !one_line( val ) ) return false;
+    if ( !p.node || ( kind == ITEM_STATE ) != ( state.n > 0 ) || ( is_leaf( *p.node ) ? far_end.n > 0 : kind == ITEM_STATE ) || !is_name( call ) || say.empty() || !one_line( say ) || say.find_first_of( "{}=\"" ) != string::npos || !one_line( val ) ) return false;
     for ( const Member& m : members( *p.node, kind ) ) if ( m.name == call ) return false;
     // A bare `self` in a wire no longer says which one is meant.
     std::vector<size_t> bare;
@@ -1603,8 +1683,9 @@ static bool edit_member_add( Arena *a, Str text, Str node, ItemKind kind, Str na
     string probe = t;
     say = type_here( &probe, *p.file, say, packages );
     for ( size_t i = bare.size(); i-- > 0; ) t.insert( bare[i], "." + had[0].name );
-    t = add_member( t, *p.node, kind, call, say + ( val.empty() ? "" : " = " + val ) + ";" );
+    t = add_member( t, *p.node, kind, state.n ? text_of( state ) + " " + call : call, say + ( val.empty() ? "" : " = " + val ) + ";" );
     type_here( &t, *p.file, text_of( type ), packages );                // the `use`, which is above all that
+    if ( is_leaf( *p.node ) && !with_methods( &t, n, kind == ITEM_INPUT || kind == ITEM_STATE ) ) return false;
     Parsed q = parse( t, n );
     if ( !q.node || !same_but( *p.node, *q.node, kind ) || links_of( *q.node ) != want ) return false;
     const std::vector<Member> now = members( *q.node, kind );
@@ -1623,7 +1704,7 @@ static bool edit_member_rename( Arena *a, Str text, Str node, ItemKind kind, Str
     if ( !p.node || !is_name( call ) ) return false;
     std::vector<size_t> at;
     std::vector<string> want;
-    for ( const Member& m : members( *p.node, kind ) ) { if ( m.name == call ) return false; if ( m.name == old ) at.push_back( m.at ); }
+    for ( const Member& m : members( *p.node, kind ) ) { if ( m.name == call ) return false; if ( m.name == old ) at.push_back( m.name_at ); }
     if ( at.size() != 1 ) return false;
     auto swap_in = [&]( const se::ast::Endpoint& e, bool source )
     {
@@ -1637,6 +1718,15 @@ static bool edit_member_rename( Arena *a, Str text, Str node, ItemKind kind, Str
         for ( const se::ast::Endpoint& e : w.dests ) { string s = swap_in( w.source, true ); want.push_back( s + " --> " + swap_in( e, false ) ); }
     if ( kind == ITEM_SETTING ) for ( size_t i : uses_of( t, p.node->loc.offset, p.node->close.offset, "param", old ) ) at.push_back( i );
     for ( size_t i : uses_in_tests( t, *p.node, kind, old ) ) at.push_back( i );
+    if ( is_leaf( *p.node ) )
+    {
+        for ( size_t i : uses_in_leaf( t, *p.node, kind, old ) ) at.push_back( i );
+        for ( const se::ast::Method& m : p.node->methods )
+        {
+            for ( size_t i = 0; kind == ITEM_INPUT && i < m.params.size(); ++i )  if ( m.params[i] == old ) at.push_back( m.param_locs[i].offset );
+            for ( size_t i = 0; kind == ITEM_OUTPUT && i < m.writes.size(); ++i ) if ( m.writes[i] == old ) at.push_back( m.write_locs[i].offset );
+        }
+    }
     std::sort( at.begin(), at.end() );
     at.erase( std::unique( at.begin(), at.end() ), at.end() );
     for ( size_t i = at.size(); i-- > 0; )
@@ -1679,7 +1769,7 @@ static bool edit_member_remove( Arena *a, Str text, Str node, ItemKind kind, Str
         if ( !p.node ) return false;
     }
     if ( kind == ITEM_SETTING && !uses_of( t, p.node->loc.offset, p.node->close.offset, "param", gone ).empty() ) return false;
-    if ( !uses_in_tests( t, *p.node, kind, gone ).empty() ) return false;
+    if ( !uses_in_tests( t, *p.node, kind, gone ).empty() || ( is_leaf( *p.node ) && !uses_in_leaf( t, *p.node, kind, gone ).empty() ) ) return false;
     size_t at = string::npos;
     for ( const Member& m : members( *p.node, kind ) ) if ( m.name == gone ) at = m.at;
     if ( at == string::npos ) return false;
@@ -1689,8 +1779,9 @@ static bool edit_member_remove( Arena *a, Str text, Str node, ItemKind kind, Str
     if ( had.size() == 1 )                              // nothing left in the section
     {
         const size_t from = section( *p.node, kind ).loc.offset, open = find_mark( t, from, '{' ), close = close_of( t, open );
-        if ( blank( t, open + 1, close ) ) t = drop_range( t, from, close + 1 );
+        if ( blank( t, open + 1, close ) ) t = drop_range( t, from, close + 1, is_leaf( *p.node ) );
     }
+    if ( is_leaf( *p.node ) && !with_methods( &t, n, kind == ITEM_INPUT || kind == ITEM_STATE ) ) return false;
     Parsed q = parse( t, n );
     return q.node && names_of( *q.node ) == blocks && links_of( *q.node ) == want && members( *q.node, kind ).size() + 1 == had.size() && keep( a, t, out );
 }
@@ -1706,7 +1797,7 @@ static bool edit_member_set( Arena *a, Str text, Str node, ItemKind kind, Str na
     const std::vector<Member> had = members( *p.node, kind );
     const Member *it = nullptr;
     for ( const Member& m : had ) if ( m.name == call ) it = &m;
-    if ( !it || ( value && kind != ITEM_SETTING ) ) return false;
+    if ( !it || ( value && kind != ITEM_SETTING && kind != ITEM_STATE ) ) return false;
     const size_t from = it->type->loc.offset, semi = find_mark( t, from, ';' ), eq = it->value ? min_of( find_mark( t, from, '=' ), semi ) : semi;
     auto back = [&]( size_t i ) { while ( i > from && isspace( (unsigned char)t[i - 1] ) ) --i; return i; };
     if ( value )
@@ -1742,4 +1833,36 @@ static bool edit_member_set( Arena *a, Str text, Str node, ItemKind kind, Str na
         else if ( ( now[i].value ? se::expr_to_string( now[i].value ) : "" ) != ( had[i].value ? se::expr_to_string( had[i].value ) : "" ) ) return false;
     }
     return keep( a, t, out );
+}
+
+// A state of another kind, with the methods the leaf then needs.
+static bool edit_state_kind( Arena *a, Str text, Str node, Str name, Str kind, Str *out )
+{
+    using namespace edit;
+    string t = text_of( text ), n = text_of( node ), call = text_of( name );
+    Parsed p = parse( t, n );
+    if ( !p.node || !is_leaf( *p.node ) ) return false;
+    for ( const Member& m : members( *p.node, ITEM_STATE ) )
+    {
+        if ( m.name != call ) continue;
+        if ( t.compare( m.at, m.kind.size(), m.kind ) ) return false;
+        // Types lined up in a column stay so: the room after the colon takes up the difference.
+        const string to = text_of( kind );
+        auto type_at = [&]( const Member& s ) { size_t i = t.find( ':', s.name_at ); while ( i != string::npos && ++i < t.size() && t[i] == ' ' ) {} return i; };
+        const size_t type = type_at( m );
+        bool lined = false;
+        if ( type != string::npos ) for ( const Member& s : members( *p.node, ITEM_STATE ) )
+            if ( const size_t other = type_at( s ); s.name != call && other != string::npos ) lined |= other - line_start( t, other ) == type - line_start( t, type );
+        if ( lined && to.size() < m.kind.size() ) t.insert( type, m.kind.size() - to.size(), ' ' );
+        if ( lined && to.size() > m.kind.size() )
+            for ( size_t more = to.size() - m.kind.size(), i = type; more && t[i - 1] == ' ' && t[i - 2] == ' '; --more ) t.erase( --i, 1 );
+        t.replace( m.at, m.kind.size(), to );
+        if ( !with_methods( &t, n, true ) ) return false;
+        Parsed q = parse( t, n );
+        if ( !q.node || !same_but( *p.node, *q.node, ITEM_STATE ) ) return false;
+        const std::vector<Member> now = members( *q.node, ITEM_STATE );
+        for ( const Member& x : now ) if ( x.name == call && x.kind == text_of( kind ) && now.size() == p.node->states.size() ) return keep( a, t, out );
+        return false;
+    }
+    return false;
 }

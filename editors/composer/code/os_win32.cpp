@@ -23,6 +23,7 @@ struct OS_State
     V2       fake_mouse;
     int      fake_mods;
     char     fake_save[1024];       // and pick their own file; empty: Cancel
+    char     edited[1024];          // and this is the last one their editor was asked to open
 };
 static OS_State g_os;
 
@@ -385,6 +386,7 @@ void os_clipboard_get( Arena *a, Str *out )
 }
 void os_open_in_editor( const char *path )
 {
+    if ( g_os.fake_input ) { snprintf( g_os.edited, sizeof g_os.edited, "%s", path ); return; }
     wchar_t w[1024];
     to_wide( path, w, 1024 );
     ShellExecuteW( g_os.window, L"open", w, nullptr, nullptr, SW_SHOWNORMAL );

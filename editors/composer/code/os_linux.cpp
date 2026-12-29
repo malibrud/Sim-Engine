@@ -1,8 +1,8 @@
 #pragma once
 // Linux: a window and its input through Xlib, which on a Wayland desktop means XWayland. The rest
-// is POSIX. Nothing here is a toolkit's: the two file dialogs are asked of the desktop's own
-// program for it, zenity or kdialog.
+// is POSIX. Nothing here is a toolkit's: the two file dialogs are the desktop's own.
 #include "os.h"
+#include "portal_linux.cpp"
 
 // Xlib has taken some very ordinary names. Three of them are types here too, and the rest are macros
 // that go again once its headers have been read.
@@ -75,6 +75,7 @@ struct OS_State
     V2       fake_mouse;
     int      fake_mods;
     char     fake_save[1024];       // and pick their own file; empty: Cancel
+    char     edited[1024];          // and this is the last one their editor was asked to open
 };
 static OS_State g_os;
 
@@ -217,17 +218,10 @@ static void dropped( Str s )
         while ( at < s.n && s.p[at] != '\n' ) ++at;
         ++at;
     }
-    at += 7;
-    while ( at < s.n && s.p[at] != '/' ) ++at;      // the name of a computer may be in between
-    if ( at >= s.n ) return;
-    OS_Event *e = add_event( EV_DROP_FILE );
-    int n = 0;
-    for ( ; at < s.n && s.p[at] != '\r' && s.p[at] != '\n' && n < (int)sizeof e->path - 1; ++at )
-    {
-        unsigned c = 0;
-        if ( s.p[at] == '%' && at + 2 < s.n && sscanf( s.p + at + 1, "%2x", &c ) == 1 ) { e->path[n++] = (char)c; at += 2; }
-        else e->path[n++] = s.p[at];
-    }
+    int end = at;
+    while ( end < s.n && s.p[end] != '\r' && s.p[end] != '\n' ) ++end;
+    char path[sizeof( OS_Event::path )];
+    if ( at < s.n && uri_path( { s.p + at, end - at }, path, sizeof path ) ) memcpy( add_event( EV_DROP_FILE )->path, path, sizeof path );
 }
 
 static void window_event( XEvent *e )
@@ -736,38 +730,87 @@ static bool ask( const char *command, char *out, int cap )
     arena_free( &said.arena );
     return code == 0 && ( !out || *out );
 }
-static bool has_dialogs()
+static bool has_programs() { return on_path( "zenity" ) || on_path( "kdialog" ); }
+
+// The desktop's dialog, and where there is none to be had PORTAL_NONE, for one of the programs to
+// be tried. One that did not answer is not waited for again if there is a program.
+static PortalAnswer ask_desktop( FileAsk ask, char *out, int cap )
 {
-    g_os.no_dialog = on_path( "zenity" ) || on_path( "kdialog" ) ? nullptr : "A file dialog needs zenity or kdialog, and neither is installed.";
-    return !g_os.no_dialog;
+    g_os.no_dialog = nullptr;
+    ask.parent = g_os.window;
+    const PortalAnswer got = g_portal_stuck && has_programs() ? PORTAL_NONE : portal_ask( ask, out, cap, &g_os.no_dialog );
+    if ( got == PORTAL_NONE && !has_programs() ) g_os.no_dialog = "There is no file dialog here: install xdg-desktop-portal-gtk, or zenity.";
+    return got;
 }
+static int is_press( Display *, XEvent *e, XPointer ) { return e->type == KeyPress || e->type == ButtonPress; }
+// What was clicked and typed here while a dialog was up was not meant for the drawing.
+static void forget_presses()
+{
+    XEvent e;
+    XSync( g_os.display, 0 );
+    while ( XCheckIfEvent( g_os.display, &e, is_press, nullptr ) ) {}
+}
+
 const char *os_dialog_missing() { return g_os.no_dialog; }
 bool os_open_dialog( char *out, int cap )
 {
-    if ( !has_dialogs() ) return false;
-    return ask( on_path( "zenity" ) ? "exec zenity --file-selection --title=Open --file-filter='Models and simulations (*.se, *.sim) | *.se *.sim' --file-filter='All files | *'"
-                                    : "exec kdialog --title Open --getopenfilename . '*.se *.sim|Models and simulations (*.se, *.sim)'", out, cap );
+    FileAsk f = {};
+    f.title = "Open";
+    f.filters[0] = { "Models and simulations (*.se, *.sim)", "*.se *.sim" };
+    f.filters[1] = { "All files", "*" };
+    const PortalAnswer got = ask_desktop( f, out, cap );
+    bool ok = got == PORTAL_PICKED;
+    if ( got == PORTAL_NONE && has_programs() )
+        ok = ask( on_path( "zenity" ) ? "exec zenity --file-selection --title=Open --file-filter='Models and simulations (*.se, *.sim) | *.se *.sim' --file-filter='All files | *'"
+                                      : "exec kdialog --title Open --getopenfilename . '*.se *.sim|Models and simulations (*.se, *.sim)'", out, cap );
+    forget_presses();
+    return ok;
+}
+
+// Written without its ending, a name is not the file that the dialog looked for.
+static bool add_ending( char *path, int cap, const char *end )
+{
+    const char *file = strrchr( path, '/' );
+    if ( !file || strchr( file, '.' ) ) return false;
+    strncat( path, end, (size_t)cap - strlen( path ) - 1 );
+    return true;
+}
+static bool save_by_program( Arena *a, const char *from, const char *what, const char *end, char *out, int cap )
+{
+    if ( !has_programs() ) return false;
+    const bool zenity = on_path( "zenity" );
+    const Str path = os_quoted( a, from );
+    const Str command = zenity ? str_fmt( a, "exec zenity --file-selection --save --confirm-overwrite --title=Save --filename=%s --file-filter='%s | *%s'", path.p, what, end )
+                               : str_fmt( a, "exec kdialog --title Save --getsavefilename %s '*%s|%s'", path.p, end, what );
+    if ( !ask( command.p, out, cap ) ) return false;
+    if ( !add_ending( out, cap, end ) || !os_file_stamp( out ) ) return true;
+    const Str text = os_quoted( a, str_fmt( a, "%s is there already. Replace it?", strrchr( out, '/' ) + 1 ).p );
+    return ask( str_fmt( a, zenity ? "exec zenity --question --no-markup --text=%s" : "exec kdialog --yesno %s", text.p ).p, nullptr, 0 );
 }
 bool os_save_dialog( const char *dir, const char *name, char *out, int cap, bool sim )
 {
     if ( g_os.fake_input ) { snprintf( out, cap, "%s", g_os.fake_save ); return out[0] != 0; }
-    if ( !has_dialogs() ) return false;
     Arena a = {};
-    const bool zenity = on_path( "zenity" );
-    const char *end = sim ? ".sim" : ".se", *what = sim ? "Simulations" : "Model files";
-    const Str from = os_quoted( &a, str_fmt( &a, "%s%s%s", dir, *dir ? "/" : "", name ).p );
-    const Str command = zenity ? str_fmt( &a, "exec zenity --file-selection --save --confirm-overwrite --title=Save --filename=%s --file-filter='%s (*%s) | *%s'", from.p, what, end, end )
-                               : str_fmt( &a, "exec kdialog --title Save --getsavefilename %s '*%s|%s (*%s)'", from.p, end, what, end );
-    bool ok = ask( command.p, out, cap );
-    const char *file = ok ? strrchr( out, '/' ) : nullptr;
-    if ( file && !strchr( file, '.' ) )
+    const char *end = sim ? ".sim" : ".se", *what = sim ? "Simulations (*.sim)" : "Model files (*.se)";
+    const Str whole = str_fmt( &a, "%s%s", name, *name && !strchr( name, '.' ) ? end : "" );
+    FileAsk f = {};
+    f.save = true;
+    f.title = "Save";
+    f.dir = dir;
+    f.name = whole.p;
+    f.filters[0] = { what, sim ? "*.sim" : "*.se" };
+    PortalAnswer got;
+    // The desktop has no question of ours to ask. With the whole name filled in, it asks its own.
+    while ( ( got = ask_desktop( f, out, cap ) ) == PORTAL_PICKED && add_ending( out, cap, end ) && os_file_stamp( out ) )
     {
-        // Written without its ending, and so not the file that the dialog looked for.
-        strncat( out, end, (size_t)cap - strlen( out ) - 1 );
-        const Str text = os_quoted( &a, str_fmt( &a, "%s is there already. Replace it?", strrchr( out, '/' ) + 1 ).p );
-        if ( os_file_stamp( out ) ) ok = ask( str_fmt( &a, zenity ? "exec zenity --question --no-markup --text=%s" : "exec kdialog --yesno %s", text.p ).p, nullptr, 0 );
+        const char *file = strrchr( out, '/' );
+        f.dir = str_copy( &a, out, max_of( (int)( file - out ), 1 ) ).p;
+        f.name = str_fmt( &a, "%s", file + 1 ).p;
+        f.title = str_fmt( &a, "%s is there already: Save to replace it", f.name ).p;
     }
+    const bool ok = got == PORTAL_NONE ? save_by_program( &a, str_fmt( &a, "%s%s%s", dir, *dir ? "/" : "", whole.p ).p, what, end, out, cap ) : got == PORTAL_PICKED;
     arena_free( &a );
+    forget_presses();
     return ok;
 }
 void os_clipboard_get( Arena *a, Str *out )
@@ -791,6 +834,7 @@ void os_clipboard_get( Arena *a, Str *out )
 }
 void os_open_in_editor( const char *path )
 {
+    if ( g_os.fake_input ) { snprintf( g_os.edited, sizeof g_os.edited, "%s", path ); return; }
     // Forked twice, so that nobody has to wait for it.
     const pid_t pid = fork();
     if ( pid > 0 ) waitpid( pid, nullptr, 0 );

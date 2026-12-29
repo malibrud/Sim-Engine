@@ -6,12 +6,6 @@
 
 static const char *file_part( const char *path ) { const char *slash = strrchr( path, '/' ); return slash ? slash + 1 : path; }
 static u64 text_stamp( const WorkFile *f ) { return f ? hash_bytes( &f->text.p, sizeof f->text.p, (u64)f->text.n + 7 ) : 1; }
-static Array<WorkText> copies_now( Arena *a )
-{
-    Array<WorkText> out = {};
-    for ( const WorkFile *f = g_files; f; f = f->next ) push( a, &out, WorkText{ f->path, f->text } );
-    return out;
-}
 
 // ─── Opening and making ──────────────────────────────────────────────────────
 
@@ -85,7 +79,7 @@ static bool sim_open( const char *path_in, bool remember )
     WorkFile *f = file_open( path );
     if ( !f ) { snprintf( a->notice, sizeof a->notice, "Can't read %s.", path ); return false; }
     sim_use( f );
-    const Str root = g_sim.view.root.n ? sim_root_file( ui_arena(), path, g_sim.view.root, a->stdlib, copies_now( ui_arena() ) ) : Str{};
+    const Str root = g_sim.view.root.n ? sim_root_file( ui_arena(), path, g_sim.view.root, a->stdlib, open_texts( ui_arena() ) ) : Str{};
     if ( !root.n )
     {
         snprintf( a->notice, sizeof a->notice, g_sim.view.root.n ? "%s runs %s, which is in no folder at or above it." : "%s can't be read yet. %s", file_part( path ), g_sim.view.root.n ? g_sim.view.root.p : g_sim.view.why.p );
@@ -208,7 +202,7 @@ static void sim_update()
     RunJob *job = (RunJob *)calloc( 1, sizeof( RunJob ) );
     snprintf( job->sim, sizeof job->sim, "%s", s->file->path.p );
     snprintf( job->stdlib, sizeof job->stdlib, "%s", g_app.stdlib );
-    job->copies = copies_now( &job->arena );
+    job->copies = open_texts( &job->arena );
     job->run = s->run_due;
     job->ran = s->ran;
     s->ran = s->ran || s->run_due;
@@ -263,7 +257,7 @@ static bool save_sim_first( WorkFile *f )
     const Str name = stem_of( str( path ) );
     if ( n < 5 || strcmp( path + n - 4, ".sim" ) || !edit::is_name( name.p ) ) return refuse( str_fmt( ui_arena(), "The simulation is named after its file, so \"%s\" won't do: letters, digits and _ only, then .sim.", file_part( path ) ) );
     if ( WorkFile *other = file_named( path ); other && other != f ) return refuse( str_fmt( ui_arena(), "%s is open here already. Pick another name.", file_part( path ) ) );
-    if ( f == g_sim.file && !sim_root_file( ui_arena(), path, g_sim.view.root, a->stdlib, copies_now( ui_arena() ) ).n ) return refuse( str_fmt( ui_arena(), "%s is not found from there. Pick a folder in its project.", g_sim.view.root.p ) );
+    if ( f == g_sim.file && !sim_root_file( ui_arena(), path, g_sim.view.root, a->stdlib, open_texts( ui_arena() ) ).n ) return refuse( str_fmt( ui_arena(), "%s is not found from there. Pick a folder in its project.", g_sim.view.root.p ) );
     Str text = f->text;
     if ( !str_eq( name, stem_of( f->path ) ) && !edit_sim_name( &f->arena, f->text, name, &text ) ) return refuse( str( "It could not be renamed." ) );
     // Its settings file goes along when that has no file yet either.

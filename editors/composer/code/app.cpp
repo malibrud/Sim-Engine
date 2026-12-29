@@ -9,9 +9,10 @@ enum Side { SIDE_LEFT, SIDE_RIGHT, SIDE_BOTTOM, SIDE_COUNT };
 struct Panel { const char *title, *tip; Side side; bool open; };
 
 struct Visit { char path[1024], inside[512]; Camera cam; };
-struct NewBlock { char package[256], type[128]; int pkg; };
+struct NewBlock { char package[256], type[128]; int pkg; bool fresh; };       // `fresh`: a leaf that is still to be made
 // An input, output or setting to be, and the other end of the wire that makes it, if one does.
-struct NewMember { ItemKind kind; char name[128], type[256], value[256], far_end[256]; bool sets; };      // `sets`: the far end is a setting of a block
+// `sets`: the far end is a setting of a block. `state`: the kind, when it is a state of a leaf.
+struct NewMember { ItemKind kind; char name[128], type[256], value[256], far_end[256]; bool sets; Str state; };
 struct App
 {
     Doc   *doc;
@@ -219,7 +220,7 @@ static void doc_request( const char *path )
     a->file = file_open( path );
     LoadJob *job = (LoadJob *)calloc( 1, sizeof( LoadJob ) );
     snprintf( job->path, sizeof job->path, "%s", path );
-    for ( const WorkFile *f = g_files; f; f = f->next ) push( &job->arena, &job->copies, WorkText{ f->path, f->text } );
+    job->copies = open_texts( &job->arena );
     os_thread( loader_thread, job );
 }
 static void end_peek() { g_app.peek_path[0] = 0; }
@@ -241,9 +242,7 @@ static void peek_update()
     if ( !a->peek_path[0] || !a->peek_due ) return;
     a->peek_due = false;
     doc_free( a->peek );
-    Array<WorkText> copies = {};
-    for ( const WorkFile *f = g_files; f; f = f->next ) push( ui_arena(), &copies, WorkText{ f->path, f->text } );
-    a->peek = doc_load( a->peek_path, a->stdlib, copies, true );
+    a->peek = doc_load( a->peek_path, a->stdlib, open_texts( ui_arena() ), true );
 }
 static bool sim_open( const char *path, bool remember );
 static void doc_open( const char *path_in, bool remember, const char *inside = "?" )
@@ -268,8 +267,8 @@ static void doc_open( const char *path_in, bool remember, const char *inside = "
     a->keep_view = false;
     doc_request( path );
 }
-// An empty composite with no file, in the project that is open, so that its nodes can be used too.
-static void doc_new()
+// An empty composite with no file, or an empty leaf, in the project that is open, so that its nodes can be used too.
+static void doc_new( bool leaf = false )
 {
     App *a = &g_app;
     const Doc *d = a->doc;
@@ -295,7 +294,7 @@ static void doc_new()
         snprintf( name, sizeof name, "Untitled%d", n );
     }
     // The language wants a package, so it has one that stands in until there is a folder.
-    snprintf( text, sizeof text, "package untitled;\n\nnode %s {\n    structure {\n    }\n}\n", name );
+    snprintf( text, sizeof text, "package untitled;\n\nnode %s {\n%s}\n", name, leaf ? "" : "    structure {\n    }\n" );
     file_new( path, beside, str( text ) );
     doc_open( path, true );
 }
@@ -421,7 +420,7 @@ static void doc_adopt()
     for ( int i = 0; sel[0] && i < d->items.count; ++i ) if ( !strcmp( d->items[i].name.p, sel ) && ( sel_kind == -1 || d->items[i].kind == sel_kind ) ) canvas_select( i );
     if ( int g = sel_group[0] ? group_by_key( d, sel_group ) : -1; g >= 0 ) canvas_select( -1, -1, g );
     if ( !same && !a->keep_view ) a->fit_next = true;
-    if ( !same ) a->giving = a->naming = a->finding = a->holding = a->adding = false;
+    if ( !same ) a->giving = a->naming = a->finding = a->holding = a->adding = a->add_due = false;
     if ( a->name_next && g_canvas.sel_item >= 0 ) begin_naming( g_canvas.sel_item );
     if ( a->name_next && g_canvas.sel_group >= 0 ) begin_title( g_canvas.sel_group );
     a->name_next = false;
@@ -432,6 +431,7 @@ static void doc_adopt()
 
 // ─── Changing the model ──────────────────────────────────────────────────────
 
+static bool can_shape();
 static bool can_edit() { const App *a = &g_app; return a->doc && a->file && !a->doc->library && !a->doc->unreadable; }
 
 static Move place_of( Arena *to, const Item& it ) { return { str_copy( to, it.name.p, it.name.n ), (int)it.x, (int)it.y }; }
@@ -552,12 +552,7 @@ static int units_wanted( Str names )
     return n;
 }
 // Every open file, with `text` in place of the one being changed.
-static Array<WorkText> copies_with( Str text )
-{
-    Array<WorkText> copies = {};
-    for ( const WorkFile *f = g_files; f; f = f->next ) push( ui_arena(), &copies, WorkText{ f->path, f == g_app.file ? text : f->text } );
-    return copies;
-}
+static Array<WorkText> copies_with( Str text ) { return open_texts( ui_arena(), g_app.file, text ); }
 // The units that a wire has just settled go into the text along with it.
 static Str with_units( Str text )
 {
@@ -575,11 +570,12 @@ static Str with_units( Str text )
 }
 // ─── Inputs, outputs and settings of the composite ───────────────────────────
 
-// Everything in a node shares one set of names.
-static bool name_in_use( const char *name )
+// Everything in a node shares one set of names, but that a state and an output may have the same.
+static bool name_in_use( const char *name, ItemKind by )
 {
     const Doc *d = g_app.doc;
-    for ( int i = 0; i < d->items.count; ++i ) if ( d->items[i].kind != ITEM_VALUE && !strcmp( d->items[i].name.p, name ) ) return true;
+    auto apart = [&]( ItemKind k ) { return k == ITEM_VALUE || k == ITEM_METHOD || ( k == ITEM_STATE && by == ITEM_OUTPUT ) || ( k == ITEM_OUTPUT && by == ITEM_STATE ); };
+    for ( int i = 0; i < d->items.count; ++i ) if ( !apart( d->items[i].kind ) && !strcmp( d->items[i].name.p, name ) ) return true;
     return false;
 }
 // The packages a type may come from, `also` the one of a type written in full.
@@ -595,7 +591,7 @@ static Array<Str> packages_known( const char *also )
     return all;
 }
 // What is wrong with the value a setting has in `text`, or nothing.
-static Str value_wrong( Str text, const char *block, const char *setting ) { const App *a = &g_app; return doc_value_wrong( ui_arena(), a->path, a->stdlib, copies_with( text ), str( block ), str( setting ) ); }
+static Str value_wrong( Str text, const char *block, const char *setting, bool state = false ) { const App *a = &g_app; return doc_value_wrong( ui_arena(), a->path, a->stdlib, copies_with( text ), str( block ), str( setting ), state ); }
 // A value as the text has it, from one as it is typed: `10 mm` is `10 (mm)` there. After one number
 // only a unit can come, so the parentheses say nothing that is not known. In braces each value has
 // its own. Anything else, a formula too, stays as it is.
@@ -659,8 +655,8 @@ static bool write_member( NewMember m, int lifted, bool name_next )
     }
     Str text, alone, placed;
     const Array<Str> packages = packages_known( m.type );
-    auto add = [&]( const char *far_end, Str *out ) { return edit_member_add( keep, a->file->text, d->name, m.kind, str( m.name ), str( m.type ), str( m.value ), packages, str( far_end ), gone, out ); };
-    if ( !add( "", &alone ) || !still_reads( alone ) || ( m.value[0] && value_wrong( alone, "", m.name ).n ) ) return false;
+    auto add = [&]( const char *far_end, Str *out ) { return edit_member_add( keep, a->file->text, d->name, m.kind, str( m.name ), str( m.type ), str( m.value ), packages, str( far_end ), gone, out, m.state ); };
+    if ( !add( "", &alone ) || !still_reads( alone ) || ( m.value[0] && value_wrong( alone, "", m.name, m.kind == ITEM_STATE ).n ) ) return false;
     text = alone;
     if ( lifted >= 0 ) { if ( !edit_wires( keep, alone, d->name, {}, d->wires[lifted].link, {}, str_fmt( ui_arena(), "self.%s", m.name ), &text ) ) return false; }
     else if ( m.sets )
@@ -687,6 +683,7 @@ static void begin_adding( ItemKind kind, const char *name, const char *far_end, 
     copy_text( a->fresh.far_end, far_end );
     copy_text( a->fresh.value, value );
     a->fresh.sets = sets;
+    if ( kind == ITEM_STATE ) a->fresh.state = str( STATE_KINDS[0] );
     a->adding = true;
     a->add_bad = false;
     a->add_field = *name ? 2 : 1;
@@ -703,7 +700,7 @@ static void pull_member( const WireAsk& ask )
     const Port& port = port_of( d, other );
     NewMember m = { new_kind( from ? ask.from : ask.to ) };
     snprintf( m.name, sizeof m.name, "%s", port.name.p );
-    for ( int k = 2; name_in_use( m.name ) || !edit::is_name( m.name ); ++k ) snprintf( m.name, sizeof m.name, "%s%d", edit::is_name( port.name.p ) ? port.name.p : kind_word( m.kind ), k );
+    for ( int k = 2; name_in_use( m.name, m.kind ) || !edit::is_name( m.name ); ++k ) snprintf( m.name, sizeof m.name, "%s%d", edit::is_name( port.name.p ) ? port.name.p : kind_word( m.kind ), k );
     snprintf( m.far_end, sizeof m.far_end, "%s", end_name( d, other ).p );
     if ( other.port < 0 )
     {
@@ -725,20 +722,33 @@ static void write_member_change()
     Arena *keep = &a->file->arena;
     const Str type = str( m.type ), value = value_typed( m.value );
     Str text;
+    if ( m.state.n )
+    {
+        if ( !edit_state_kind( keep, a->file->text, a->doc->name, str( m.name ), m.state, &text ) || !still_reads( text ) )
+        {
+            const bool flow = str_eq( m.state, str( "continuous" ) ), limits = str_eq( m.state, str( "finite" ) );
+            const std::string where = edit::used_in( edit::text_of( a->file->text ), edit::text_of( a->doc->name ), ITEM_STATE, m.name );
+            snprintf( a->notice, sizeof a->notice, "%s can't be %s%s, so it stays as it was.", m.name, m.state.p, flow ? " unless it is a plain number, like one in m/s" : limits ? " unless it has only so many values, like an int, a bool or a finite type" : where.empty() ? "" : str_fmt( ui_arena(), " while %s has code for it", where.c_str() ).p );
+            return;
+        }
+        file_change( a->file, EDIT_MODEL, text, {}, str_fmt( keep, "making %s %s", m.name, m.state.p ) );
+        doc_request( a->path );
+        return;
+    }
     if ( !edit_member_set( keep, a->file->text, a->doc->name, m.kind, str( m.name ), a->new_type ? &type : nullptr, a->new_value ? &value : nullptr, packages_known( m.type ), &text ) || !still_reads( text ) )
     {
         snprintf( g_value_why, sizeof g_value_why, "%s", value_unread( m.value ) );
         ( a->new_type ? g_type : g_value ).bad = true;
         return;
     }
-    if ( const Str why = a->new_value && value.n ? value_wrong( text, "", m.name ) : Str{}; why.n )
+    if ( const Str why = a->new_value && value.n ? value_wrong( text, "", m.name, m.kind == ITEM_STATE ) : Str{}; why.n )
     {
         snprintf( g_value_why, sizeof g_value_why, "%s", why.p );
         g_value.bad = true;
         return;
     }
     if ( str_eq( text, a->file->text ) ) return;
-    file_change( a->file, EDIT_MODEL, with_units( text ), {}, str_fmt( keep, "the %s of %s", a->new_type ? "type" : "default", m.name ) );
+    file_change( a->file, EDIT_MODEL, with_units( text ), {}, str_fmt( keep, "the %s of %s", a->new_type ? "type" : m.kind == ITEM_STATE ? "start" : "default", m.name ) );
     doc_request( a->path );
 }
 static void delete_member( int item )
@@ -748,8 +758,14 @@ static void delete_member( int item )
     const Item& it = d->items[item];
     Arena *keep = &a->file->arena;
     Str text, placed;
-    if ( !edit_member_remove( keep, a->file->text, d->name, it.kind, it.name, &text ) )
+    if ( it.kind == ITEM_METHOD ) { snprintf( a->notice, sizeof a->notice, "%s() is part of the code, so it goes in your editor. An empty one goes by itself with what it was for.", it.name.p ); return; }
+    if ( !edit_member_remove( keep, a->file->text, d->name, it.kind, it.name, &text ) || !still_reads( text ) )
     {
+        if ( const std::string where = edit::used_in( edit::text_of( a->file->text ), edit::text_of( d->name ), it.kind, edit::text_of( it.name ) ); !where.empty() )
+        {
+            snprintf( a->notice, sizeof a->notice, "%s is used in %s, so it stays. Take it out there first.", it.name.p, where.c_str() );
+            return;
+        }
         const char *what = nullptr;
         for ( int w = 0; w < d->wires.count && !what; ++w ) if ( d->wires[w].sets && d->wires[w].src == item ) what = reach_text( d, d->wires[w] ).p;
         for ( int u = 0; u < d->uses.count && !what; ++u )  if ( d->uses[u].from == item ) what = str_fmt( ui_arena(), "sets %s", d->items[d->uses[u].to].name.p ).p;
@@ -822,8 +838,9 @@ static void write_wire( const WireAsk& ask )
     file_change( a->file, EDIT_MODEL, text, {}, what );
     doc_request( a->path );
 }
-// A block more, with its corner there. It is selected, and its name is next.
-static void write_block( const NewBlock& type, V2 at, int group )
+// A block more, with its corner there. It is selected, and its name is next. `made`: the file of its
+// type, when that is a new leaf.
+static bool write_block( const NewBlock& type, V2 at, int group, WorkFile *made = nullptr )
 {
     App *a = &g_app;
     const Doc *d = a->doc;
@@ -833,12 +850,17 @@ static void write_block( const NewBlock& type, V2 at, int group )
     if ( !edit_add( keep, a->file->text, d->name, str( type.package ), str( type.type ), group, avoid, &name, &text ) )
     {
         snprintf( a->notice, sizeof a->notice, "%s could not be written into %s, so nothing was changed.", type.type, d->name.p );
-        return;
+        return false;
     }
     if ( doc_in_itself( a->path, a->stdlib, copies_with( text ) ) )
     {
         snprintf( a->notice, sizeof a->notice, "%s has %s inside it, so it can't go into %s.", type.type, d->name.p, d->name.p );
-        return;
+        return false;
+    }
+    if ( made && !still_reads( text ) )
+    {
+        snprintf( a->notice, sizeof a->notice, "A node here can't be called %s, so nothing was changed. The name may mean something else in %s.", type.type, d->name.p );
+        return false;
     }
     // Two in a row at the same spot, and the second would hide the first.
     for ( int i = 0; i < d->items.count; ++i )
@@ -847,11 +869,31 @@ static void write_block( const NewBlock& type, V2 at, int group )
     push( ui_arena(), &there, Move{ name, (int)at.x, (int)at.y } );
     if ( with_places( text, &placed, there ) ) text = placed;
     else app_log( 2, "Where the blocks are could not be written into %s, so they may move.", d->name.p );
-    file_change( a->file, EDIT_MODEL, text, {}, str_fmt( keep, "adding %s", name.p ) );
+    file_change( a->file, EDIT_MODEL, text, {}, str_fmt( keep, made ? "making the leaf %s" : "adding %s", made ? type.type : name.p ) );
+    a->file->undo[a->file->undo.count - 1].made = made;
     snprintf( a->keep_sel, sizeof a->keep_sel, "%s", name.p );
     a->keep_kind = ITEM_BLOCK;
     a->name_next = true;
     doc_request( a->path );
+    return true;
+}
+// Where a leaf of this name goes: beside the open composite, whose package it shares.
+static Str leaf_path( const char *name )
+{
+    const char *path = g_app.path, *slash = strrchr( path, '/' );
+    return str_fmt( ui_arena(), "%.*s/%s.se", slash ? (int)( slash - path ) : 0, path, name );
+}
+static bool leaf_there( const char *name ) { const Str path = leaf_path( name ); return os_file_stamp( path.p ) || file_named( path.p ); }
+// A leaf that does not exist yet, and a block of it. Its file is written when the composite is saved.
+static bool save_first( WorkFile *f );
+static void write_leaf( NewBlock type, V2 at, int group )
+{
+    App *a = &g_app;
+    if ( leaf_there( type.type ) ) { snprintf( a->notice, sizeof a->notice, "There is a %s.se beside this composite already, so nothing was changed. Pick another name.", type.type ); return; }
+    const Str package = a->doc->package;            // it may have just got one
+    snprintf( type.package, sizeof type.package, "%s", package.n ? package.p : "" );
+    WorkFile *made = file_make( leaf_path( type.type ).p, str_fmt( ui_arena(), "%s%s%snode %s {\n}\n", package.n ? "package " : "", package.n ? package.p : "", package.n ? ";\n\n" : "", type.type ) );
+    if ( !write_block( type, at, group, made ) ) file_drop( made );
 }
 // The blocks that are selected in a group of their own, or a group around the one that is.
 static void group_selected()
@@ -1034,7 +1076,7 @@ static void delete_selected()
 {
     App *a = &g_app;
     int wire = g_canvas.sel_wire, item = g_canvas.sel_item;
-    if ( !can_edit() || !a->doc->composite || canvas_busy() || a->loading ) return;
+    if ( !can_shape() || canvas_busy() || a->loading ) return;
     if ( g_canvas.many.count || ( item >= 0 && a->doc->items[item].kind == ITEM_BLOCK ) ) { delete_blocks(); return; }
     if ( item >= 0 && a->doc->items[item].kind != ITEM_VALUE ) { delete_member( item ); return; }
     if ( g_canvas.sel_group >= 0 ) { ungroup_selected(); return; }
@@ -1088,8 +1130,16 @@ static void history( bool back )
     app_log( 0, "%s %s", back ? "undid" : "redid", edit_name( e ) );
     if ( e.kind == EDIT_RESET_LAYOUT ) a->fit_next = true;
     file_step( f, back );
+    if ( e.made && !file_named( e.made->path.p ) )      // the leaf is gone again, so there is no going to it
+    {
+        int n = 0;
+        for ( int i = 0; i < a->back_count; ++i ) if ( !os_same_path( a->back[i].path, e.made->path.p ) ) a->back[n++] = a->back[i];
+        a->back_count = n;
+        if ( os_same_path( a->peek_path, e.made->path.p ) ) end_peek();
+    }
     if ( f == a->file ) doc_request( a->path );
 }
+static bool save( WorkFile *f );
 static Str stem_of( Str path )
 {
     const char *slash = strrchr( path.p, '/' ), *from = slash ? slash + 1 : path.p, *dot = strrchr( from, '.' );
@@ -1098,6 +1148,28 @@ static Str stem_of( Str path )
 // The first save asks where. Whatever would leave a file that can't be used is refused before
 // anything is written, and the work stays as it was.
 static void sim_renamed( Str from, Str to, WorkFile *model );
+// The nodes that `text`, to be saved at `path`, has blocks of and that have no file yet. They are
+// written first, or the file would name something that is not there.
+static bool save_needed( const char *path, Str text )
+{
+    App *a = &g_app;
+    Array<WorkText> have = {};
+    Array<WorkFile *> fresh = {};
+    Array<Str> missing = {};
+    push( ui_arena(), &have, WorkText{ str( path ), text } );
+    for ( WorkFile *f = g_files; f; f = f->next )
+    {
+        if ( os_same_path( f->path.p, path ) ) continue;
+        if ( f->unwritten && f->path.n > 3 && !strcmp( f->path.p + f->path.n - 3, ".se" ) ) push( ui_arena(), &fresh, f );
+        else push( ui_arena(), &have, WorkText{ f->path, f->text } );
+    }
+    if ( !fresh.count ) return true;
+    doc_missing( ui_arena(), path, a->stdlib, have, &missing );
+    for ( int i = 0; i < fresh.count; ++i )
+        for ( int k = 0; k < missing.count; ++k )
+            if ( str_eq( stem_of( fresh[i]->path ), missing[k] ) && !save( fresh[i] ) ) return false;
+    return true;
+}
 static bool save_first( WorkFile *f )
 {
     App *a = &g_app;
@@ -1129,8 +1201,8 @@ static bool save_first( WorkFile *f )
     Array<WorkText> before = {}, after = {};
     for ( const WorkFile *w = g_files; w; w = w->next )
     {
-        push( ui_arena(), &before, WorkText{ w->path, w->text } );
-        push( ui_arena(), &after, w == f ? WorkText{ str( path ), text } : WorkText{ w->path, w->text } );
+        push( ui_arena(), &before, WorkText{ w->path, w->text, w->unwritten } );
+        push( ui_arena(), &after, w == f ? WorkText{ str( path ), text } : WorkText{ w->path, w->text, w->unwritten } );
     }
     Array<Str> had = {}, has = {};
     doc_missing( ui_arena(), f->path.p, a->stdlib, before, &had );
@@ -1143,6 +1215,7 @@ static bool save_first( WorkFile *f )
     }
     if ( doc_in_itself( path, a->stdlib, after ) ) return refuse( str_fmt( ui_arena(), "It has %s inside it, so it can't be %s.", name.p, name.p ) );
 
+    if ( !save_needed( path, text ) ) return false;
     snprintf( old, sizeof old, "%s", f->path.p );
     if ( !file_settle_name( f, path, was, name, package ) ) return refuse( str_fmt( ui_arena(), "Couldn't write %s. The folder may be read-only.", path ) );
     app_log( 0, "saved %s", path );
@@ -1165,6 +1238,7 @@ static bool save( WorkFile *f )
 {
     App *a = &g_app;
     if ( f->untitled ) return is_sim( f ) ? save_sim_first( f ) : save_first( f );
+    if ( !is_sim( f ) && !save_needed( f->path.p, f->text ) ) return false;
     SaveResult r = file_save( f );
     if ( r == SAVE_OK ) app_log( 0, "saved %s", f->path.p );
     if ( r == SAVE_FAILED ) snprintf( a->notice, sizeof a->notice, "Couldn't save %s. It may be read-only, or open in another program. Your changes are still here.", f->path.p );
@@ -1223,6 +1297,7 @@ static void watch_files()
 // ─── New blocks and names ────────────────────────────────────────────────────
 
 static bool can_add() { return can_edit() && g_app.doc->composite; }
+static bool can_shape() { return can_edit() && has_edge( g_app.doc ); }       // it has inputs, outputs and settings to change
 static NewBlock block_of( const CatalogEntry& e )
 {
     NewBlock b = {};
@@ -1276,6 +1351,15 @@ static void open_find()
     g_ui.all = false;
 }
 // The nodes whose name begins with what was typed, then those with it further in, then packages.
+// What a new leaf would be called, going by what was typed. Empty when that is no name, or there is
+// a node of that name to be had. A type begins with a capital, or its blocks could not have its name.
+static Str leaf_wanted( const Doc *d, const char *typed )
+{
+    if ( !isalpha( (unsigned char)typed[0] ) || !edit::is_name( typed ) ) return {};
+    const Str name = str_fmt( ui_arena(), "%c%s", toupper( (unsigned char)typed[0] ), typed + 1 );
+    for ( int i = 0; i < d->catalog.count; ++i ) if ( d->catalog[i].name.n == name.n && str_has_nocase( d->catalog[i].name, name ) ) return {};
+    return name.n == d->name.n && str_has_nocase( d->name, name ) ? Str{} : name;
+}
 static const int FIND_MOST = 9;
 static int find_nodes( const Doc *d, Str typed, int *out )
 {
@@ -1292,7 +1376,8 @@ static int find_nodes( const Doc *d, Str typed, int *out )
         }
     return n;
 }
-// Space: type part of a name, and Enter puts the block where the mouse was.
+// Space: type part of a name, and Enter puts the block where the mouse was. Below what is found, a
+// new leaf of that name.
 static void find_popup( Box *canvas )
 {
     App *a = &g_app;
@@ -1300,18 +1385,20 @@ static void find_popup( Box *canvas )
     const Doc *d = a->doc;
     if ( !can_add() ) { a->finding = false; return; }
     int found[FIND_MOST], n = find_nodes( d, str( a->find ), found ), shown = min_of( n, FIND_MOST );
-    a->find_pick = clamp_of( a->find_pick, 0, max_of( shown - 1, 0 ) );
-    int take = -1;
+    Str fresh = leaf_wanted( d, a->find );
+    int rows = shown + ( fresh.n > 0 );
+    a->find_pick = clamp_of( a->find_pick, 0, max_of( rows - 1, 0 ) );
+    int take = -1;                          // which row
     for ( int i = 0; i < os_event_count(); ++i )
     {
         OS_Event *e = os_event( i );
         if ( e->kind != EV_KEY ) continue;
-        if ( e->key == KEY_DOWN && shown ) a->find_pick = ( a->find_pick + 1 ) % shown;
-        if ( e->key == KEY_UP && shown )   a->find_pick = ( a->find_pick + shown - 1 ) % shown;
-        if ( e->key == KEY_ENTER && shown ) take = found[a->find_pick];
+        if ( e->key == KEY_DOWN && rows ) a->find_pick = ( a->find_pick + 1 ) % rows;
+        if ( e->key == KEY_UP && rows )   a->find_pick = ( a->find_pick + rows - 1 ) % rows;
+        if ( e->key == KEY_ENTER && rows ) take = a->find_pick;
         if ( e->key == KEY_ESC ) { a->finding = false; g_ui.focus = 0; return; }
     }
-    const float row = S( T().row_height ), w = S( 330 ), h = S( 7 ) * 2 + row + S( 6 ) + ( FIND_MOST + 1 ) * row + S( 38 );
+    const float row = S( T().row_height ), w = S( 330 ), h = S( 7 ) * 2 + row + S( 6 ) + ( FIND_MOST + 2 ) * row + S( 38 );
     ui_push( canvas );
     Box *box = ui_box( BOX_FLOAT | BOX_SHADOW | BOX_COLUMN | BOX_CLICK, px( w ), sum_size(), ui_key( "find" ) );
     box->fill = T().tooltip_bg;
@@ -1326,6 +1413,8 @@ static void find_popup( Box *canvas )
         a->find_pick = 0;
         n = find_nodes( d, str( a->find ), found );
         shown = min_of( n, FIND_MOST );
+        fresh = leaf_wanted( d, a->find );
+        rows = shown + ( fresh.n > 0 );
         take = -1;
     }
     ui_gap( S( 6 ) );
@@ -1335,7 +1424,7 @@ static void find_popup( Box *canvas )
         Box *r = ui_box( BOX_CLICK | BOX_HOT, fill(), px( row ), ui_key( e.path.p, 78 ) );
         r->radius = S( T().ui_radius );
         if ( k == a->find_pick ) r->fill = color_fade( T().accent, 0.22f );
-        if ( ui_signal( r ).pressed ) take = found[k];
+        if ( ui_signal( r ).pressed ) take = k;
         ui_push( r );
         ui_space( S( 6 ) );
         Box *mark = ui_box( 0, px( S( 9 ) ), px( S( 9 ) ) );
@@ -1347,22 +1436,51 @@ static void find_popup( Box *canvas )
         ui_label( e.package, T().text_muted, S( 6 ) )->font_size = S( T().small_size );
         ui_pop();
     }
-    if ( n != shown || !n ) ui_label( n ? str_fmt( ui_arena(), "and %d more", n - shown ) : str( "Nothing matches." ), T().text_muted, S( 6 ) )->font_size = S( T().small_size );
-    if ( shown && d->catalog[found[a->find_pick]].brief.n )
+    if ( n != shown || !rows ) ui_label( n ? str_fmt( ui_arena(), "and %d more", n - shown ) : str( "Nothing matches." ), T().text_muted, S( 6 ) )->font_size = S( T().small_size );
+    if ( fresh.n )
+    {
+        Box *r = ui_box( BOX_CLICK | BOX_HOT, fill(), px( row ), ui_key( "new leaf row" ) );
+        r->radius = S( T().ui_radius );
+        if ( a->find_pick == shown ) r->fill = color_fade( T().accent, 0.22f );
+        if ( ui_signal( r ).pressed ) take = shown;
+        ui_push( r );
+        ui_space( S( 6 ) );
+        Box *plus = ui_label( str( "+" ), T().accent );
+        plus->size[0] = px( S( 16 ) );
+        ui_label( str_fmt( ui_arena(), "New leaf %s", fresh.p ), T().text );
+        ui_fill();
+        if ( !d->untitled ) ui_label( d->package, T().text_muted, S( 6 ) )->font_size = S( T().small_size );
+        ui_pop();
+    }
+    if ( fresh.n && a->find_pick == shown )
+    {
+        ui_gap( S( 4 ) );
+        const Str says = d->untitled ? str_fmt( ui_arena(), "This composite is saved first, so that %s.se has a folder to go in.", fresh.p ) : str_fmt( ui_arena(), "An empty node with code of its own. %s.se is written beside this file when you save.", fresh.p );
+        ui_prose( says, w - 2 * box->pad, note_color(), S( T().small_size ) );
+    }
+    if ( a->find_pick < shown && d->catalog[found[a->find_pick]].brief.n )
     {
         ui_gap( S( 4 ) );
         ui_prose( d->catalog[found[a->find_pick]].brief, w - 2 * box->pad, note_color(), S( T().small_size ) );
     }
     ui_pop();
     ui_pop();
-    if ( take >= 0 ) ask_add( block_of( d->catalog[take] ), a->find_world );
+    if ( take >= 0 && take < shown ) ask_add( block_of( d->catalog[found[take]] ), a->find_world );
+    if ( take >= shown && fresh.n )
+    {
+        NewBlock b = {};
+        snprintf( b.package, sizeof b.package, "%s", d->package.p ? d->package.p : "" );
+        snprintf( b.type, sizeof b.type, "%s", fresh.p );
+        b.fresh = true;
+        ask_add( b, a->find_world );
+    }
     if ( take >= 0 || ( g_ui.focus != ui_key( "find block" ) && g_ui.active != box->key ) ) { a->finding = false; g_ui.focus = 0; }
 }
 
 static bool name_taken()
 {
     const App *a = &g_app;
-    return a->name_group[0] ? title_taken() : strcmp( a->name, a->name_of ) && name_in_use( a->name );
+    return a->name_group[0] ? title_taken() : strcmp( a->name, a->name_of ) && name_in_use( a->name, a->name_kind );
 }
 static bool name_wrong() { const App *a = &g_app; return !( a->name_group[0] ? edit::is_title( a->name ) : edit::is_name( a->name ) ); }
 static const char *NAME_BAD = "Letters, digits and _ only, and not a word of the language.", *NAME_TAKEN = "Something else here has this name.";
@@ -1372,15 +1490,22 @@ static V2 float_at( float x, float y, float w, float h )
     const Rect v = g_canvas.view;
     return { floorf( clamp_of( x, v.x0 + 4, max_of( v.x0 + 4, v.x1 - w - 4 ) ) ), floorf( clamp_of( y, v.y0 + 4, max_of( v.y0 + 4, v.y1 - h - 4 ) ) ) };
 }
+static const char *state_unfit( const NewMember& m )
+{
+    if ( m.value[0] ) return "It can't be added like this: its name, its type or what it starts at is not one the language takes.";
+    if ( str_eq( m.state, str( "continuous" ) ) ) return "A continuous state is a plain number. Its unit looks like m/s, or - for none.";
+    if ( str_eq( m.state, str( "finite" ) ) )     return "A finite state has only so many values. Its type is int, bool or a finite type.";
+    return "It can't be added like this: its name or its type is not one the language takes.";
+}
 // The box that the + of a list opens: a name, a type, and for a setting a default. Tab goes from
 // one to the next, Enter adds it, and Esc or a click elsewhere does not.
 static void member_popup( Box *canvas )
 {
     App *a = &g_app;
     if ( !a->adding ) return;
-    if ( !can_add() ) { a->adding = false; return; }
+    if ( !can_shape() ) { a->adding = false; return; }
     NewMember *m = &a->fresh;
-    const bool setting = m->kind == ITEM_SETTING;
+    const bool state = m->kind == ITEM_STATE, setting = m->kind == ITEM_SETTING || state;
     const char *ids[] = { "member name", "member type", "member value" };
     char *bufs[] = { m->name, m->type, m->value };
     const int count = setting ? 3 : 2;
@@ -1410,12 +1535,22 @@ static void member_popup( Box *canvas )
     box->border = T().panel_line;
     box->radius = S( T().ui_radius );
     box->pad = S( 10 );
-    box->at = float_at( m->kind == ITEM_OUTPUT ? by.x0 - w - S( 8 ) : by.x1 + S( 8 ), by.y0 - S( 8 ), w, S( 210 ) );
+    box->at = float_at( m->kind == ITEM_OUTPUT ? by.x0 - w - S( 8 ) : by.x1 + S( 8 ), by.y0 - S( 8 ), w, S( state ? 240.f : 210.f ) );
     ui_push( box );
     Box *head = ui_label( str_fmt( ui_arena(), "New %s%s%s", kind_word( m->kind ), m->far_end[0] ? ", wired to " : "", m->far_end ), T().text );
     head->font = FONT_BOLD;
     ui_gap( S( 6 ) );
-    const char *labels[] = { "Name", "Unit or type", "Default" }, *hints[] = { "", "like m/s^2, - for no unit, math.Vec3(m)", "none: set where it is used" };
+    if ( state )
+    {
+        ui_push( ui_box( 0, fill(), sum_size(), ui_key( "new kind" ) ) );
+        Box *l = ui_label( str( "Kind" ), T().text_muted );
+        l->size[0] = px( S( 86 ) );
+        l->font_size = S( T().small_size );
+        if ( const char *to = state_kinds( m->state ) ) { m->state = str( to ); a->add_bad = false; go( m->name[0] ? 1 : 0 ); }
+        ui_pop();
+        ui_gap( S( 4 ) );
+    }
+    const char *labels[] = { "Name", "Unit or type", state ? "Starts at" : "Default" }, *hints[] = { "", state ? STATE_TYPE_HINT : "like m/s^2, - for no unit, math.Vec3(m)", state ? "0" : "none: set where it is used" };
     for ( int k = 0; k < count; ++k )
     {
         ui_push( ui_box( 0, fill(), sum_size() ) );
@@ -1426,8 +1561,8 @@ static void member_popup( Box *canvas )
         ui_pop();
         ui_gap( S( 4 ) );
     }
-    const bool taken = name_in_use( m->name ), wrong = !edit::is_name( m->name );
-    const char *say = taken ? NAME_TAKEN : wrong && m->name[0] ? NAME_BAD : a->add_bad ? setting && m->value[0] ? "It can't be added like this: its name, its type or its default is not one the language takes." : "It can't be added like this: its name or its type is not one the language takes." : nullptr;
+    const bool taken = name_in_use( m->name, m->kind ), wrong = !edit::is_name( m->name );
+    const char *say = taken ? NAME_TAKEN : wrong && m->name[0] ? NAME_BAD : a->add_bad ? state ? state_unfit( *m ) : setting && m->value[0] ? "It can't be added like this: its name, its type or its default is not one the language takes." : "It can't be added like this: its name or its type is not one the language takes." : nullptr;
     if ( say ) ui_prose( str( say ), w - 2 * box->pad, T().warn );
     ui_push( ui_box( 0, fill(), sum_size() ) );
     Box *keys = ui_label( str( "Tab: next. Enter: add. Esc: cancel" ), T().text_muted );
@@ -1472,6 +1607,13 @@ static void name_field( Box *canvas )
     {
         const float u = unit_px( g_canvas.cam.zoom ), h = S( T().row_height + 2 );
         const V2 at = float_at( r.x0 + u * 0.8f - S( 7 ), r.y0 + u * 0.95f - h * 0.5f, wide, h );      // over the title
+        r.x0 = at.x;
+        r.y0 = at.y;
+    }
+    else if ( a->name_kind == ITEM_STATE )
+    {
+        const float h = S( T().row_height + 2 ), u = unit_px( g_canvas.cam.zoom );
+        const V2 at = float_at( r.x0 + u * ( 0.5f + layout::STATE_MARK ) - S( 7 ), ( r.y0 + r.y1 - h ) * 0.5f, wide, h );
         r.x0 = at.x;
         r.y0 = at.y;
     }
@@ -1591,7 +1733,12 @@ static void write_what_waits()
     write_left_value();
     if ( a->units_due ) { a->units_due = false; if ( !write_units( a->units_of, a->units ) ) g_units.bad = true; }
     if ( a->name_due )  { a->name_due = false; write_name(); }
-    if ( a->add_due && !a->loading ) { a->add_due = false; write_block( a->add, a->add_at, a->add_group ); }
+    if ( !a->add_due || a->loading ) return;
+    // Its folder and package are the composite's. With the save done, it waits for the drawing.
+    if ( a->add.fresh && a->file->untitled ) { a->add_due = save_first( a->file ); return; }
+    a->add_due = false;
+    if ( a->add.fresh ) write_leaf( a->add, a->add_at, a->add_group );
+    else write_block( a->add, a->add_at, a->add_group );
 }
 
 static void column_scope( float pad )
@@ -1681,11 +1828,23 @@ static void log_panel( float )
     ui_pop();
 }
 
+// The author's editor opens the file, so what is here has to be in it. From then on each save there shows here.
+static void edit_source( WorkFile *f )
+{
+    if ( !f || g_app.loading ) return;
+    if ( ( f->untitled || file_dirty( f ) ) && !save( f ) ) return;
+    os_open_in_editor( f->path.p );
+}
+static bool has_changes( const char *path ) { const WorkFile *f = file_named( path ); return f && file_dirty( f ); }
 static void details_of( float width )
 {
     App *a = &g_app;
+    if ( a->doc ) a->doc->unsaved = a->file && file_dirty( a->file );
     const bool listed = a->peek && a->peek_path[0] && g_canvas.sel_item < 0;
-    DetailsAsk ask = details_panel( listed ? a->peek : a->doc, a->doc && can_add(), listed, width );
+    DetailsAsk ask = details_panel( listed ? a->peek : a->doc, a->doc && can_shape(), listed, width );
+    if ( ask.source ) edit_source( a->file );
+    if ( ask.edit.n && has_changes( ask.edit.p ) ) edit_source( file_named( ask.edit.p ) );
+    else if ( ask.edit.n ) os_open_in_editor( ask.edit.p );
     if ( ask.rename )  begin_naming( ask.rename - 1 );
     if ( ask.group )   group_selected();
     if ( ask.ungroup ) ungroup_selected();
@@ -1695,6 +1854,13 @@ static void details_of( float width )
         snprintf( a->units_of, sizeof a->units_of, "%s", a->doc->items[g_canvas.sel_item].name.p );
         snprintf( a->units, sizeof a->units, "%s", ask.units.p );
         a->units_due = true;
+    }
+    if ( ask.state_kind.n )
+    {
+        a->member = { ITEM_STATE };
+        copy_text( a->member.name, a->doc->items[g_canvas.sel_item].name.p );
+        a->member.state = ask.state_kind;
+        a->member_due = true;
     }
     if ( ( ask.typed_type && strcmp( g_type.text, g_type.was ) ) || ( ask.typed_value && strcmp( g_value.text, g_value.was ) ) )
     {
@@ -1801,6 +1967,7 @@ static void toolbar()
     ui_space( S( 6 ) );
     char path[1024];
     if ( ui_button( "New", "Ctrl+N: an empty composite. It gets its name and folder when it is first saved" ) ) doc_new();
+    if ( ui_button( "New leaf", "Ctrl+Shift+N: a node with code of its own. Its ports, settings and states are made here, its code in your editor" ) ) doc_new( true );
     if ( ui_button( "Open", "Ctrl+O, or drop a .se file on the window" ) && ( os_open_dialog( path, sizeof path ) || dialog_refused() ) ) doc_open( path, true );
     if ( ui_button( "Back", "Alt+Left or Backspace", false, a->back_count > 0 ) ) go_back();
     ui_space( S( 10 ) );
@@ -1913,7 +2080,20 @@ static void status_bar()
             for ( int p = 0; ( it.kind == ITEM_BLOCK || it.kind == ITEM_OUTPUT ) && a->doc->composite && p < it.in.count; ++p ) open += !it.in[p].wires;
         }
         for ( int w = 0; w < a->doc->wires.count; ++w ) bad += a->doc->wires[w].bad_units;
-        cell( str_fmt( ui_arena(), "%d blocks, %d wires", blocks, a->doc->wires.count ), T().text_muted );
+        if ( a->doc->leaf )
+        {
+            int states = 0, methods = 0, empty = 0;
+            for ( int i = 0; i < a->doc->items.count; ++i )
+            {
+                const Item& it = a->doc->items[i];
+                states += it.kind == ITEM_STATE;
+                methods += it.kind == ITEM_METHOD;
+                empty += it.kind == ITEM_METHOD && !it.code;
+            }
+            cell( str_fmt( ui_arena(), "%d state%s, %d method%s", states, states == 1 ? "" : "s", methods, methods == 1 ? "" : "s" ), T().text_muted );
+            if ( empty ) { ui_space( S( 16 ) ); cell( str_fmt( ui_arena(), "%d method%s to write", empty, empty == 1 ? "" : "s" ), T().warn ); }
+        }
+        else cell( str_fmt( ui_arena(), "%d blocks, %d wires", blocks, a->doc->wires.count ), T().text_muted );
         if ( open ) { ui_space( S( 16 ) ); cell( str_fmt( ui_arena(), "%d input%s to connect", open, open == 1 ? "" : "s" ), T().warn ); }
         if ( lacks ) { ui_space( S( 16 ) ); cell( str_fmt( ui_arena(), "%d setting%s to give a value", lacks, lacks == 1 ? "" : "s" ), T().warn ); }
         if ( a->doc->units_due ) { ui_space( S( 16 ) ); cell( str_fmt( ui_arena(), "%d block%s", a->doc->units_due, a->doc->units_due == 1 ? " needs units" : "s need units" ), T().warn ); }
@@ -1947,7 +2127,7 @@ static void hotkeys()
         {
             if ( e->key == 'S' && a->giving && write_value() ) { a->giving = false; g_ui.focus = 0; }
             if ( e->key == 'S' && a->naming && !name_taken() && !name_wrong() ) { a->naming = false; g_ui.focus = 0; write_name(); }
-            if ( e->key == 'N' && !canvas_busy() ) doc_new();
+            if ( e->key == 'N' && !canvas_busy() ) doc_new( e->mods & MOD_SHIFT );
             if ( e->key == 'O' && ( os_open_dialog( path, sizeof path ) || dialog_refused() ) ) doc_open( path, true );
             if ( e->key == 'S' ) save_all();
             if ( e->key == 'R' && !canvas_busy() ) sim_run();
@@ -1968,7 +2148,7 @@ static void hotkeys()
             case 'T': theme_load( strcmp( a->theme_name, "dark" ) ? "dark" : "light", true ); state_save(); break;
             case KEY_F2:
                 if ( a->doc && can_add() && !canvas_busy() && g_canvas.sel_group >= 0 ) begin_title( g_canvas.sel_group );
-                if ( a->doc && can_add() && !canvas_busy() && g_canvas.sel_item >= 0 && a->doc->items[g_canvas.sel_item].kind != ITEM_VALUE ) begin_naming( g_canvas.sel_item );
+                if ( a->doc && can_shape() && !canvas_busy() && g_canvas.sel_item >= 0 && a->doc->items[g_canvas.sel_item].kind != ITEM_VALUE && a->doc->items[g_canvas.sel_item].kind != ITEM_METHOD ) begin_naming( g_canvas.sel_item );
                 break;
             case KEY_ESC:
                 if ( a->holding ) { a->holding = false; a->held_spent = true; }
@@ -2031,6 +2211,12 @@ static void app_frame()
         name_field( canvas );
         value_field( canvas );
         write_what_waits();
+        if ( open >= 0 && a->doc->leaf && a->doc->items[open].kind == ITEM_METHOD )
+        {
+            // A double click does not save by itself. The button in Details says that it does.
+            if ( !a->file->untitled && !file_dirty( a->file ) ) edit_source( a->file );
+            else snprintf( a->notice, sizeof a->notice, "Your editor would not have what you changed here. Save first, with Ctrl+S or with Save and edit source in Details." );
+        }
         if ( open >= 0 && a->doc->items[open].path.n && a->doc->composite )
         {
             const char *name = a->doc->items[open].name.p;

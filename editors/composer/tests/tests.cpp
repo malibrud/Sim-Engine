@@ -976,6 +976,115 @@ static void test_member_edits()
     arena_free( &a );
 }
 // What a block's settings are given, in the text.
+// The declaration of a leaf, and the methods that go with it.
+static void test_leaf_edits()
+{
+    Arena a = {};
+    Str out = {};
+    Array<Str> packages = {};
+    push( &a, &packages, str( "se.math" ) );
+    std::string now;
+    auto is = [&]( bool done, const char *want, const char *when ) { CHECK( done && str_eq( out, str( want ) ), "%s: %s\n%s", when, done ? "got" : "refused", out.n ? out.p : "" ); if ( done ) now = out.p; };
+    auto has = [&]( bool done, const char *line, const char *when ) { CHECK( done && strstr( out.p, line ), "%s: %s, no \"%s\" in\n%s", when, done ? "got" : "refused", line, out.n ? out.p : "" ); if ( done ) now = out.p; };
+    auto add = [&]( ItemKind kind, const char *name, const char *type, const char *value = "", const char *state = "" ) { out = {}; return edit_member_add( &a, str( now.c_str() ), str( "A" ), kind, str( name ), str( type ), str( value ), packages, {}, {}, &out, str( state ) ); };
+    auto rename = [&]( ItemKind kind, const char *from, const char *to ) { out = {}; return edit_member_rename( &a, str( now.c_str() ), str( "A" ), kind, str( from ), str( to ), &out ); };
+    auto remove = [&]( ItemKind kind, const char *name ) { out = {}; return edit_member_remove( &a, str( now.c_str() ), str( "A" ), kind, str( name ), &out ); };
+    auto turn = [&]( const char *name, const char *kind ) { out = {}; return edit_state_kind( &a, str( now.c_str() ), str( "A" ), str( name ), str( kind ), &out ); };
+    auto set = [&]( ItemKind kind, const char *name, const char *type, const char *value )
+    {
+        out = {};
+        const Str t = str( type ? type : "" ), v = str( value ? value : "" );
+        return edit_member_set( &a, str( now.c_str() ), str( "A" ), kind, str( name ), type ? &t : nullptr, value ? &v : nullptr, packages, &out );
+    };
+
+    now = "package tmp;\n\nnode A {\n}\n";
+    is( add( ITEM_INPUT, "u", "m/s" ), "package tmp;\n\nnode A {\n    inputs {\n        u: double(m/s);\n    }\n}\n", "an input" );
+    is( add( ITEM_OUTPUT, "y", "m" ), "package tmp;\n\nnode A {\n    inputs {\n        u: double(m/s);\n    }\n\n    outputs {\n        y: double(m);\n    }\n\n    output(u) {\n    }\n}\n", "an output, and its method" );
+    is( add( ITEM_STATE, "x", "m", "0", "continuous" ),
+        "package tmp;\n\nnode A {\n    inputs {\n        u: double(m/s);\n    }\n\n    outputs {\n        y: double(m);\n    }\n\n    states {\n        continuous x: double(m) = 0;\n    }\n\n    output() {\n    }\n\n    derivative(u) {\n    }\n}\n", "a state, which the output then comes from" );
+    has( add( ITEM_STATE, "n", "int", "", "discrete" ), "    next(u) {\n    }\n}\n", "a discrete one" );
+    has( true, "        continuous x: double(m) = 0;\n        discrete n:   int(-);\n", "with nothing to start at" );
+    has( add( ITEM_INPUT, "v", "-" ), "    derivative(u, v) {\n    }\n\n    next(u, v) {\n    }\n", "a second input" );
+    has( turn( "n", "finite" ), "        finite n:     int(-);\n", "another kind, still in its column" );
+    has( turn( "n", "discrete" ), "        discrete n:   int(-);\n", "and back" );
+    has( turn( "n", "finite" ), "        finite n:     int(-);\n", "and again" );
+    has( set( ITEM_STATE, "n", nullptr, "2" ), "finite n:     int(-) = 2;", "what it starts at" );
+    has( set( ITEM_STATE, "x", "ft", nullptr ), "continuous x: double(ft) = 0;", "its unit" );
+    has( add( ITEM_SETTING, "k", "-", "1" ), "node A {\n    settings {\n        k: double(-) = 1;\n    }\n\n    inputs {", "a setting goes on top" );
+    has( remove( ITEM_STATE, "n" ), "    derivative(u, v) {\n    }\n}\n", "the last discrete one takes next() along" );
+    CHECK( !strstr( out.p, "next(" ), "gone:\n%s", out.p );
+    CHECK( !add( ITEM_STATE, "x", "m", "", "continuous" ) && !add( ITEM_STATE, "s", "m" ) && !add( ITEM_INPUT, "w", "m", "", "discrete" ), "what is refused" );
+    has( add( ITEM_STATE, "y", "m", "", "continuous" ), "continuous y: double(m);", "it may be called like an output" );
+    has( rename( ITEM_STATE, "y", "pos" ), "continuous pos: double(m);", "and only it is renamed" );
+    has( true, "        y: double(m);\n", "the output is as it was" );
+
+    // Once there is code, only names change in it.
+    now = "package tmp;\nnode A {\n    settings { k: double(1/s) = 1; j: double(-) = 1; }\n    inputs { u: double(m); }\n    outputs { y: double(m); z: double(m); }\n    states { continuous x: double(m); }\n"
+          "    output y (u) { out.y = state.x + in.u; }   // both\n    output default() { char c = '\"'; out.z = state.x; }\n    derivative(u) {\n        // in.u, not this one\n        der.x = param.k * ( in.u - state.x );\n    }\n    tests {\n        set \"c\", in.u = out.y { 1, 1, \"same\"; }\n    }\n}\n";
+    has( rename( ITEM_INPUT, "u", "ref" ), "output y (ref) { out.y = state.x + in.ref; }", "an input" );
+    has( true, "        // in.u, not this one\n        der.x = param.k * ( in.ref - state.x );\n", "its uses, and no comment" );
+    has( true, "in.ref = out.y {", "and in the tests" );
+    has( rename( ITEM_STATE, "x", "pos" ), "der.pos = param.k * ( in.ref - state.pos );", "a state" );
+    has( true, "char c = '\"'; out.z = state.pos;", "past a quote that is a character" );
+    has( rename( ITEM_OUTPUT, "y", "out1" ), "output out1 (ref) { out.out1 = state.pos + in.ref; }", "an output" );
+    has( rename( ITEM_SETTING, "k", "rate" ), "der.pos = param.rate *", "a setting" );
+    for ( const char *used : { "rate", "ref", "pos", "out1", "z" } )
+        for ( ItemKind k : { ITEM_SETTING, ITEM_INPUT, ITEM_STATE, ITEM_OUTPUT } ) CHECK( !remove( k, used ), "%s is used", used );
+    CHECK( edit::used_in( now, "A", ITEM_STATE, "pos" ) == "output out1()" && edit::used_in( now, "A", ITEM_SETTING, "rate" ) == "derivative()" && edit::used_in( now, "A", ITEM_SETTING, "j" ).empty(), "and where: %s", edit::used_in( now, "A", ITEM_STATE, "pos" ).c_str() );
+    has( remove( ITEM_SETTING, "j" ), "settings { rate: double(1/s) = 1; }", "one that is not" );
+    has( add( ITEM_INPUT, "w", "m" ), "derivative(ref) {\n", "a method with code reads what it says" );
+    has( add( ITEM_OUTPUT, "q", "m" ), "output default() {", "`default` has the new output already" );
+    CHECK( !strstr( out.p, "output q" ), "so there is no other:\n%s", out.p );
+    has( add( ITEM_STATE, "gear", "int", "1", "finite" ), "    next(ref, w) {\n    }\n\n    tests {", "a method goes in front of the tests" );
+    has( remove( ITEM_STATE, "gear" ), "    }\n\n    tests {", "and out again" );
+    CHECK( !strstr( out.p, "next(" ), "whole:\n%s", out.p );
+    now = "package tmp;\nnode A { outputs { y: double(m); z: double(m); } output y, z () { } }\n";
+    has( add( ITEM_OUTPUT, "q", "m" ), "output q ()", "no default: one of its own" );
+    now = "package tmp;\nnode A { outputs { y: double(m); z: double(m); } output y, z () { } }\n";
+    has( remove( ITEM_OUTPUT, "z" ), "output y () { }", "no longer named" );
+}
+
+// Every leaf there is needs no method that it has not got, and each of its names can be changed and
+// changed back, which leaves the text as it was.
+static void test_every_leaf()
+{
+    namespace fs = std::filesystem;
+    int leaves = 0, names = 0;
+    for ( const std::string& root : { std::string( g_lib ), std::string( g_repo ) + "/examples" } )
+        for ( const fs::directory_entry& f : fs::recursive_directory_iterator( root ) )
+        {
+            if ( f.path().extension() != ".se" ) continue;
+            Arena a = {};
+            Str text = {}, out = {}, back = {};
+            const std::string name = f.path().stem().string(), path = f.path().string();
+            if ( !os_read_file( &a, path.c_str(), &text ) ) continue;
+            const edit::Parsed p = edit::parse( text.p, name );
+            if ( p.node && edit::is_leaf( *p.node ) )
+            {
+                ++leaves;
+                for ( bool lists : { false, true } )
+                {
+                    std::string t = text.p;
+                    CHECK( edit::with_methods( &t, name, lists ) && t == text.p, "%s: its methods are as they should be\n%s", path.c_str(), t.c_str() );
+                }
+                for ( ItemKind kind : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT, ITEM_STATE } )
+                    for ( const edit::Member& m : edit::members( *p.node, kind ) )
+                    {
+                        ++names;
+                        const bool done = edit_member_rename( &a, text, str( name.c_str() ), kind, str( m.name.c_str() ), str( "zq_other" ), &out );
+                        CHECK( done && !str_eq( out, text ) && edit_member_rename( &a, out, str( name.c_str() ), kind, str( "zq_other" ), str( m.name.c_str() ), &back ) && str_eq( back, text ), "%s: %s there and back", path.c_str(), m.name.c_str() );
+                        // The parser knows the C++ only as text. Nothing in it may go by the old name still.
+                        for ( const char *word : { "param", "in", "out", "state", "der", "next" } )
+                            if ( done && ( *word == 'p' ? kind == ITEM_SETTING : *word == 'i' ? kind == ITEM_INPUT : *word == 'o' ? kind == ITEM_OUTPUT : kind == ITEM_STATE ) )
+                                CHECK( edit::uses_of( out.p, 0, out.n, word, m.name ).empty(), "%s: %s.%s is left", path.c_str(), word, m.name.c_str() );
+                    }
+            }
+            arena_reset( &a );
+        }
+    CHECK( leaves > 40, "only %d leaves found", leaves );
+    printf( "%d leaves, %d names changed and back\n", leaves, names );
+}
+
 static void test_give_edits()
 {
     Arena a = {};
@@ -1170,6 +1279,8 @@ static void test_blocks();
 static void test_groups();
 static void test_drops();
 static void test_new();
+static void test_leaf();
+static void test_leaf_in_place();
 static void test_edge();
 static void test_slots();
 static void test_values();
@@ -1492,7 +1603,7 @@ static void test_edge()
     click( head( ITEM_SETTING ) );
     type( "speed" );
     enter();
-    CHECK( a->adding && name_in_use( "speed" ), "names are of one kind" );
+    CHECK( a->adding && name_in_use( "speed", ITEM_SETTING ), "names are of one kind" );
     press_with( MOD_CTRL, 'A' );
     type( "gain" );
     enter();
@@ -2095,6 +2206,288 @@ static void test_new()
     save_to( text );
     CHECK( !a->file->untitled && strstr( a->file->text.p, "package tmp.elsewhere;" ) && !a->doc->errors, "%s\n%s", a->notice, a->doc->log.p );
 }
+// A leaf from nothing: its declaration by hand, its code in the editor.
+static void test_leaf()
+{
+    App *a = &g_app;
+    char path[1200], made[1200], user[1200];
+    snprintf( path, sizeof path, "%s/proj/pkg/Part.se", g_tmp );
+    snprintf( made, sizeof made, "%s/proj/pkg/Lag.se", g_tmp );
+    snprintf( user, sizeof user, "%s/proj/pkg/UsesLag.se", g_tmp );
+    remove( made );
+    remove( user );
+    doc_open( path, false );
+    wait_doc();
+    auto type = [&]( const char *s ) { for ( ; *s; ++s ) { add_event( EV_TEXT )->text = (u32)*s; app_frame(); } };
+    auto enter = [&]() { press_key( KEY_ENTER ); wait_doc(); };
+    auto head = [&]( ItemKind kind ) { return middle( edge_heading( a->doc, kind ).plus ); };
+    auto holds = [&]( const char *line, const char *when ) { CHECK( strstr( a->file->text.p, line ), "%s: no \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto find = [&]( ItemKind kind, const char *name ) { for ( int i = 0; i < a->doc->items.count; ++i ) if ( a->doc->items[i].kind == kind && !strcmp( a->doc->items[i].name.p, name ) ) return i; return -1; };
+    auto at = [&]( ItemKind kind, const char *name ) { const int i = find( kind, name ); CHECK( i >= 0, "no %s", name ); return to_screen( middle( item_rect( a->doc->items[max_of( i, 0 )] ) ) ); };
+    auto add = [&]( ItemKind kind, const char *name, const char *unit, const char *value = "" )
+    {
+        click( head( kind ) );
+        CHECK( a->adding, "the box for %s", name );
+        type( name );
+        press_key( KEY_TAB );
+        type( unit );
+        if ( *value ) { press_key( KEY_TAB ); type( value ); }
+        enter();
+        CHECK( !a->adding && find( kind, name ) >= 0 && !a->doc->errors, "%s: %s\n%s", name, a->doc->log.p, a->file->text.p );
+    };
+
+    CHECK( a->doc->leaf && find( ITEM_METHOD, "output" ) >= 0 && a->doc->items[find( ITEM_METHOD, "output" )].code == 1, "one of the project is shown from inside" );
+    press_with( MOD_CTRL | MOD_SHIFT, 'N' );
+    wait_doc();
+    CHECK( a->doc->leaf && a->doc->untitled && !a->doc->errors && !a->doc->items.count, "a new one: %s", a->doc->log.p );
+    for ( ItemKind k : { ITEM_SETTING, ITEM_INPUT, ITEM_OUTPUT, ITEM_STATE } ) CHECK( rect_has( g_canvas.view, head( k ) ), "each + is in sight" );
+    picture( "leaf-empty" );
+    add( ITEM_SETTING, "tau", "s", "0.5" );
+    add( ITEM_INPUT, "u", "m" );
+    add( ITEM_OUTPUT, "y", "m" );
+    holds( "    output(u) {\n    }\n", "with its method" );
+
+    // A state, whose start is checked against its unit.
+    click( head( ITEM_STATE ) );
+    type( "x" );
+    press_key( KEY_TAB );
+    type( "m" );
+    press_key( KEY_TAB );
+    type( "3 (s)" );
+    enter();
+    CHECK( a->adding && a->add_bad, "a time is no length" );
+    picture( "leaf-state" );
+    press_with( MOD_CTRL, 'A' );
+    type( "0" );
+    enter();
+    CHECK( !a->adding && find( ITEM_STATE, "x" ) >= 0 && !a->doc->errors, "a state: %s\n%s", a->doc->log.p, a->file->text.p );
+    holds( "        continuous x: double(m) = 0;\n", "a state" );
+    holds( "    output() {\n    }\n\n    derivative(u) {\n    }\n", "its methods" );
+    check_layout( a->doc );
+    CHECK( find( ITEM_METHOD, "derivative" ) >= 0 && !a->doc->items[find( ITEM_METHOD, "derivative" )].code && a->doc->items[find( ITEM_SETTING, "tau" )].unused, "nothing is written yet" );
+    click( at( ITEM_METHOD, "derivative" ) );
+    CHECK( g_canvas.sel_item == find( ITEM_METHOD, "derivative" ), "a method can be selected" );
+    picture( "leaf-method" );
+    press_key( KEY_DELETE );
+    CHECK( a->notice[0] && find( ITEM_METHOD, "derivative" ) >= 0, "but not deleted" );
+    a->notice[0] = 0;
+    click( at( ITEM_STATE, "x" ) );
+    picture( "leaf-state-details" );
+    click( box_at( ui_key( "finite", ui_key( "kind row" ) ) ) );
+    wait_doc();
+    CHECK( strstr( a->notice, "only so many values" ) && find( ITEM_STATE, "x" ) >= 0, "a length is not finite: %s", a->notice );
+    holds( "continuous x: double(m) = 0;", "so it stays" );
+    a->notice[0] = 0;
+    press_key( KEY_F2 );
+    press_with( MOD_CTRL, 'A' );
+    type( "y" );
+    enter();
+    holds( "continuous y: double(m) = 0;", "a state may be called like an output" );
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+    CHECK( find( ITEM_STATE, "x" ) >= 0, "undone" );
+
+    // Saved, and in the editor.
+    const V2 there = at( ITEM_METHOD, "derivative" );
+    auto twice = [&]() { move( there ); for ( int i = 0; i < 2; ++i ) { button( EV_MOUSE_DOWN, MOUSE_LEFT ); button( EV_MOUSE_UP, MOUSE_LEFT ); } button( EV_DOUBLE_CLICK, MOUSE_LEFT ); settle(); };
+    g_os.edited[0] = 0;
+    twice();
+    CHECK( !g_os.edited[0] && strstr( a->notice, "Save first" ), "not before it is saved: %s", a->notice );
+    a->notice[0] = 0;
+    snprintf( g_os.fake_save, sizeof g_os.fake_save, "%s", made );
+    edit_source( a->file );
+    wait_doc();
+    CHECK( a->doc->leaf && !a->doc->untitled && !strcmp( a->doc->name.p, "Lag" ) && os_same_path( g_os.edited, made ) && !file_dirty( a->file ), "saved, then opened: %s, %s", g_os.edited, a->notice );
+    g_os.edited[0] = 0;
+    move( { -10, -10 } );
+    twice();
+    CHECK( os_same_path( g_os.edited, made ), "and with a double click" );
+    std::string code = a->file->text.p;
+    code.replace( code.find( "output() {\n" ), 11, "output() {\n        out.y = state.x;\n" );
+    code.replace( code.find( "derivative(u) {\n" ), 16, "derivative(u) {\n        // in.u is the target\n        der.x = ( in.u - state.x ) / param.tau;\n" );
+    write_text( made, code.c_str() );
+    file_check( a->file, true );
+    doc_request( a->path );
+    wait_doc();
+    CHECK( a->doc->items[find( ITEM_METHOD, "derivative" )].code == 2 && !a->doc->items[find( ITEM_SETTING, "tau" )].unused && !a->doc->items[find( ITEM_INPUT, "u" )].unused && a->doc->items[find( ITEM_OUTPUT, "y" )].in[0].wires, "what was written there shows here" );
+    click( at( ITEM_STATE, "x" ) );
+    picture( "leaf-written" );
+    press_key( KEY_DELETE );
+    CHECK( find( ITEM_STATE, "x" ) >= 0 && strstr( a->notice, "x is used in output()" ), "it is used: %s", a->notice );
+    a->notice[0] = 0;
+    press_key( KEY_F2 );
+    press_with( MOD_CTRL, 'A' );
+    type( "pos" );
+    enter();
+    holds( "der.pos = ( in.u - state.pos ) / param.tau;", "renamed in the code" );
+    press_with( MOD_CTRL, 'S' );
+    wait_doc();
+
+    // And a composite can have it.
+    doc_open( path, false );
+    wait_doc();
+    press_with( MOD_CTRL, 'N' );
+    wait_doc();
+    move( rect_mid( g_canvas.view ) );
+    add_event( EV_TEXT )->text = ' ';
+    app_frame();
+    type( "lag" );
+    enter();
+    press_key( KEY_ENTER );
+    wait_doc();
+    CHECK( find( ITEM_BLOCK, "lag" ) >= 0 && !a->doc->items[find( ITEM_BLOCK, "lag" )].missing && a->doc->items[find( ITEM_BLOCK, "lag" )].states.count == 1, "as a block:\n%s", a->file->text.p );
+    picture( "leaf-used" );
+}
+
+// A leaf that is missing, made from the composite that wants it.
+static void test_leaf_in_place()
+{
+    App *a = &g_app;
+    char dir[1100], top[1200], leaf[1200], second[1200], other[1200];
+    snprintf( dir, sizeof dir, "%s/inplace", g_tmp );
+    os_make_dir( dir );
+    snprintf( top, sizeof top, "%s/Top.se", dir );
+    snprintf( leaf, sizeof leaf, "%s/PitchDamper.se", dir );
+    snprintf( second, sizeof second, "%s/Second.se", dir );
+    snprintf( other, sizeof other, "%s/Late.se", dir );
+    for ( const char *p : { "PitchDamper", "Second", "Late", "YawDamper", "Third" } ) remove( str_fmt( ui_arena(), "%s/%s.se", dir, p ).p );
+    write_text( top, "package tmp.inplace;\n\nnode Top {\n    inputs { u: double(m); }\n    structure {\n        group \"g\" {\n            node one: PitchRate;\n        }\n    }\n}\n" );
+    char rate[1200];
+    snprintf( rate, sizeof rate, "%s/PitchRate.se", dir );
+    write_text( rate, "package tmp.inplace;\nnode PitchRate {\n    inputs { u: double(m); }\n}\n" );
+    doc_open( top, false );
+    wait_doc();
+    CHECK( a->doc->composite && !a->doc->unreadable && item( a->doc, "one" ) >= 0, "%s", a->doc->log.p );
+    auto type = [&]( const char *s ) { for ( ; *s; ++s ) { add_event( EV_TEXT )->text = (u32)*s; app_frame(); } };
+    auto listed = [&]( const char *name ) { for ( int i = 0; i < a->doc->catalog.count; ++i ) if ( !strcmp( a->doc->catalog[i].name.p, name ) ) return true; return false; };
+    auto offers = [&]( const char *typed ) { snprintf( a->find, sizeof a->find, "%s", typed ); return leaf_wanted( a->doc, typed ); };
+    auto look = [&]( const char *typed ) { add_event( EV_TEXT )->text = ' '; app_frame(); type( typed ); app_frame(); };
+    auto enter = [&]() { press_key( KEY_ENTER ); wait_doc(); };
+    const V2 empty = { g_canvas.view.x0 + 60, g_canvas.view.y1 - 60 };
+    const int others = unsaved();
+    const Str before = a->file->text;
+
+    // When it is offered.
+    CHECK( str_eq( offers( "pitchDamper" ), str( "PitchDamper" ) ) && str_eq( offers( "Pitch" ), str( "Pitch" ) ), "a name nothing has" );
+    for ( const char *no : { "", "sum", "PITCHRATE", "top", "3d", "_x", "a b", "se.math", "math-x" } ) CHECK( !offers( no ).n, "not for \"%s\"", no );
+    a->find[0] = 0;
+
+    // What is found comes first, and the new one is below it.
+    move( empty );
+    look( "pitch" );
+    picture( "in-place-both" );
+    enter();
+    CHECK( item( a->doc, "pitchRate" ) >= 0 && !file_named( str_fmt( ui_arena(), "%s/Pitch.se", dir ).p ), "Enter takes what there is" );
+    enter();
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+    CHECK( str_eq( a->file->text, before ), "undone" );
+
+    move( empty );
+    look( "pitchDamper" );
+    picture( "in-place-offer" );
+    enter();
+    const WorkFile *made = file_named( leaf );
+    CHECK( made && made->unwritten && !strcmp( made->text.p, "package tmp.inplace;\n\nnode PitchDamper {\n}\n" ) && !os_file_stamp( leaf ), "made, and not on the disk: %s", a->notice );
+    CHECK( item( a->doc, "pitchDamper" ) >= 0 && !a->doc->items[item( a->doc, "pitchDamper" )].missing && !a->doc->errors && listed( "PitchDamper" ), "with its block: %s\n%s", a->doc->log.p, a->file->text.p );
+    CHECK( strstr( a->file->text.p, "node pitchDamper: PitchDamper;" ) && !strstr( a->file->text.p, "use " ) && a->naming, "whose name is next" );
+    CHECK( unsaved() == others + 2, "two files to save" );
+    picture( "in-place-made" );
+    enter();
+    CHECK( has_changes( a->doc->items[item( a->doc, "pitchDamper" )].path.p ), "its source button saves first" );
+
+    // One step back takes the file away too, and one forward brings both.
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+    CHECK( str_eq( a->file->text, before ) && !file_named( leaf ) && !listed( "PitchDamper" ) && unsaved() == others, "undone, there is nothing to save" );
+    press_with( MOD_CTRL, 'Y' );
+    wait_doc();
+    CHECK( file_named( leaf ) == made && listed( "PitchDamper" ) && !a->doc->items[item( a->doc, "pitchDamper" )].missing, "redone" );
+
+    // Opened from its block, and given an input. It is then somebody's work, which undo leaves.
+    doc_open( leaf, true );
+    wait_doc();
+    CHECK( a->doc->leaf && !a->doc->errors && !strcmp( a->doc->name.p, "PitchDamper" ), "it opens: %s", a->doc->log.p );
+    CHECK( write_member( { ITEM_INPUT, "q", "rad/s" }, -1, false ) && ( wait_doc(), write_member( { ITEM_OUTPUT, "y", "m" }, -1, false ) ), "ports" );
+    wait_doc();
+    go_back();
+    wait_doc();
+    CHECK( a->doc->items[item( a->doc, "pitchDamper" )].in.count == 1 && a->doc->items[item( a->doc, "pitchDamper" )].out.count == 1, "and they are on the block" );
+    picture( "in-place-ports" );
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+    CHECK( file_named( leaf ) && file_named( leaf )->undo.count == 2 && listed( "PitchDamper" ), "work is not thrown away" );
+
+    // Saving a composite without it leaves it alone; with it, both are written.
+    press_with( MOD_CTRL, 'S' );
+    CHECK( !os_file_stamp( leaf ), "not needed, not written" );
+    press_with( MOD_CTRL, 'Y' );
+    wait_doc();
+    press_with( MOD_CTRL, 'S' );
+    wait_doc();
+    CHECK( os_file_stamp( leaf ) && str_eq( text_on_disk( leaf ), file_named( leaf )->text ) && strstr( text_on_disk( top ).p, "PitchDamper" ) && unsaved() == others && !file_named( leaf )->unwritten, "saved together: %s", a->notice );
+    press_with( MOD_CTRL, 'Z' );
+    wait_doc();
+    CHECK( os_file_stamp( leaf ) && file_named( leaf ) && listed( "PitchDamper" ), "a file is not deleted by undo" );
+    press_with( MOD_CTRL, 'Y' );
+    wait_doc();
+
+    // One that came about in the meantime.
+    NewBlock b = {};
+    snprintf( b.type, sizeof b.type, "Late" );
+    b.fresh = true;
+    write_text( other, "package tmp.inplace;\nnode Late { }\n" );
+    const Str as_was = a->file->text;
+    write_leaf( b, {}, -1 );
+    CHECK( strstr( a->notice, "Late.se beside this composite already" ) && str_eq( a->file->text, as_was ) && !file_named( other ), "%s", a->notice );
+    a->notice[0] = 0;
+
+    // From one with no folder: it is saved first. Cancel, and nothing has happened.
+    press_with( MOD_CTRL, 'N' );
+    wait_doc();
+    CHECK( a->doc->untitled, "a new composite" );
+    snprintf( leaf, sizeof leaf, "%s/YawDamper.se", dir );
+    g_os.fake_save[0] = 0;
+    move( rect_mid( g_canvas.view ) );
+    look( "YawDamper" );
+    picture( "in-place-untitled" );
+    enter();
+    CHECK( a->doc->untitled && !a->doc->items.count && !a->add_due && !file_named( leaf ), "cancelled" );
+    snprintf( g_os.fake_save, sizeof g_os.fake_save, "%s", second );
+    look( "YawDamper" );
+    enter();
+    app_frame();
+    wait_doc();
+    CHECK( !a->doc->untitled && !strcmp( a->doc->name.p, "Second" ) && item( a->doc, "yawDamper" ) >= 0 && !a->doc->items[item( a->doc, "yawDamper" )].missing && !a->doc->errors, "%s%s\n%s", a->notice, a->doc->log.p, a->file->text.p );
+    CHECK( file_named( leaf ) && strstr( file_named( leaf )->text.p, "package tmp.inplace;" ) && !strstr( a->file->text.p, "use " ), "in its package" );
+    enter();
+    // Its source, from the block: the editor needs a file to open, and only that one is written.
+    g_os.edited[0] = 0;
+    click( item_at( "yawDamper" ) );
+    settle();
+    click( box_at( ui_key( "Save and edit source", ui_key( "open row" ) ) ) );
+    settle();
+    CHECK( os_same_path( g_os.edited, leaf ) && os_file_stamp( leaf ) && file_dirty( a->file ), "saved, then opened: \"%s\" %s", g_os.edited, a->notice );
+    remove( leaf );
+    file_named( leaf )->saved = {};         // as if it had not been, for what comes next
+    file_named( leaf )->unwritten = true;
+
+    // A composite with no file of its own that has a leaf with none either.
+    press_with( MOD_CTRL, 'N' );
+    wait_doc();
+    move( rect_mid( g_canvas.view ) );
+    look( "YawDamper" );
+    CHECK( !leaf_wanted( a->doc, a->find ).n, "it is there now" );
+    enter();
+    enter();
+    char third[1200];
+    snprintf( third, sizeof third, "%s/Third.se", dir );
+    snprintf( g_os.fake_save, sizeof g_os.fake_save, "%s", third );
+    press_with( MOD_CTRL, 'S' );
+    wait_doc();
+    CHECK( os_file_stamp( third ) && os_file_stamp( leaf ) && !a->doc->errors, "both are written by a first save: %s%s", a->notice, a->doc->log.p );
+}
+
 static void test_blocks()
 {
     App *a = &g_app;
@@ -2264,8 +2657,8 @@ static void test_blocks()
     picture( "find-all" );
     type( "limit" );
     settle();
-    type( "zzz" );
-    CHECK( a->finding && str_eq( a->file->text, before ), "nothing by that name" );
+    type( " z" );
+    CHECK( a->finding && str_eq( a->file->text, before ), "nothing by that name, which is none" );
     press_key( KEY_ENTER );
     CHECK( a->finding, "and nothing to take" );
     press_with( MOD_CTRL, 'A' );
@@ -3704,11 +4097,167 @@ static void test_simulate_new()
     wait_run();
     CHECK( g_sim.check && g_sim.check->ok && g_sim.view.values.count == 2, "and it opens again: %s", g_sim.check && g_sim.check->problems.count ? g_sim.check->problems[0].p : "-" );
     sim_close();
+
+    // A leaf by itself, and one whose methods are still to be written.
+    remove( str_fmt( ui_arena(), "%s/Bad.sim", dir ).p );
+    doc_open( leaf, false );
+    wait_doc();
+    press_with( MOD_CTRL, 'R' );
+    wait_run();
+    CHECK( a->doc->leaf && g_sim.data && !g_sim.data->failed.n && g_sim.data->rows == 10001 && fabs( value_of( "y", 10 ) - 10 ) < 0.01, "a leaf runs: %s", g_sim.check && g_sim.check->problems.count ? g_sim.check->problems[0].p : g_sim.data && g_sim.data->failed.n ? g_sim.data->failed.p : "-" );
+    sim_close();
+    press_with( MOD_CTRL | MOD_SHIFT, 'N' );
+    wait_doc();
+    CHECK( write_member( { ITEM_INPUT, "u", "m/s" }, -1, false ), "an input" );
+    wait_doc();
+    CHECK( write_member( { ITEM_OUTPUT, "y", "m" }, -1, false ), "an output" );
+    wait_doc();
+    NewMember x = { ITEM_STATE, "x", "m", "2" };
+    x.state = str( "continuous" );
+    CHECK( write_member( x, -1, false ), "a state" );
+    wait_doc();
+    press_with( MOD_CTRL, 'R' );
+    wait_run();
+    CHECK( g_sim.data && !g_sim.data->failed.n && g_sim.data->rows == 10001 && value_of( "y", 10 ) == 0, "with nothing in it: %s", g_sim.check && g_sim.check->problems.count ? g_sim.check->problems[0].p : g_sim.data && g_sim.data->failed.n ? g_sim.data->failed.p : "-" );
+    picture( "simulate-leaf" );
+    sim_close();
+
+    // A composite with a leaf made in place runs before either is saved.
+    doc_open( top, false );
+    wait_doc();
+    NewBlock b = {};
+    snprintf( b.type, sizeof b.type, "FreshOne" );
+    write_leaf( b, { 40, 0 }, -1 );
+    wait_doc();
+    CHECK( file_named( leaf_path( "FreshOne" ).p ) && !a->doc->errors, "%s%s", a->notice, a->doc->log.p );
+    a->naming = false;
+    g_ui.focus = 0;
+    press_with( MOD_CTRL, 'R' );
+    wait_run();
+    CHECK( g_sim.data && !g_sim.data->failed.n && g_sim.data->rows == 10001 && !os_file_stamp( leaf_path( "FreshOne" ).p ), "with an empty leaf in it: %s", g_sim.check && g_sim.check->problems.count ? g_sim.check->problems[0].p : g_sim.data && g_sim.data->failed.n ? g_sim.data->failed.p : "-" );
 }
 
 // `times` as the last argument says how long each took.
 static bool g_times;
 #define RUN( test ) do { const double t0 = os_time(); test(); if ( g_times ) printf( "%6.2f s  %s\n", os_time() - t0, #test ); } while ( 0 )
+#ifndef _WIN32
+// The file dialogs, with portal.py for the desktop and a script for zenity, on a D-Bus of their own.
+static void test_dialogs()
+{
+    if ( !getenv( "COMPOSER_TEST_BUS" ) ) { CHECK( false, "run this part as build.sh does: the real desktop would be asked" ); return; }
+    char said[4000], picked[1024], name[1300], none[1300], path[4000];
+    const std::string all_path = getenv( "PATH" );
+    auto file = [&]( const char *n ) { snprintf( name, sizeof name, "%s/%s", g_tmp, n ); return name; };
+    auto write = [&]( const char *n, const char *text ) { CHECK( os_write_file( file( n ), text, strlen( text ) ), "%s", n ); };
+    auto asked = [&]
+    {
+        Arena a = {};
+        Str t = {};
+        os_read_file( &a, file( "asked" ), &t );
+        snprintf( said, sizeof said, "%.*s", t.n, t.n ? t.p : "" );
+        arena_free( &a );
+        remove( name );
+    };
+    auto has = [&]( const char *what ) { return strstr( said, what ) != nullptr; };
+    auto start = [&]
+    {
+        remove( file( "ready" ) );
+        snprintf( path, sizeof path, "python3 '%s/editors/composer/tests/portal.py' '%s' &", g_repo, g_tmp );
+        CHECK( system( path ) == 0, "started" );
+        for ( int i = 0; i < 500 && !os_file_stamp( file( "ready" ) ); ++i ) os_sleep( 0.02 );
+        CHECK( os_file_stamp( name ), "the stand-in is there" );
+    };
+    for ( const char *old : { "asked", "answer", "there.se", "bare.se" } ) remove( file( old ) );
+    g_os.fake_input = false;
+    snprintf( none, sizeof none, "%s/none", g_tmp );
+    os_make_dir( none );
+    snprintf( path, sizeof path, "%s/bin", g_tmp );
+    os_make_dir( path );
+    write( "bin/zenity", "#!/bin/sh\necho \"zenity $*\" >\"$ASKED\"\necho /by/zenity.se\n" );
+    chmod( name, 0755 );
+    setenv( "ASKED", file( "asked" ), 1 );
+    const std::string with = std::string( path ) + ":" + all_path;
+
+    // No portal: a program for it, and without one what to install.
+    setenv( "PATH", none, 1 );
+    CHECK( !os_open_dialog( picked, sizeof picked ) && os_dialog_missing() && strstr( os_dialog_missing(), "xdg-desktop-portal" ), "says what is missing" );
+    CHECK( !os_save_dialog( "/", "a", picked, sizeof picked ) && os_dialog_missing(), "and for Save" );
+    setenv( "PATH", with.c_str(), 1 );
+    CHECK( os_open_dialog( picked, sizeof picked ) && !strcmp( picked, "/by/zenity.se" ) && !os_dialog_missing(), "%s", picked );
+    CHECK( os_save_dialog( "/tmp", "it's", picked, sizeof picked ) && !strcmp( picked, "/by/zenity.se" ), "%s", picked );
+    asked();
+    CHECK( has( "--filename=/tmp/it's.se" ) && has( "Model files (*.se) | *.se" ), "%s", said );
+
+    // The portal goes before the program.
+    start();
+    write( "answer", "0 file:///a%20b/Caf%C3%A9.se\nearly 0 file://here/x.se\nlater 1\nlater 2\nlater 0 smb://far/x.se\n" );
+    CHECK( os_open_dialog( picked, sizeof picked ) && !strcmp( picked, "/a b/Caf\xc3\xa9.se" ), "%s", picked );
+    asked();
+    snprintf( path, sizeof path, "parent x11:%lx\n", g_os.window );
+    CHECK( !strncmp( said, "open\n", 5 ) && has( path ) && has( "title Open\n" ), "%s", said );
+    CHECK( has( "Models and simulations (*.se, *.sim) = 0:*.se 0:*.sim; All files = 0:*\n" ), "%s", said );
+    CHECK( os_open_dialog( picked, sizeof picked ) && !strcmp( picked, "/x.se" ), "an answer that is early: %s", picked );
+    CHECK( !os_open_dialog( picked, sizeof picked ) && !os_dialog_missing(), "cancelled" );
+    CHECK( !os_open_dialog( picked, sizeof picked ) && !os_dialog_missing(), "its window closed" );
+    CHECK( !os_open_dialog( picked, sizeof picked ) && os_dialog_missing(), "not on a disk" );
+    asked();
+    CHECK( !has( "zenity" ), "%s", said );
+
+    // Save: where, under what name, and a name written without its ending.
+    char answers[4000];
+    snprintf( answers, sizeof answers, "0 file://%s/new\n0 file://%s/there\n0 file://%s/there.se\n0 file://%s/there\nlater 1\n0 file:///r.sim\n0 file:///odd.se\n", g_tmp, g_tmp, g_tmp, g_tmp );
+    write( "answer", answers );
+    write( "there.se", "x" );
+    CHECK( os_save_dialog( g_tmp, "Untitled", picked, sizeof picked ) && !strcmp( picked, file( "new.se" ) ), "%s", picked );
+    asked();
+    snprintf( path, sizeof path, "current_folder b'%s\\x00'\n", g_tmp );
+    CHECK( !strncmp( said, "save\n", 5 ) && has( path ) && has( "current_name Untitled.se\n" ) && has( "filters Model files (*.se) = 0:*.se\n" ), "%s", said );
+    CHECK( os_save_dialog( g_tmp, "Untitled", picked, sizeof picked ) && !strcmp( picked, file( "there.se" ) ), "%s", picked );
+    asked();
+    CHECK( has( "title there.se is there already: Save to replace it\n" ) && has( "current_name there.se\n" ), "asked again: %s", said );
+    CHECK( !os_save_dialog( g_tmp, "Untitled", picked, sizeof picked ) && !os_dialog_missing(), "and not replaced" );
+    asked();
+    CHECK( os_save_dialog( g_tmp, "run", picked, sizeof picked, true ) && !strcmp( picked, "/r.sim" ), "%s", picked );
+    asked();
+    CHECK( has( "current_name run.sim\n" ) && has( "0:*.sim\n" ), "%s", said );
+    CHECK( os_save_dialog( "", "\xff", picked, sizeof picked ) && !strcmp( picked, "/odd.se" ), "a name that is not UTF-8: %s", picked );
+    asked();
+    CHECK( !has( "current_name" ) && !has( "current_folder" ), "%s", said );
+
+    // What is typed here while it is up is not for the drawing.
+    XEvent key = {};
+    key.xkey.type = KeyPress;
+    key.xkey.display = g_os.display;
+    key.xkey.window = g_os.window;
+    key.xkey.keycode = XKeysymToKeycode( g_os.display, XK_Delete );
+    auto press = [&] { os_events_clear(); XSendEvent( g_os.display, g_os.window, 0, KeyPressMask, &key ); XSync( g_os.display, 0 ); };
+    press();
+    os_poll( 0 );
+    CHECK( os_event_count() == 1, "a key arrives, %d", os_event_count() );
+    press();
+    write( "answer", "1\n" );
+    os_open_dialog( picked, sizeof picked );
+    os_poll( 0 );
+    CHECK( os_event_count() == 0, "but not from under a dialog, %d", os_event_count() );
+
+    // A portal that has no file dialog, or cannot open it, or ends, or does not answer.
+    write( "answer", "error\n2\ngone\n" );
+    for ( int i = 0; i < 2; ++i ) { picked[0] = 0; CHECK( os_open_dialog( picked, sizeof picked ) && !strcmp( picked, "/by/zenity.se" ), "%d: %s", i, picked ); }
+    CHECK( !os_open_dialog( picked, sizeof picked ) && os_dialog_missing(), "it ended" );
+    start();
+    write( "answer", "silent\n0 file:///x.se\n" );
+    double t = os_time();
+    CHECK( os_open_dialog( picked, sizeof picked ) && !strcmp( picked, "/by/zenity.se" ), "%s", picked );
+    CHECK( os_time() - t > 9 && os_time() - t < 15, "%g s", os_time() - t );
+    t = os_time();
+    CHECK( os_open_dialog( picked, sizeof picked ) && !strcmp( picked, "/by/zenity.se" ) && os_time() - t < 5, "not waited for again" );
+    setenv( "PATH", none, 1 );
+    CHECK( os_open_dialog( picked, sizeof picked ) && !strcmp( picked, "/x.se" ), "unless there is no other: %s", picked );
+    setenv( "PATH", all_path.c_str(), 1 );
+    g_os.fake_input = true;
+}
+#endif
+
 int main( int argc, char **argv )
 {
     if ( argc == 3 && !strcmp( argv[1], "--run-model" ) ) return run_model( argv[2] );
@@ -3755,6 +4304,8 @@ int main( int argc, char **argv )
         RUN( test_block_edits );
         RUN( test_group_edits );
         RUN( test_member_edits );
+        RUN( test_leaf_edits );
+        RUN( test_every_leaf );
         RUN( test_give_edits );
         RUN( test_sim_edits );
         RUN( test_units );
@@ -3767,10 +4318,13 @@ int main( int argc, char **argv )
     if ( runs( "program" ) ) RUN( test_program );
     if ( runs( "editing" ) ) RUN( test_editing );
     if ( runs( "wiring" ) )  RUN( test_wiring );
-    if ( runs( "blocks" ) )  { RUN( test_blocks ); RUN( test_new ); }
+    if ( runs( "blocks" ) )  { RUN( test_blocks ); RUN( test_new ); RUN( test_leaf ); RUN( test_leaf_in_place ); }
     if ( runs( "groups" ) )  { RUN( test_groups ); RUN( test_drops ); }
     if ( runs( "edge" ) )    { RUN( test_edge ); RUN( test_slots ); RUN( test_values ); }
     if ( runs( "simulate" ) ) { RUN( test_sim_check ); RUN( test_simulate ); RUN( test_simulate_new ); sim_quit(); }
+#ifndef _WIN32
+    if ( !strcmp( part, "dialogs" ) ) RUN( test_dialogs );      // only by name: it wants a bus of its own
+#endif
     printf( "composer%s%s: %d checks, %d failed\n", *part ? " " : "", part, g_checks, g_failed );
     return g_failed ? 1 : 0;
 }
