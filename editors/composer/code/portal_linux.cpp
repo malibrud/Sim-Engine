@@ -101,7 +101,7 @@ static void option_text( DBusIter *all, const char *name, const char *text )
 struct FileFilter { const char *name, *globs; };
 struct FileAsk
 {
-    bool          save;
+    bool          save, folder;                 // `folder`: one of those is asked for, not a file
     const char   *title, *dir, *name;           // the last two may be empty
     unsigned long parent;                       // the X window it belongs to
     FileFilter    filters[2];
@@ -152,7 +152,15 @@ static DBusMessage *file_call( const FileAsk& ask )
     const char *title = g_dbus.validate_utf8( ask.title, nullptr ) ? ask.title : "Save";
     g_dbus.message_iter_append_basic( &args, 's', &title );
     g_dbus.message_iter_open_container( &args, 'a', "{sv}", &all );
-    add_filters( &all, ask );
+    if ( ask.folder )
+    {
+        Option o;
+        const u32 yes = 1;
+        option_begin( &all, &o, "directory", "b" );
+        g_dbus.message_iter_append_basic( &o.value, 'b', &yes );
+        option_end( &all, &o );
+    }
+    else add_filters( &all, ask );
     if ( ask.name && *ask.name && g_dbus.validate_utf8( ask.name, nullptr ) ) option_text( &all, "current_name", ask.name );
     if ( ask.dir && *ask.dir )
     {

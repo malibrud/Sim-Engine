@@ -78,6 +78,7 @@ which is compiled only when something in `src/` has changed. Each file includes 
 | `ui.cpp`, `draw.cpp`, `font.cpp`, `theme.cpp` | the immediate-mode core and what it draws with |
 | `os_win32.cpp`, `os_linux.cpp` | the window, its input, files and other programs, behind `os.h` |
 | `roots.cpp` | the folders nodes are looked for in, from `se.roots` or `se.frozen` |
+| `project.cpp` | the page for a new project |
 | `freeze.cpp` | freezing a project, with the code of `sec` that does it |
 | `portal_linux.cpp` | the desktop's file dialog, over D-Bus |
 | `render_d3d11.cpp`, `render_gl.cpp` | the two shapes everything is drawn with, behind `render.h` |
@@ -126,6 +127,21 @@ copies, and a change to a library no longer reaches it. The project's own nodes 
 *Update* copies the libraries again as they are now, and *Unfreeze* goes back to the live ones. Both ask first,
 and again if a copy was changed by hand. It is the same as `sec --freeze` and `sec --unfreeze` (SPECIFICATION.md §2.1a), so
 either can undo the other.
+
+## Starting a new project
+
+*New project* asks for a name, a location, the libraries to use besides the standard one, and whether to start from a small
+example that runs or from nothing. For `Cart` it makes a folder
+
+    Cart/
+        se.roots            the libraries
+        Cart.sim            10 s, at 1 ms a step
+        Cart.settings       values for a run, none yet
+        cart/Cart.se        the model
+
+and opens the model. The libraries and the location are offered again the next time. Nothing that is there is
+written over: a folder with something in it is refused, and so is a name that the language keeps for itself or that a library
+has a package of.
 
 ## Starting a new composite
 

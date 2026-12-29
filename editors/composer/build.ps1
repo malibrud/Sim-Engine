@@ -24,7 +24,7 @@ try {
         'test'  { $flags += '/O2', '/MD', '/DCOMPOSER_TESTS'; $exe = 'composer.test'; $system = 'CONSOLE' }
         default { $flags += '/O2', '/MD', '/DNDEBUG' }
     }
-    $libs = 'user32.lib', 'gdi32.lib', 'shell32.lib', 'comdlg32.lib', 'dwmapi.lib', 'd3d11.lib', 'dxgi.lib', 'd3dcompiler.lib'
+    $libs = 'user32.lib', 'gdi32.lib', 'shell32.lib', 'comdlg32.lib', 'ole32.lib', 'dwmapi.lib', 'd3d11.lib', 'dxgi.lib', 'd3dcompiler.lib'
     # sec's part again only when something of it is newer, and then beside the composer's own.
     # /Z7 keeps the symbols in the .obj, so that the two compilers need not share a file.
     $flags = $flags -replace '^/Zi$', '/Z7'

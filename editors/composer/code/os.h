@@ -2,6 +2,7 @@
 // What the program needs from the operating system. One implementation per platform:
 // os_win32.cpp and os_linux.cpp. Paths and text are UTF-8 on this side of the line.
 #include "base.h"
+#include <string>
 
 enum Key
 {
@@ -58,8 +59,10 @@ bool   os_replace_file( const char *path, const void *data, size_t n );    // al
 void   os_full_path( const char *path, char *out, int cap );               // absolute, with /
 void   os_exe_dir( char *out, int cap );
 void   os_make_dir( const char *path );
+std::string os_home_dir();                  // the user's own folder, with / and none at the end
 bool   os_open_dialog( char *out, int cap );
 bool   os_save_dialog( const char *dir, const char *name, char *out, int cap, bool sim = false );      // asks before one that is there is replaced
+bool   os_folder_dialog( const char *dir, char *out, int cap );            // a folder; begins in `dir`
 const char *os_dialog_missing();           // after one that was not answered: why there was none to answer, or null
 void   os_clipboard_get( Arena *a, Str *out );
 void   os_open_in_editor( const char *path );

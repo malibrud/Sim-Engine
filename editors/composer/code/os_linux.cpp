@@ -580,6 +580,13 @@ void os_exe_path( char *out, int cap )
     const ssize_t n = readlink( "/proc/self/exe", out, (size_t)cap - 1 );
     out[max_of( n, (ssize_t)0 )] = 0;
 }
+std::string os_home_dir()
+{
+    const char *home = getenv( "HOME" );
+    std::string s = home && *home == '/' ? home : "/";
+    while ( s.size() > 1 && s.back() == '/' ) s.pop_back();
+    return s;
+}
 void os_exe_dir( char *out, int cap )
 {
     os_exe_path( out, cap );
@@ -764,6 +771,26 @@ bool os_open_dialog( char *out, int cap )
         ok = ask( on_path( "zenity" ) ? "exec zenity --file-selection --title=Open --file-filter='Models and simulations (*.se, *.sim) | *.se *.sim' --file-filter='All files | *'"
                                       : "exec kdialog --title Open --getopenfilename . '*.se *.sim|Models and simulations (*.se, *.sim)'", out, cap );
     forget_presses();
+    return ok;
+}
+bool os_folder_dialog( const char *dir, char *out, int cap )
+{
+    if ( g_os.fake_input ) { snprintf( out, cap, "%s", g_os.fake_save ); return out[0] != 0; }
+    Arena a = {};
+    FileAsk f = {};
+    f.folder = true;
+    f.title = "Pick a folder";
+    f.dir = dir;
+    const PortalAnswer got = ask_desktop( f, out, cap );
+    bool ok = got == PORTAL_PICKED;
+    if ( got == PORTAL_NONE && has_programs() )
+        ok = ask( on_path( "zenity" ) ? str_fmt( &a, "exec zenity --file-selection --directory --title='Pick a folder' --filename=%s", os_quoted( &a, str_fmt( &a, "%s/", dir ).p ).p ).p
+                                      : str_fmt( &a, "exec kdialog --title 'Pick a folder' --getexistingdirectory %s", os_quoted( &a, dir ).p ).p, out, cap );
+    arena_free( &a );
+    forget_presses();
+    // An old portal does not know of folders, and has a file picked. It is the one that is in.
+    struct stat is;
+    if ( ok && !stat( out, &is ) && !S_ISDIR( is.st_mode ) ) if ( char *slash = strrchr( out, '/' ) ) slash[slash == out] = 0;
     return ok;
 }
 

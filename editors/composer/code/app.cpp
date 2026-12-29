@@ -87,6 +87,18 @@ struct App
 };
 static App g_app;
 
+// The page for a new project; project.cpp has the rest. Where the last one went and the libraries are remembered.
+enum { PROJECT_LIBS = 12 };
+struct ProjectLib { char dir[1024]; bool on; };
+struct ProjectState
+{
+    bool open, fresh, empty;            // `empty`: it starts with nothing, not with the example
+    char name[64], where[1024], why[2400];
+    ProjectLib libs[PROJECT_LIBS];
+    int  lib_count;
+};
+static ProjectState g_project;
+
 // No file was picked: it was cancelled, or there was no dialog to pick one in.
 static bool dialog_refused()
 {
@@ -161,15 +173,18 @@ static void state_path( char *out, int cap )
 {
     char dir[1024];
     os_exe_dir( dir, sizeof dir );
-    snprintf( out, cap, "%s/composer.state", dir );
+    snprintf( out, cap, "%s/composer%s.state", dir, g_os.fake_input ? ".test" : "" );       // the tests leave the user's own alone
 }
 static void state_save()
 {
     App *a = &g_app;
-    char path[1100], text[2048];
+    char path[1100];
+    static char text[4096 + 1100 * ( PROJECT_LIBS + 1 )];
     int n = snprintf( text, sizeof text, "theme %s\nwires %d\ngrid %d\nhints %d\nlibrary %d\nrealtime %d\nsides %g %g %g\n", a->theme_name, g_canvas.wire_style,
                       g_canvas.grid_style, g_canvas.hints, a->show_library, g_run.paced, a->side_size[0], a->side_size[1], a->side_size[2] );
     for ( int i = 0; i < PANEL_COUNT; ++i ) n += snprintf( text + n, sizeof text - n, "panel %d %d %d\n", i, a->panels[i].side, a->panels[i].open );
+    if ( g_project.where[0] ) n += snprintf( text + n, sizeof text - n, "projects %s\n", g_project.where );
+    for ( int i = 0; i < g_project.lib_count; ++i ) n += snprintf( text + n, sizeof text - n, "nodes %d %s\n", g_project.libs[i].on, g_project.libs[i].dir );
     state_path( path, sizeof path );
     os_write_file( path, text, n );
 }
@@ -185,6 +200,9 @@ static void state_load()
         int i, x, y;
         float f[3];
         char name[64];
+        ProjectState *to = &g_project;
+        sscanf( p, "projects %1023[^\r\n]", to->where );
+        if ( to->lib_count < PROJECT_LIBS && sscanf( p, "nodes %d %1023[^\r\n]", &i, to->libs[to->lib_count].dir ) == 2 ) to->libs[to->lib_count++].on = i != 0;
         if ( sscanf( p, "theme %63s", name ) == 1 ) copy_text( a->theme_name, name );
         if ( sscanf( p, "wires %d", &i ) == 1 ) g_canvas.wire_style = clamp_of( i, 0, WIRE_STYLES - 1 );
         if ( sscanf( p, "grid %d", &i ) == 1 )  g_canvas.grid_style = clamp_of( i, 0, GRID_STYLES - 1 );
@@ -1891,6 +1909,7 @@ static void details_of( float width )
     if ( ask.open.n ) doc_open( ask.open.p, true );
 }
 #include "sim_panel.cpp"
+#include "project.cpp"
 
 typedef void PanelFn( float width );
 static PanelFn *const PANEL_FN[PANEL_COUNT] = { browser_panel, details_of, log_panel, sim_panel };
@@ -1983,6 +2002,7 @@ static void toolbar()
     char path[1024];
     if ( ui_button( "New", "Ctrl+N: an empty composite. It gets its name and folder when it is first saved" ) ) doc_new();
     if ( ui_button( "New leaf", "Ctrl+Shift+N: a node with code of its own. Its ports, settings and states are made here, its code in your editor" ) ) doc_new( true );
+    if ( ui_button( "New project", "A folder with a model, a simulation and the libraries it uses" ) ) project_begin();
     if ( ui_button( "Open", "Ctrl+O, or drop a .se file on the window" ) && ( os_open_dialog( path, sizeof path ) || dialog_refused() ) ) doc_open( path, true );
     if ( ui_button( "Back", "Alt+Left or Backspace", false, a->back_count > 0 ) ) go_back();
     ui_space( S( 10 ) );
@@ -2132,7 +2152,7 @@ static void hotkeys()
         if ( e->kind == EV_CLOSE ) close_program();
         if ( e->kind == EV_BACK ) go_back();
         if ( e->kind == EV_DROP_FILE ) doc_open( e->path, true );
-        if ( e->kind == EV_TEXT && e->text == ' ' && !g_ui.focus && !( e->mods & MOD_CTRL ) && !canvas_busy() && !a->holding && a->doc && can_add() )
+        if ( e->kind == EV_TEXT && e->text == ' ' && !g_ui.focus && !g_project.open && !( e->mods & MOD_CTRL ) && !canvas_busy() && !a->holding && a->doc && can_add() )
         {
             e->text = 0xffff;                       // not into the field that this opens
             open_find();
@@ -2153,7 +2173,7 @@ static void hotkeys()
             if ( e->key == 'F' ) { a->panels[PANEL_BROWSER].open = true; g_ui.focus = ui_key( "filter" ); g_ui.caret = 1000; }
             continue;
         }
-        if ( g_ui.focus ) continue;
+        if ( g_ui.focus || g_project.open ) continue;
         switch ( e->key )
         {
             case 'F': if ( a->doc ) canvas_frame_rect( a->doc->bounds, 1.5f, false, S( 60 ) ); break;
@@ -2241,6 +2261,7 @@ static void app_frame()
             doc_open( a->doc->items[open].path.p, true, a->inside[0] == '?' ? "?" : a->inside[0] ? str_fmt( ui_arena(), "%s.%s", a->inside, name ).p : name );
         }
     }
+    project_page( canvas );
     dock( SIDE_BOTTOM );
     ui_pop();
     dock( SIDE_RIGHT );

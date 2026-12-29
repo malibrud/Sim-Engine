@@ -8,6 +8,7 @@
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <fcntl.h>
 #include <io.h>
 
@@ -313,6 +314,16 @@ void os_full_path( const char *path, char *out, int cap )
     for ( char *c = out; *c; ++c ) if ( *c == '\\' ) *c = '/';
 }
 void os_make_dir( const char *path ) { wchar_t w[1024]; to_wide( path, w, 1024 ); CreateDirectoryW( w, nullptr ); }
+std::string os_home_dir()
+{
+    wchar_t w[1024];
+    const DWORD n = GetEnvironmentVariableW( L"USERPROFILE", w, 1024 );
+    if ( !n || n >= 1024 ) return "C:";
+    char out[1024];
+    to_utf8( w, out, sizeof out );
+    for ( char *c = out; *c; ++c ) if ( *c == '\\' ) *c = '/';
+    return out;
+}
 void os_exe_dir( char *out, int cap )
 {
     wchar_t w[1024];
@@ -364,6 +375,36 @@ bool os_save_dialog( const char *dir, const char *name, char *out, int cap, bool
     if ( !file_dialog( GetSaveFileNameW, &o ) ) return false;
     to_utf8( path, out, cap );
     return true;
+}
+bool os_folder_dialog( const char *dir, char *out, int cap )
+{
+    if ( g_os.fake_input ) { snprintf( out, cap, "%s", g_os.fake_save ); return out[0] != 0; }
+    const bool was = g_os.in_frame;
+    g_os.in_frame = true;
+    const HRESULT com = CoInitializeEx( nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE );
+    IFileOpenDialog *ask = nullptr;
+    IShellItem *item = nullptr;
+    wchar_t *path = nullptr;
+    bool ok = false;
+    if ( SUCCEEDED( CoCreateInstance( __uuidof( FileOpenDialog ), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &ask ) ) ) )
+    {
+        wchar_t in[1024];
+        to_wide( dir, in, 1024 );
+        for ( wchar_t *c = in; *c; ++c ) if ( *c == '/' ) *c = '\\';
+        ask->SetOptions( FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR );
+        if ( in[0] && SUCCEEDED( SHCreateItemFromParsingName( in, nullptr, IID_PPV_ARGS( &item ) ) ) ) { ask->SetFolder( item ); item->Release(); item = nullptr; }
+        if ( SUCCEEDED( ask->Show( g_os.window ) ) && SUCCEEDED( ask->GetResult( &item ) ) && SUCCEEDED( item->GetDisplayName( SIGDN_FILESYSPATH, &path ) ) )
+        {
+            to_utf8( path, out, cap );
+            ok = true;
+        }
+        CoTaskMemFree( path );
+        if ( item ) item->Release();
+        ask->Release();
+    }
+    if ( SUCCEEDED( com ) ) CoUninitialize();
+    g_os.in_frame = was;
+    return ok;
 }
 const char *os_dialog_missing() { return nullptr; }
 void os_clipboard_get( Arena *a, Str *out )

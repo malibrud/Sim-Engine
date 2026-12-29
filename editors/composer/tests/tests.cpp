@@ -1284,6 +1284,7 @@ static void test_freeze();
 static void test_leaf();
 static void test_leaf_in_place();
 static void test_edge();
+static void test_project();
 static void test_slots();
 static void test_values();
 static void picture( const char *name );
@@ -4042,6 +4043,112 @@ static void wait_run()
 static int curve( const char *path ) { const RunData *d = g_sim.data; for ( int i = 0; d && i < d->paths.count; ++i ) if ( !strcmp( d->paths[i].p, path ) ) return i; return -1; }
 static double value_of( const char *path, double t ) { const RunData *d = g_sim.data; const int c = curve( path ); return c < 0 || !d->rows ? NAN : d->v[(size_t)clamp_of( (int)( t / d->dt + 0.5 ), 0, d->rows - 1 ) * d->paths.count + c]; }
 static double highest( const char *path ) { double h = -INFINITY; const RunData *d = g_sim.data; const int c = curve( path ); for ( int i = 0; c >= 0 && i < d->rows; ++i ) h = max_of( h, (double)d->v[(size_t)i * d->paths.count + c] ); return h; }
+static void test_project()
+{
+    App *a = &g_app;
+    ProjectState *p = &g_project;
+    namespace fs = std::filesystem;
+    char at[1100], path[1300];
+    snprintf( at, sizeof at, "%s/made", g_tmp );
+    std::error_code ec;
+    fs::remove_all( fs::u8path( at ), ec );             // of the last run
+    for ( const char *sub : { "", "/work", "/nodes", "/nodes/mark", "/nodes/taken" } ) { snprintf( path, sizeof path, "%s%s", at, sub ); os_make_dir( path ); }
+    snprintf( path, sizeof path, "%s/nodes/mark/Trim.se", at );
+    write_text( path, "package mark;\nnode Trim {\n    inputs { u: double(m); }\n    outputs { y: double(m); }\n    output() { out.y = in.u; }\n}\n" );
+    auto type = [&]( const char *text ) { press_with( MOD_CTRL, 'A' ); for ( const char *c = text; *c; ++c ) { add_event( EV_TEXT )->text = (u32)*c; app_frame(); } settle(); };
+    auto press = [&]( const char *row, const char *label ) { settle(); click( box_at( ui_key( label, ui_key( row ) ) ) ); };
+    auto begin = [&] { settle(); click( box_at( ui_key( "New project", ui_key( "toolbar" ) ) ) ); CHECK( p->open && g_ui.focus == ui_key( "project name" ), "open, and the name to be typed" ); };
+    auto has = [&]( const char *file, const char *what )
+    {
+        Str t = {};
+        snprintf( path, sizeof path, "%s/%s", at, file );
+        return os_read_file( ui_arena(), path, &t ) && strstr( t.p, what ) != nullptr;
+    };
+    auto refused = [&]( const char *name, const char *why ) { p->why[0] = 0; g_ui.focus = ui_key( "project name" ); type( name ); press_key( KEY_ENTER ); CHECK( p->open && strstr( p->why, why ), "%s: %s", name, p->why ); };
+
+    begin();
+    CHECK( p->where[0] && is_folder( p->where ), "somewhere to begin: %s", p->where );
+    CHECK( package_of( "CartModel" ) == "cart_model" && package_of( "Cart" ) == "cart" && package_of( "ABSBrake2D" ) == "absbrake2_d", "%s", package_of( "ABSBrake2D" ).c_str() );
+    p->lib_count = 0;
+    snprintf( g_os.fake_save, sizeof g_os.fake_save, "%s/work", at );
+    press( "project where row", "Browse" );
+    CHECK( strstr( p->where, "/made/work" ), "%s", p->where );
+    snprintf( g_os.fake_save, sizeof g_os.fake_save, "%s/nodes", at );
+    press( "project add row", "Add folder..." );
+    press( "project add row", "Add folder..." );
+    CHECK( p->lib_count == 1 && p->libs[0].on, "once: %d", p->lib_count );
+    g_os.fake_save[0] = 0;
+    press( "project add row", "Add folder..." );
+    CHECK( p->lib_count == 1 && !a->notice[0], "cancelled" );
+    refused( "9lives", "does not begin with a digit" );
+    refused( "Node", "a meaning of its own" );
+    refused( "Se", "a meaning of its own" );
+    refused( "Taken", "would clash" );
+    picture( "project-refused" );
+    CHECK( fs::is_empty( fs::u8path( p->where ), ec ), "and nothing is made" );
+    g_ui.focus = ui_key( "project name" );
+    type( "Cart" );
+    // Keys and spaces are for the page while it is up.
+    CHECK( !a->finding, "no list of blocks" );
+    picture( "project" );
+    press( "project buttons", "Create" );
+    wait_doc();
+    CHECK( !p->open && a->doc && str_eq( a->doc->name, str( "Cart" ) ) && !a->doc->errors && !a->doc->roots_wrong.n && can_edit(), "%s %s %s", p->why, a->doc->log.p, a->doc->roots_wrong.p );
+    CHECK( has( "work/Cart/se.roots", "\n.\n../../nodes\n" ) && has( "work/Cart/Cart.sim", "root: cart.Cart;" ) && has( "work/Cart/Cart.settings", "// " ) && has( "work/Cart/cart/Cart.se", "package cart;" ), "its files" );
+    bool trim = false;
+    for ( int i = 0; i < a->doc->catalog.count; ++i ) trim |= !strcmp( a->doc->catalog[i].name.p, "Trim" );
+    CHECK( trim, "the library's nodes are there" );
+    CHECK( !any_dirty() && g_sim.file && g_sim.settings, "all of it saved, and its simulation open" );
+    press_with( MOD_CTRL, 'R' );
+    wait_run();
+    CHECK( g_sim.data && g_sim.data->done && !g_sim.data->failed.n && g_sim.data->rows > 1000, "%s", g_sim.data && g_sim.data->failed.n ? g_sim.data->failed.p : "no data" );
+    CHECK( fabs( value_of( "y", 0.5 ) ) < 1e-6 && highest( "y" ) > 1.2 && highest( "y" ) < 1.5, "it overshoots: %g", highest( "y" ) );
+    picture( "project-ran" );
+
+    // The next one begins where that went, with its libraries. An empty one, and by a path that is typed.
+    begin();
+    CHECK( !p->name[0] && strstr( p->where, "/made/work" ) && p->lib_count == 1 && p->libs[0].on, "remembered: %s", p->where );
+    refused( "Cart", "is there already" );
+    CHECK( has( "work/Cart/cart/Cart.se", "package cart;" ), "and is as it was" );
+    snprintf( path, sizeof path, "%s/nowhere", at );
+    g_ui.focus = ui_key( "project where" );
+    type( path );
+    refused( "Bare", "There is no folder" );
+    g_ui.focus = ui_key( "project where" );
+    type( "work" );
+    refused( "Bare", "a whole path" );
+    snprintf( path, sizeof path, "%s/nodes", at );
+    g_ui.focus = ui_key( "project where" );
+    type( path );
+    refused( "Bare", "one of its libraries" );
+    snprintf( path, sizeof path, "%s/work/", at );
+    g_ui.focus = ui_key( "project where" );
+    type( path );
+    settle();
+    click( box_at( ui_key( p->libs[0].dir, ui_key( "project libraries" ) ) ) );
+    CHECK( !p->libs[0].on, "not this one" );
+    press( "project start", "empty" );
+    g_ui.focus = ui_key( "project name" );
+    type( "Bare" );
+    press_key( KEY_ENTER );
+    wait_doc();
+    CHECK( !p->open && str_eq( a->doc->name, str( "Bare" ) ) && !a->doc->items.count && !a->doc->errors && can_edit(), "%s %s", p->why, a->doc->log.p );
+    CHECK( has( "work/Bare/se.roots", "\n.\n" ) && !has( "work/Bare/se.roots", "nodes\n" ), "no library but the standard one" );
+    CHECK( !g_sim.file && sims_here().count == 1, "its simulation waits until there is something to run" );
+    picture( "project-empty" );
+
+    // Esc leaves it.
+    begin();
+    press_key( KEY_ESC );
+    CHECK( !p->open && !g_ui.focus, "gone" );
+
+    // What is remembered is there the next time the program starts.
+    ProjectState was = *p;
+    state_save();
+    *p = {};
+    state_load();
+    CHECK( !strcmp( p->where, was.where ) && p->lib_count == 1 && !strcmp( p->libs[0].dir, was.libs[0].dir ) && p->libs[0].on == was.libs[0].on, "%s %d", p->where, p->lib_count );
+}
 static void test_simulate()
 {
     App *a = &g_app;
@@ -4435,6 +4542,20 @@ static void test_dialogs()
     asked();
     CHECK( !has( "current_name" ) && !has( "current_folder" ), "%s", said );
 
+    // A folder, and from a portal that does not know of them a file in it.
+    snprintf( answers, sizeof answers, "0 file://%s\n0 file://%s/there.se\n1\nerror\n", g_tmp, g_tmp );
+    write( "answer", answers );
+    CHECK( os_folder_dialog( g_tmp, picked, sizeof picked ) && !strcmp( picked, g_tmp ), "%s", picked );
+    asked();
+    snprintf( path, sizeof path, "current_folder b'%s\\x00'\n", g_tmp );
+    CHECK( !strncmp( said, "open\n", 5 ) && has( "directory 1\n" ) && has( path ) && !has( "filters" ), "%s", said );
+    CHECK( os_folder_dialog( g_tmp, picked, sizeof picked ) && !strcmp( picked, g_tmp ), "%s", picked );
+    CHECK( !os_folder_dialog( g_tmp, picked, sizeof picked ) && !os_dialog_missing(), "cancelled" );
+    asked();
+    os_folder_dialog( g_tmp, picked, sizeof picked );
+    asked();
+    CHECK( has( "zenity --file-selection --directory" ), "%s", said );
+
     // What is typed here while it is up is not for the drawing.
     XEvent key = {};
     key.xkey.type = KeyPress;
@@ -4532,7 +4653,7 @@ int main( int argc, char **argv )
     if ( runs( "blocks" ) )  { RUN( test_blocks ); RUN( test_new ); RUN( test_roots ); RUN( test_freeze ); RUN( test_leaf ); RUN( test_leaf_in_place ); }
     if ( runs( "groups" ) )  { RUN( test_groups ); RUN( test_drops ); }
     if ( runs( "edge" ) )    { RUN( test_edge ); RUN( test_slots ); RUN( test_values ); }
-    if ( runs( "simulate" ) ) { RUN( test_sim_check ); RUN( test_simulate ); RUN( test_simulate_new ); sim_quit(); }
+    if ( runs( "simulate" ) ) { RUN( test_sim_check ); RUN( test_simulate ); RUN( test_simulate_new ); RUN( test_project ); sim_quit(); }
 #ifndef _WIN32
     if ( !strcmp( part, "dialogs" ) ) RUN( test_dialogs );      // only by name: it wants a bus of its own
 #endif

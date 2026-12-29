@@ -188,6 +188,11 @@ needed only for sanitized builds. There are no other dependencies.
 
 Commands are for PowerShell, from the repository root.
 
+`.\build-all.ps1`, or `./build-all.sh` on Linux, builds the compiler and the
+[composer](editors/composer/README.md) in one go, and finds Visual Studio by
+itself. With `pull` it does a `git pull` first, with `debug` neither is optimized.
+To build only the compiler:
+
 **1. Build the compiler.** `build.bat` needs `cl` on PATH, so run it from a
 *Developer PowerShell for VS*:
 
