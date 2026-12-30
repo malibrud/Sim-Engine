@@ -111,6 +111,8 @@ typedef void* lib_handle;
     X(int, se_read_many, (se_sim*, const int*, int, double*))                  \
     X(const char*, se_read_text, (se_sim*, int))                               \
     X(void, se_stop, (se_sim*, const char*))                                   \
+    X(const char*, se_reason, (se_sim*))                                       \
+    X(void, se_sample, (se_sim*))                                              \
     X(void, se_sync_realtime, (se_sim*))                                       \
     X(void, se_pause_realtime, (se_sim*))                                      \
     X(void, se_resume_realtime, (se_sim*))                                     \
@@ -272,9 +274,22 @@ int main(int argc, char** argv) {
             agree = agree && p_se_read(s, slip) == out[2] && out[2] == p_se_get_output(s, 2);
             agree = agree && p_se_read_many(s, handles, 2, read) && read[0] == out[2] &&
                     read[1] == p_se_read(s, omega);
+            /* What the next tick will see, computed twice and asked for with
+               other inputs: c_host.csv must not show a trace of it. */
+            if (!p_se_done(s)) {
+                const double other[2] = {1000.0, 3.0};
+                const uint64_t at = p_se_tick_index(s);
+                p_se_set_inputs(s, other, 2);
+                p_se_sample(s);
+                agree = agree && p_se_get_output(s, 1) != out[1];
+                p_se_set_inputs(s, in, 2);
+                p_se_sample(s);
+                agree = agree && p_se_tick_index(s) == at && same(p_se_reason(s), "running") &&
+                        p_se_read(s, slip) == p_se_get_output(s, 2);
+            }
             ++ticks;
         }
-        check(agree, "every tick: a handle reads what se_get_outputs reads");
+        check(agree, "every tick: a handle reads what se_get_outputs reads, sampled in between or not");
         check(ticks == p_se_tick_count(s) + 1 && p_se_tick_count(s) == 5000,
               "tick_count + 1 ticks, the last sampling the final instant");
         check(p_se_time(s) == 5.0 && p_se_tick_index(s) == 5000, "time and tick index at the end");
@@ -282,7 +297,7 @@ int main(int argc, char** argv) {
         check(has(p_se_error(s), "record() comes before init()"), "and se_error says so");
         check(p_se_realtime_frames(s) == 0 && p_se_realtime_utilization(s) == 0.0,
               "a batch run never paced");
-        check(p_se_finish(s) == 0, "a clean finish");
+        check(p_se_finish(s) == 0 && same(p_se_reason(s), "completed"), "a clean finish");
     }
 
     /* ---- 6. the log, kept ---------------------------------------------- */
@@ -331,7 +346,7 @@ int main(int argc, char** argv) {
         for (int k = 0; k < 10; ++k) p_se_tick(u);
         p_se_stop(u, "stopped by the host");
         check(p_se_done(u) && p_se_tick_index(u) == 10, "se_stop ends the run where it stands");
-        check(same(p_se_error(u), "stopped by the host"), "and se_error carries its message");
+        check(same(p_se_reason(u), "stopped") && same(p_se_error(u), "stopped by the host"), "and se_error carries its message");
         check(p_se_finish(u) == 0, "a stopped run is not a failed one");
         p_se_destroy(u);
     }

@@ -2,6 +2,8 @@
 //  Stage 6 — emission.  SPECIFICATION.md §11, §12.4, §15.
 // ─────────────────────────────────────────────────────────────────────────────
 #include "emit.hpp"
+#include "doc.hpp"
+#include "fmi.hpp"
 
 #include <algorithm>
 #include <array>
@@ -361,6 +363,7 @@ public:
     std::string impl_cpp();
     std::string main_cpp();
     std::string c_layer();   // <stem>_c.cpp, the C interface (§14.2)
+    FmiModel fmi_model() const;   // what an FMU gives its host (§14.5)
     std::string manifest();
     Topo topology() const;
     std::string topology_mermaid(const Topo& t) const;
@@ -1242,6 +1245,7 @@ void Emitter::sim_members() {
     o_ << "    bool start();                            // Sim::init()\n";
     o_ << "    void init();\n";
     o_ << "    void tick();                             // one base step (§9.6)\n";
+    o_ << "    void sample();                           // the outputs now, and no step (§14.1)\n";
     o_ << "    //  Sim::sync_realtime(): wait for the wall to reach time() (§9.4).\n";
     o_ << "    void sync_realtime() {\n";
     o_ << "        se_run_.realtime.sync(static_cast<double>(se_tick_) * step_seconds);\n";
@@ -2971,6 +2975,24 @@ void Emitter::sim_run() {
     o_ << "    ++se_tick_;\n";
     o_ << "}\n";
 
+    // ── sample ───────────────────────────────────────────────────────────────
+    o_ << "\n// Sim::sample(): the outputs and the channels at the instant the next tick\n";
+    o_ << "// samples, with the inputs as they are. output() is pure (§8.1), so one more\n";
+    o_ << "// call moves nothing, and the next tick computes them all again.\n";
+    o_ << "void Sim::Impl::sample() {\n";
+    o_ << "    if (!se_started_) return;\n";
+    o_ << "    se_time_ = static_cast<double>(se_tick_) * step_seconds;\n";
+    o_ << "    se_run_.log_time = se_time_;\n";
+    o_ << "    se_run_.clock.now = se_time_;\n";
+    o_ << "    se_run_.clock.tick = se_tick_;\n";
+    o_ << "    if (se_input_tab_.active()) drive_inputs();\n";
+    o_ << "    output_pass();\n";
+    o_ << "    publish_outputs();\n";
+    if (!text_dests().empty()) o_ << "    check_cuts();\n";
+    o_ << "    sample_handles();\n";
+    o_ << "    if (se_run_.control.halted()) se_done_ = true;   // a contract in an output()\n";
+    o_ << "}\n";
+
     // ── finish ───────────────────────────────────────────────────────────────
     o_ << "\nvoid Sim::Impl::finish() {\n";
     o_ << "    se_run_.control.complete();\n";
@@ -3918,6 +3940,8 @@ void Emitter::sim_facade() {
     o_ << "const char*         Sim::error() const      { return impl_->error(); }\n";
     o_ << "Sim::Inputs&        Sim::inputs()           { return impl_->sig.in; }\n";
     o_ << "void                Sim::tick()             { impl_->tick(); }\n";
+    o_ << "void                Sim::sample()           { impl_->sample(); }\n";
+    o_ << "const char*         Sim::reason() const     { return se_rt::reason_name(impl_->se_run_.control.reason()); }\n";
     o_ << "void                Sim::sync_realtime()    { impl_->sync_realtime(); }\n";
     o_ << "void                Sim::pause_realtime()   { impl_->se_run_.realtime.pause(); }\n";
     o_ << "void                Sim::resume_realtime()  { impl_->se_run_.realtime.resume(); }\n";
@@ -4316,7 +4340,14 @@ void Emitter::public_class() {
     o_ << "    std::uint64_t  tick_count() const;   // the run's length in ticks: sim.duration,\n";
     o_ << "                                         // or where an inputs file ends\n";
     o_ << "    double         time() const;         // s, the instant the next tick() samples\n";
-    o_ << "    std::uint64_t  tick_index() const;   // the next tick(); time() / step_seconds\n\n";
+    o_ << "    std::uint64_t  tick_index() const;   // the next tick(); time() / step_seconds\n";
+    o_ << "    //  running, completed, stopped, aborted or error (§10.3). A run that\n";
+    o_ << "    //  reached its end is completed once finish() is called.\n";
+    o_ << "    const char*    reason() const;\n\n";
+    o_ << "    //  Samples without a step: outputs() and read() become what they are\n";
+    o_ << "    //  at time(), with inputs() as they are now. After a tick() they are\n";
+    o_ << "    //  still of the instant before it. Nothing is recorded, no state moves.\n";
+    o_ << "    void           sample();\n\n";
     o_ << "    //  To keep pace with wall time, tick() as many times as you like, then\n";
     o_ << "    //  sync_realtime(): it waits until the wall time since the first tick()\n";
     o_ << "    //  equals time(). If the wall is already past it, it returns at once,\n";
@@ -4585,7 +4616,7 @@ std::string Emitter::cpp_guide(const std::string& body) const {
                         "inputs_clear", "input_rows"}},
         {"channels", {"tables", "channel", "channel_str", "channel_is_text", "channel_extent",
                       "list_signals", "channels_list", "channel_handle", "read", "read_text",
-                      "handle_value"}},
+                      "handle_value", "sample"}},
         {"memory maps", {"signal_map", "discrete_map", "finite_map", "state_map",
                          "discrete_array_map", "element_base", "element_extent",
                          "bind_state", "bind_discrete_array"}},
@@ -5856,6 +5887,13 @@ std::string Emitter::manifest() {
 //  re-emitted, diffed or deleted without binaries mixed in among the files
 //  `sec` actually wrote.
 
+// §14.5 — the name of an FMU's library has to be a C identifier.
+std::string fmi_id(const std::string& stem) {
+    std::string r;
+    for (char c : stem) r += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
+    return r.empty() || std::isdigit(static_cast<unsigned char>(r[0])) ? "m" + r : r;
+}
+
 std::string Emitter::build_script(Script kind, const std::string& exe_main, bool unity) {
     const char* platform = kind == Script::Sh ? "linux" : "windows";
     const bool windows = kind != Script::Sh;
@@ -5896,7 +5934,7 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
         t << "# " << std::string(74, '-') << "\n";
         t << "#  build.ps1 — GENERATED by sec for " << name << ". The reference build (§12.4).\n";
         t << "#\n";
-        t << "#      .\\build.ps1 [run|exe|lib|dynamic|test|clean|all] [-Config release|debug]\n";
+        t << "#      .\\build.ps1 [run|exe|lib|dynamic|fmu|test|clean|all] [-Config release|debug]\n";
         t << "#                  [-Sanitize | -NoSanitize] [-StaticCrt] [-CPrefix NAME]\n";
         t << "#                  [exe arguments]\n";
         t << "#\n";
@@ -5910,7 +5948,10 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
         t << "#      test   build the exe in debug with AddressSanitizer, run it, and\n";
         t << "#             fail unless it exits 0\n";
         t << "#      clean  delete build\\\n";
-        t << "#      all    exe, lib and dynamic\n";
+        t << "#      fmu    build\\<config>\\bin\\" << name << ".fmu, for programs that import FMI 2.0\n";
+        t << "#             co-simulation. It needs nothing beside it. One that build.sh\n";
+        t << "#             made of the same model is added to, and then runs on both.\n";
+        t << "#      all    exe, lib, dynamic and fmu\n";
         t << "#\n";
         t << "#  release is the default for all but test: optimised, with debug\n";
         t << "#  information. -Sanitize adds AddressSanitizer to any mode; -NoSanitize\n";
@@ -5926,7 +5967,7 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
         t << "[CmdletBinding(PositionalBinding = $false)]\n";
         t << "param(\n";
         t << "    [Parameter(Position = 0)]\n";
-        t << "    [ValidateSet('run', 'exe', 'lib', 'dynamic', 'test', 'clean', 'all')]\n";
+        t << "    [ValidateSet('run', 'exe', 'lib', 'dynamic', 'fmu', 'test', 'clean', 'all')]\n";
         t << "    [string]$Mode = 'run',\n";
         t << "    [ValidateSet('release', 'debug')]\n";
         t << "    [string]$Config = '',\n";
@@ -6060,6 +6101,47 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
         t << "    return $true\n";
         t << "}\n\n";
 
+        // §14.5 — the FMU: the model, its C layer and the FMI functions in one
+        // library, zipped with the description. /MT, so that it needs nothing.
+        t << "function Build-Fmu {\n";
+        t << "    $id = '" << fmi_id(name) << "'\n";
+        t << "    New-Item -ItemType Directory -Force \"$out\\obj\\fmu\", \"$out\\bin\" | Out-Null\n";
+        t << "    $own = $flags -replace '^/MD', '/MT'   # it brings its C runtime along\n";
+        t << "    & cl @own /LD \"/Fo$out\\obj\\fmu\\\" \"/Fe:$out\\obj\\fmu\\$id.dll\" `\n";
+        t << "        \"$name.cpp\" \"${name}_c.cpp\" \"${name}_fmi.cpp\" `\n";
+        t << "        /link /DEBUG /INCREMENTAL:NO @links | Out-Host\n";
+        t << "    if ($LASTEXITCODE -ne 0) { return $false }\n";
+        t << "    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem\n";
+        t << "    $fmu = Join-Path $PSScriptRoot \"$out\\bin\\$name.fmu\"\n";
+        t << "    $guid = ([xml](Get-Content -Raw -Encoding UTF8 'modelDescription.xml')).fmiModelDescription.guid\n";
+        t << "    if (Test-Path $fmu) {\n";
+        t << "        # Another platform's library stays in it only if it is of this same model.\n";
+        t << "        $was = ''\n";
+        t << "        try {\n";
+        t << "            $zip = [IO.Compression.ZipFile]::OpenRead($fmu)\n";
+        t << "            try {\n";
+        t << "                $in = New-Object IO.StreamReader($zip.GetEntry('modelDescription.xml').Open())\n";
+        t << "                $was = ([xml]$in.ReadToEnd()).fmiModelDescription.guid\n";
+        t << "                $in.Close()\n";
+        t << "            } finally { $zip.Dispose() }\n";
+        t << "        } catch { }\n";
+        t << "        if ($was -ne $guid) { Remove-Item $fmu -ErrorAction Stop }\n";
+        t << "    }\n";
+        t << "    $zip = [IO.Compression.ZipFile]::Open($fmu, 'Update')\n";
+        t << "    try {\n";
+        t << "        $files = [ordered]@{ 'modelDescription.xml' = 'modelDescription.xml'\n";
+        t << "                             \"binaries/win64/$id.dll\" = \"$out\\obj\\fmu\\$id.dll\" }\n";
+        t << "        foreach ($as in $files.Keys) {\n";
+        t << "            $old = $zip.GetEntry($as)\n";
+        t << "            if ($old) { $old.Delete() }\n";
+        t << "            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $PSScriptRoot $files[$as]), $as)\n";
+        t << "        }\n";
+        t << "        $runs = @($zip.Entries | Where-Object { $_.FullName -like 'binaries/*' } | ForEach-Object { $_.FullName.Split('/')[1] }) -join ', '\n";
+        t << "    } finally { $zip.Dispose() }\n";
+        t << "    Write-Host \"build: $out\\bin\\$name.fmu ($runs)\"\n";
+        t << "    return $true\n";
+        t << "}\n\n";
+
         t << "Push-Location $PSScriptRoot\n";
         t << "try {\n";
         t << "    $code = 0\n";
@@ -6067,10 +6149,12 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
         t << "        if (-not (Build-Lib)) { $code = 1 }\n";
         t << "    } elseif ($Mode -eq 'dynamic') {\n";
         t << "        if (-not (Build-Dll)) { $code = 1 }\n";
+        t << "    } elseif ($Mode -eq 'fmu') {\n";
+        t << "        if (-not (Build-Fmu)) { $code = 1 }\n";
         t << "    } elseif (-not (Build-Exe)) {\n";
         t << "        $code = 1\n";
         t << "    } elseif ($Mode -eq 'all') {\n";
-        t << "        if (-not (Build-Lib) -or -not (Build-Dll)) { $code = 1 }\n";
+        t << "        if (-not (Build-Lib) -or -not (Build-Dll) -or -not (Build-Fmu)) { $code = 1 }\n";
         t << "    } elseif ($Mode -eq 'run') {\n";
         t << "        & \".\\$out\\bin\\$name.exe\" @ExeArgs\n";
         t << "        $code = $LASTEXITCODE\n";
@@ -6110,12 +6194,15 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
     t << "# " << std::string(74, '-') << "\n";
     t << "#  build.sh — GENERATED by sec for " << name << ". The reference build (§12.4).\n";
     t << "#\n";
-    t << "#      ./build.sh [run|exe|lib|dynamic|test|clean|all] [--config release|debug]\n";
+    t << "#      ./build.sh [run|exe|lib|dynamic|fmu|test|clean|all] [--config release|debug]\n";
     t << "#                 [--sanitize | --no-sanitize] [--static-crt] [--c-prefix NAME]\n";
     t << "#                 [exe arguments]\n";
     t << "#\n";
     t << "#  The same modes as build.ps1, into build/<config>/{bin,lib,include};\n";
     t << "#  dynamic builds lib/lib" << name << ".so, exporting se_sim.h's functions only.\n";
+    t << "#  fmu builds bin/" << name << ".fmu, for programs that import FMI 2.0 co-simulation,\n";
+    t << "#  and adds to one that build.ps1 made of the same model. It wants python3, or\n";
+    t << "#  zip and unzip.\n";
     t << "#  test sanitizes (address, undefined) unless --no-sanitize, or unless the\n";
     t << "#  compiler cannot. CXX picks the compiler; the default is c++. In run and\n";
     t << "#  test, the first argument this script does not know, and every one after\n";
@@ -6127,7 +6214,7 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
     t << "mode=run\nconfig=\nsanitize=\nstatic_crt=0\ncprefix=\n";
     t << "while [ $# -gt 0 ]; do\n";
     t << "    case \"$1\" in\n";
-    t << "        run|exe|lib|dynamic|test|clean|all) mode=$1 ;;\n";
+    t << "        run|exe|lib|dynamic|fmu|test|clean|all) mode=$1 ;;\n";
     t << "        --config) shift; config=$1 ;;\n";
     t << "        --sanitize) sanitize=yes ;;\n";
     t << "        --no-sanitize) sanitize=no ;;\n";
@@ -6198,11 +6285,57 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
     t << "    cp se_sim.h \"$out/include/\"\n";
     t << "    echo \"build: $out/lib/lib$name.so, $out/include/se_sim.h\"\n";
     t << "}\n\n";
+    t << "build_fmu() {\n";
+    t << "    id=" << fmi_id(name) << "\n";
+    t << "    case \"$(uname -s) $(uname -m)\" in\n";
+    t << "        'Linux x86_64') on=linux64 ;;\n";
+    t << "        'Linux aarch64') on=aarch64-linux ;;   # FMI 2.0 names no such platform; FMI 3.0 does\n";
+    t << "        *) echo \"build: an FMU is built on Linux or Windows\" >&2; exit 2 ;;\n";
+    t << "    esac\n";
+    t << "    mkdir -p \"$out/obj/fmu/binaries/$on\" \"$out/bin\"\n";
+    t << "    printf '{ global: fmi2*; local: *; };\\n' > \"$out/obj/fmu/exports\"\n";
+    t << "    # It brings the C++ runtime along, and so needs nothing beside it.\n";
+    t << "    $CXX $flags" << model_args << " -fPIC -fvisibility=hidden -shared \\\n";
+    t << "        -Wl,--version-script=\"$out/obj/fmu/exports\" -static-libstdc++ -static-libgcc \\\n";
+    t << "        -o \"$out/obj/fmu/binaries/$on/$id.so\" \"$name.cpp\" \"${name}_c.cpp\" \"${name}_fmi.cpp\"" << model_libs << "\n";
+    t << "    cp modelDescription.xml \"$out/obj/fmu/\"\n";
+    t << "    # Another platform's library stays in it only if it is of this same model.\n";
+    t << "    if command -v python3 >/dev/null 2>&1; then\n";
+    t << "        python3 - \"$out/bin/$name.fmu\" \"$out/obj/fmu\" \"binaries/$on/$id.so\" <<'PYTHON'\n";
+    t << "import os, re, sys, zipfile\n";
+    t << "fmu, own, library = sys.argv[1:]\n";
+    t << "guid = lambda text: re.search(rb'guid=\"([^\"]*)\"', text).group(1)\n";
+    t << "files = {n: open(os.path.join(own, n), 'rb').read() for n in ('modelDescription.xml', library)}\n";
+    t << "try:\n";
+    t << "    with zipfile.ZipFile(fmu) as z:\n";
+    t << "        if guid(z.read('modelDescription.xml')) == guid(files['modelDescription.xml']):\n";
+    t << "            for n in z.namelist():\n";
+    t << "                files.setdefault(n, z.read(n))\n";
+    t << "except (OSError, KeyError, AttributeError, zipfile.BadZipFile):\n";
+    t << "    pass\n";
+    t << "with zipfile.ZipFile(fmu + '.new', 'w', zipfile.ZIP_DEFLATED) as z:\n";
+    t << "    for n in files:\n";
+    t << "        z.writestr(n, files[n])\n";
+    t << "os.replace(fmu + '.new', fmu)\n";
+    t << "runs = ', '.join(sorted(n.split('/')[1] for n in files if n.startswith('binaries/')))\n";
+    t << "print('build: %s (%s)' % (fmu, runs))\n";
+    t << "PYTHON\n";
+    t << "    elif command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then\n";
+    t << "        guid=$(sed -n 's/.*guid=\"\\([^\"]*\\)\".*/\\1/p' modelDescription.xml)\n";
+    t << "        was=$(unzip -p \"$out/bin/$name.fmu\" modelDescription.xml 2>/dev/null | sed -n 's/.*guid=\"\\([^\"]*\\)\".*/\\1/p')\n";
+    t << "        if [ \"$was\" != \"$guid\" ]; then rm -f \"$out/bin/$name.fmu\"; fi\n";
+    t << "        (cd \"$out/obj/fmu\" && zip -q \"../../bin/$name.fmu\" modelDescription.xml \"binaries/$on/$id.so\")\n";
+    t << "        echo \"build: $out/bin/$name.fmu\"\n";
+    t << "    else\n";
+    t << "        echo \"build: an FMU is a zip file: install python3, or zip and unzip\" >&2; exit 2\n";
+    t << "    fi\n";
+    t << "}\n\n";
     t << "case \"$mode\" in\n";
     t << "    exe) build_exe ;;\n";
     t << "    lib) build_lib ;;\n";
     t << "    dynamic) build_dll ;;\n";
-    t << "    all) build_exe; build_lib; build_dll ;;\n";
+    t << "    fmu) build_fmu ;;\n";
+    t << "    all) build_exe; build_lib; build_dll; build_fmu ;;\n";
     t << "    run) build_exe; exec \"./$out/bin/$name\" \"$@\" ;;\n";
     t << "    test)\n";
     t << "        build_exe\n";
@@ -6338,6 +6471,8 @@ const char* se_sim_h() {
 #  define se_pause_realtime       SE_NAME(se_pause_realtime)
 #  define se_resume_realtime      SE_NAME(se_resume_realtime)
 #  define se_stop                 SE_NAME(se_stop)
+#  define se_sample               SE_NAME(se_sample)
+#  define se_reason               SE_NAME(se_reason)
 #  define se_realtime_utilization SE_NAME(se_realtime_utilization)
 #  define se_realtime_overrun_pct SE_NAME(se_realtime_overrun_pct)
 #  define se_realtime_lag         SE_NAME(se_realtime_lag)
@@ -6445,6 +6580,10 @@ SE_API double      se_time(se_sim* s);            /* s, the instant the next tic
 SE_API uint64_t    se_tick_index(se_sim* s);
 SE_API uint64_t    se_tick_count(se_sim* s);      /* the run's length in ticks */
 SE_API void        se_stop(se_sim* s, const char* message);   /* end the run, as sim.stop */
+SE_API const char* se_reason(se_sim* s);          /* running, completed, stopped, aborted, error */
+/* The outputs and channels at se_time(), with the inputs as they are now, and
+   no step: after se_tick() they are still of the instant before it. */
+SE_API void        se_sample(se_sim* s);
 
 /* Any channel, live, as the last tick sampled it; either side of se_init(). */
 SE_API int         se_channel_handle(se_sim* s, const char* path);   /* -1 if refused */
@@ -6985,6 +7124,13 @@ std::string Emitter::c_layer() {
     o << "        return 0;\n";
     o << "    });\n";
     o << "}\n";
+    o << "void se_sample(se_sim* s) {\n";
+    o << "    guard(s, 0, [&] {\n";
+    o << "        self(s).sim.sample();\n";
+    o << "        return 0;\n";
+    o << "    });\n";
+    o << "}\n";
+    o << "const char* se_reason(se_sim* s) { return self(s).sim.reason(); }\n";
     o << "double se_get_output(se_sim* s, int i) {\n";
     o << "    if (" << q << "output_is_text(i)) {\n";
     o << "        self(s).error = std::string(\"se_get_output: \") + " << q
@@ -7052,6 +7198,166 @@ std::string Emitter::c_layer() {
     return o.str();
 }
 
+// §14.5 — the variables of an FMU: every row of the settings table a parameter,
+// the root's ports, and every other channel. A path is one variable: a root
+// port is also a channel, and stays the port.
+FmiModel Emitter::fmi_model() const {
+    using V = FmiVar;
+    FmiModel m;
+    m.name = m_.name;
+    m.identifier = fmi_id(stem_);
+    m.step = m_.step;
+    m.duration = m_.duration;
+    const NodeInfo* root = m_.root;
+    auto doc = [](const NodeInfo* n, Loc loc) {
+        return n && n->file && n->file->ast ? doc_comment_at(n->file->ast->doc_lines, loc.line) : std::string();
+    };
+    auto field_doc = [&](const NodeInfo* n, const std::vector<Field>& fields, const std::string& name) {
+        for (const Field& f : fields)
+            if (f.name == name) return doc(n, f.loc);
+        return std::string();
+    };
+    if (root && root->def) m.description = doc(root, root->def->loc);
+
+    std::set<std::string> taken;
+    auto add = [&](V v) {
+        v.path = v.name;
+        if (!taken.insert(v.name).second) {
+            // A root that is a leaf may have a state and an output of one name
+            // (§6.11), and then the initial value has to be called something else.
+            if (v.kind != V::Kind::Parameter && v.kind != V::Kind::Constant) return;
+            v.name += ".initial";
+            if (!taken.insert(v.name).second) return;
+        }
+        m.vars.push_back(std::move(v));
+    };
+    auto typed = [](V& v, const std::string& scalar, const EnumInfo* enm, bool text, const Unit& unit) {
+        v.enm = enm;
+        v.type = text ? V::Type::String
+                 : enm ? V::Type::Integer
+                 : scalar == "bool" ? V::Type::Boolean
+                 : scalar == "double" || scalar == "float" ? V::Type::Real : V::Type::Integer;
+        v.unit = unit;
+        v.has_unit = v.type == V::Type::Real && unit.str() != "-";
+    };
+
+    const std::vector<RootPort> ins = root_ports(true), outs = root_ports(false);
+    auto before_dot = [](const std::string& n) { return n.substr(0, n.find('.')); };
+    std::map<std::string, std::vector<std::size_t>> input_rows;   // by port
+    for (std::size_t i = 0; i < ins.size(); ++i) {
+        V v;
+        v.name = ins[i].name;
+        v.kind = V::Kind::Input;
+        v.port = static_cast<int>(i);
+        typed(v, ins[i].type.scalar, ins[i].type.enm, ins[i].type.text, ins[i].type.unit);
+        if (v.enm && !v.enm->values.empty()) v.start = static_cast<double>(v.enm->values[0].value);   // as Sim::Inputs has it
+        if (root) v.description = field_doc(root, root->inputs, before_dot(v.name));
+        for (const BoundaryIn& b : m_.boundary_in)
+            if (before_dot(v.name) == b.ident || v.name == b.ident) input_rows[b.ident].push_back(m.vars.size());
+        add(std::move(v));
+    }
+
+    // Which root inputs reach a value with no state in between: back through
+    // the wires, and through what each output() reads.
+    std::set<std::string> reached;
+    std::set<std::string> seen;
+    std::function<void(const InputSource&)> trace = [&](const InputSource& s) {
+        if (s.kind == InputSource::Kind::Boundary) {
+            for (const auto& r : input_rows)
+                if (s.boundary == r.first || s.boundary == "sig.in." + r.first || s.boundary.rfind("sig.in." + r.first + ".", 0) == 0)
+                    reached.insert(r.first);
+            return;
+        }
+        if (s.kind != InputSource::Kind::Leaf) return;
+        const Leaf& leaf = m_.leaves[s.producer];
+        const std::string port = before_dot(s.port);
+        for (const NodeInfo::OutputGroup& g : leaf.node->out_groups) {
+            if (!g.method || !g.writes_port(port)) continue;
+            if (!seen.insert(leaf.path + "/" + g.cpp).second) continue;
+            for (const std::string& p : g.method->params) {
+                auto it = leaf.inputs.find(p);
+                if (it != leaf.inputs.end()) trace(it->second);
+            }
+        }
+    };
+    for (std::size_t i = 0; i < outs.size(); ++i) {
+        V v;
+        v.name = outs[i].name;
+        v.kind = V::Kind::Output;
+        v.port = static_cast<int>(i);
+        typed(v, outs[i].type.scalar, outs[i].type.enm, outs[i].type.text, outs[i].type.unit);
+        if (root) v.description = field_doc(root, root->outputs, before_dot(v.name));
+        reached.clear();
+        seen.clear();
+        for (const RootOutput& r : m_.root_outputs)
+            if (r.driven && r.name == before_dot(v.name)) trace(r.src);
+        for (const std::string& ident : reached)
+            for (std::size_t row : input_rows[ident]) v.reached_by.push_back(row);
+        std::sort(v.reached_by.begin(), v.reached_by.end());
+        add(std::move(v));
+    }
+
+    for (const LoadRow& r : load_rows()) {
+        V v;
+        v.name = r.path;
+        v.kind = V::Kind::Parameter;
+        if (r.kind == LoadRow::Kind::Run) continue;   // the host says when it is over
+        if (r.kind == LoadRow::Kind::Setting) {
+            const SettingSlot& s = m_.settings[r.setting];
+            typed(v, s.scalar, s.enm, s.is_text, s.unit);
+            if (s.structural) v.kind = V::Kind::Constant;
+            v.linked = s.linked;
+            v.start = s.value;
+            v.text = s.text;
+            const NodeInfo* n = s.owner.empty() ? root : nullptr;
+            for (const Leaf& leaf : m_.leaves)
+                if (leaf.path == s.owner) n = leaf.node;
+            if (n)
+                if (const NodeInfo::SettingInfo* info = n->setting(s.decl)) v.description = doc(n, info->loc);
+            add(std::move(v));
+            continue;
+        }
+        const StateSlot& st = *r.state;
+        typed(v, st.scalar, st.enm, false, st.unit);
+        if (const NodeInfo::StateInfo* info = r.leaf->node->state(st.name)) v.description = doc(r.leaf->node, info->loc);
+        // The live state is a channel, `whl.state.omega`; this is `whl.omega`.
+        v.description = v.description.empty() ? "Initial value" : "Initial value: " + v.description;
+        v.linked = st.linked;
+        v.start = st.initial;
+        if (r.kind == LoadRow::Kind::Initial) {
+            add(std::move(v));
+            continue;
+        }
+        const std::size_t count = static_cast<std::size_t>(std::max(0.0, st.extent.dflt));
+        for (std::size_t k = 0; k < count; ++k) {
+            V e = v;
+            e.name = r.path + "[" + std::to_string(k) + "]";
+            for (const StateSlot::ElementIC& ic : st.element_ic)
+                if (ic.index == k) e.start = ic.value;
+            add(std::move(e));
+        }
+    }
+
+    for (const Channel& c : m_.channels) {
+        if (c.path.rfind("sim.", 0) == 0) continue;   // how a run keeps pace, which is the host's now
+        V v;
+        v.name = c.path;
+        typed(v, "double", c.sig.enm, c.sig.text, c.sig.unit);
+        if (!c.sig.label.empty()) v.has_unit = false;   // a buffer's size
+        if (!c.array) {
+            add(std::move(v));
+            continue;
+        }
+        const std::size_t count = static_cast<std::size_t>(std::max(0.0, m_.leaves[c.leaf].states[c.state].extent.dflt));
+        for (std::size_t k = 0; k < count; ++k) {
+            V e = v;
+            e.name = c.path + "[" + std::to_string(k) + "]";
+            add(std::move(e));
+        }
+    }
+    return m;
+}
+
 bool write_file(Diagnostics& diag, const std::string& path, const std::string& text,
                 bool quiet) {
     std::FILE* f = std::fopen(path.c_str(), "wb");
@@ -7097,7 +7403,8 @@ bool emit(Diagnostics& diag, const Model& m, const EmitOptions& opt) {
     bool ok = true;
     // The implementation first: it is the pass that settles the settings'
     // C++ owners, and the manifest and header only read the model.
-    ok = write_file(diag, path(stem + ".cpp"), e.impl_cpp(), opt.quiet) && ok;
+    const std::string impl = e.impl_cpp();
+    ok = write_file(diag, path(stem + ".cpp"), impl, opt.quiet) && ok;
     ok = write_file(diag, path(stem + ".hpp"), e.public_hpp(), opt.quiet) && ok;
     ok = write_file(diag, path(stem + "_c.cpp"), e.c_layer(), opt.quiet) && ok;
     ok = write_file(diag, path("se_sim.h"), se_sim_h(), opt.quiet) && ok;
@@ -7125,6 +7432,14 @@ bool emit(Diagnostics& diag, const Model& m, const EmitOptions& opt) {
                             "```mermaid\n" + e.topology_mermaid(topo) + "```\n", opt.quiet) && ok;
     }
     ok = write_file(diag, path("se_runtime.hpp"), se_runtime_hpp(), opt.quiet) && ok;
+    if (opt.write_build && opt.write_main && !unity) {
+        // §14.5 — what the `fmu` build is made of.
+        const FmiModel fmu = e.fmi_model();
+        const std::string guid = fmi_guid(fmi_description(fmu, "") + impl);
+        ok = write_file(diag, path("modelDescription.xml"), fmi_description(fmu, guid), opt.quiet) && ok;
+        ok = write_file(diag, path(stem + "_fmi.cpp"), fmi_source(fmu, stem, guid), opt.quiet) && ok;
+        ok = write_file(diag, path("se_fmi.hpp"), se_fmi_hpp(), opt.quiet) && ok;
+    }
     if (opt.write_build && has_main) {
         const std::string exe_main = unity ? opt.unity_main : "main.cpp";
         ok = write_file(diag, path("build.ps1"), e.build_script(Script::Ps1, exe_main, unity),

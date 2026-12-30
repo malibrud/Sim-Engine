@@ -554,7 +554,8 @@ Each slot's path, offset, type and unit are listed in generated tables, and
 Everything above is also reachable from C, as plain functions declared in
 `se_sim.h` ([§14.2](../SPECIFICATION.md#142-the-c-interface)). Each `se_` call
 is the `Sim` member of the same name, and runs at the same point in a run.
-`build.ps1 dynamic` builds a DLL that exports these functions and nothing else.
+`build.ps1 dynamic` builds a DLL that exports these functions and nothing else,
+and `build.ps1 fmu` an FMU written over them ([§14.5](../SPECIFICATION.md#145-the-fmu)).
 
 - **The same names in every model.** `se_sim.h` is the same text for every
   model. A wrapper written once, in C#, Python or LabVIEW, can load any model's

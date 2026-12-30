@@ -84,11 +84,8 @@ because trim and batch runs build on it.
 
 ## Parked
 
-11. **FMU export.** An FMI 2.0 co-simulation FMU, as a thin layer over the C
-    interface (§14.2). Several choices are already locked: co-simulation only,
-    every setting a parameter, every recordable channel a local, and the FMU
-    reads and writes no files. It waits until someone needs a model inside
-    another tool. *README roadmap item 9.*
+11. ~~**FMU export.**~~ Built (§14.5). Left out of it: saving and restoring a
+    state, variable step sizes, FMI 3.0, and model exchange.
 
 12. **Quantity kinds and frames.** Units check dimension, and dimension cannot
     tell apart quantities that share one: torque and energy (both N·m),

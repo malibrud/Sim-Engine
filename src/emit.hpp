@@ -11,6 +11,10 @@
 //      se_runtime.hpp         the engine runtime, the same in every model,
 //                             which <stem>.cpp #includes
 //      main.cpp               an example host, using <stem>.hpp alone
+//      se_sim.h, <stem>_c.cpp the C interface (§14.2)
+//      se_serve.hpp, se_pipe.hpp   main.cpp's web monitor and pipe
+//      modelDescription.xml, <stem>_fmi.cpp, se_fmi.hpp
+//                             what an FMU adds to the C interface (§14.5)
 //      <stem>.units.txt       the unit manifest — load-bearing, not docs (§15.6)
 //      <stem>.topology.html   the signal-flow graph, interactive: laid out in
 //                             the browser, with each node's settings, states
@@ -18,7 +22,7 @@
 //      <stem>.topology.md     the same graph as a Mermaid diagram in a
 //                             markdown fence
 //      build.ps1 / build.sh   the reference build (§12.4): run, exe, lib,
-//                             test, clean, all; into build/<config>/
+//                             dynamic, fmu, test, clean, all; into build/<config>/
 //
 //  <stem> is the sim's name unless `--stem` says otherwise. The header holds
 //  the interface and nothing else, so a host that includes it — or links the

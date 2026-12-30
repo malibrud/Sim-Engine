@@ -196,7 +196,7 @@ toolchain's standard library, whole into `frozen/`, and writes `se.frozen` besid
 roots file:
 
 ```
-sec 0.2.0
+sec 0.3.0
 root .
 copy frozen/nodes
 copy frozen/stdlib
@@ -3873,15 +3873,19 @@ external build tool:
     program of your own can include it too.
   - `se_pipe.hpp` is the pipe host, written and included the same way. It needs
     `se_serve.hpp` beside it.
+  - `modelDescription.xml`, `<name>_fmi.cpp` and `se_fmi.hpp` are what the `fmu`
+    mode adds to the C layer (§14.5): the description, the same variables as a
+    table, and the functions of FMI, the same text for every model. They are
+    written when `main.cpp` and the scripts are.
 - **Two scripts, one set of modes.** `build.ps1` for Windows and `build.sh` for
   a POSIX shell. They differ in quoting and in how an exit code is read, and
   take the same modes: `run` (build the exe and run it as the `.sim`
   describes; the default), `exe`, `lib` (a static library of the model and its
   C layer, plus both headers, `se_serve.hpp` and `se_pipe.hpp`, so `main.cpp` builds against
   it; the library serves nothing), `dynamic` (a DLL or shared object that exports
-  the C interface of §14.2 and nothing else, plus `se_sim.h`), `test` (build
-  in debug, run, fail unless the exit status is 0), `clean`, and `all` (exe,
-  lib and dynamic). They take the same options:
+  the C interface of §14.2 and nothing else, plus `se_sim.h`), `fmu` (§14.5),
+  `test` (build in debug, run, fail unless the exit status is 0), `clean`, and
+  `all` (exe, lib, dynamic and fmu). They take the same options:
   - a `release` or `debug` configuration;
   - a sanitizer build;
   - a statically linked C runtime;
@@ -4795,13 +4799,15 @@ bool log_next(LogLine& line);                     // false when none is waiting
     were dropped.
   - Capture may be turned on and off at any time.
 
-Two calls serve a host that runs the run itself, a debugger or the web
+A few calls serve a host that runs the run itself, a debugger or the web
 monitor of §14.3 say, rather than letting it go to its end:
 
 ```cpp
 void stop(const char* message);   // end the run, as `sim.stop` would
 void pause_realtime();            // stopping on purpose (§9.4) ...
 void resume_realtime();           // ... takes the pause out of pacing
+void sample();                    // the outputs and channels now, and no step
+const char* reason() const;       // running, completed, stopped, aborted, error
 ```
 
 - **`stop` is the host's `sim.stop` (§10.2).** Between ticks it ends the run
@@ -4813,6 +4819,13 @@ void resume_realtime();           // ... takes the pause out of pacing
 - **`pause_realtime` and `resume_realtime` bracket a pause** that §9.4 then
   leaves out of the pacing. Before the first tick, and outside a pause, they
   do nothing.
+- **`sample` brings the outputs up to `time()`.** After `tick()` they are those
+  of the instant that the tick began at. `sample()` computes them, and the
+  channels, at the instant the next tick will, with `inputs()` as they are now.
+  It records nothing and moves no state, since `output()` is pure (§8.1), so a
+  run goes the same with it or without. Before `init()` it does nothing.
+- **`reason` is how the run ended** (§10.3), or `running`. A run that got to its
+  end is `completed` once `finish()` is called.
 
 - **A load is all or nothing.** Every binding is parsed, resolved to a path and
   checked against its target before any is applied; if one fails, none is.
@@ -4990,6 +5003,8 @@ SE_API double      se_time(se_sim* s);
 SE_API uint64_t    se_tick_index(se_sim* s);
 SE_API uint64_t    se_tick_count(se_sim* s);
 SE_API void        se_stop(se_sim* s, const char* message);
+SE_API const char* se_reason(se_sim* s);
+SE_API void        se_sample(se_sim* s);
 
 SE_API int         se_channel_handle(se_sim* s, const char* path);   /* -1 if refused */
 SE_API double      se_read(se_sim* s, int handle);
@@ -5351,6 +5366,78 @@ ignores the fields it does not know.
 [`examples/pipe/se_pipe.py`](examples/pipe/se_pipe.py) is a client in Python,
 one file with no dependencies, and `launch.py` beside it closes a loop around
 the drivetrain example.
+
+### 14.5 The FMU
+
+The `fmu` build (§12.4) packages a model as an FMU, the file that Simulink,
+OpenModelica, FMPy and many other programs import: FMI 2.0, co-simulation. It is
+one zip file, `<name>.fmu`, holding `modelDescription.xml` and a library that
+brings its C++ runtime along, so nothing has to be installed beside it. The
+library exports the functions of FMI and nothing else. They are written over the
+C interface of §14.2, in `se_fmi.hpp`.
+
+The host is in charge. It sets the parameters, gives the inputs and keeps the
+time, so an FMU reads and writes no files: the `.sim`'s recording, log file and
+inputs file are left out of it. Its `duration` is only the stop time that the
+description suggests; a host may go on past it.
+
+#### Variables
+
+| In the model | In the FMU |
+|---|---|
+| a root input | an input; a record's fields each on their own, `ws.speed` |
+| a root output | an output |
+| a setting or an initial value (§14.1) | a parameter, starting at what the `.sim` and its settings file give it |
+| a structural setting (§6.2) | a constant |
+| any other recordable channel (§13.5) | a local, by the path a recording has it under |
+
+- Every number has its unit, and the description says how the unit is built from
+  SI's. An angle is in rad. A finite type becomes an enumeration, with the
+  enumerators' own values. A `///` comment becomes the variable's description.
+- An array state is a variable for each element, `state.x[2]`, as many as the
+  `.sim` gives it.
+- An initial value goes by its settings path, `whl.omega`, beside the live
+  state, `whl.state.omega`. Its description says `Initial value`. When a root
+  that is a leaf has a state and an output of one name, the initial value is
+  `x.initial`.
+- The description says which inputs reach which outputs without a state in
+  between, so a host can order models that are wired in a loop.
+- A buffer's channel is its size in bytes, as in a recording.
+- Not in it: the `sim.*` channels, which measure how a run keeps pace.
+
+#### Parameters
+
+A parameter can be set until initialization ends, and is refused after. One that
+follows another setting (§6.9.1) keeps following it when the host writes the
+value it has already, since some hosts write back every start value they read. A
+different value overrides it, as `detach` does (§13.3).
+
+#### Steps
+
+- A host's step is a whole number of the model's, one or more. Any other is
+  refused, with the model's step in the message, and the model stays where it was.
+- **An output is of the moment it is asked for**: at the time the model has got
+  to, with the inputs as they are then, also before the first step. This is
+  unlike §14.2 and §14.4, where outputs stay as the last tick sampled them. When
+  something has changed, the outputs are computed once more for it, which moves
+  no state (§8.1).
+- `sim.stop` ends the run: the step returns `fmi2Discard`, `fmi2Terminated` is
+  true, and `fmi2LastSuccessfulTime` is when. `sim.abort`, a failed
+  `sim.require` and a value that cannot be used return `fmi2Error`. A broken
+  `sim.check` lets the run go on, and makes `fmi2Terminate` return
+  `fmi2Warning`.
+- The log goes to the host's logger. The five levels are its log categories. An
+  error's message is passed on whether logging is on or not.
+- Saving and restoring a state, variable step sizes and derivatives of inputs
+  are not supported, and the description says so.
+
+#### Platforms
+
+An FMU runs on the system it was built on. When `build/<config>/bin/` already
+has an FMU of the same model from the other system, the build adds its library
+to that one, which then runs on both. The description's `guid` is what tells: it
+is made from the model's code and the description, and an FMU with another one is
+replaced. `--static-crt` and `--c-prefix` change nothing in an FMU.
 
 ---
 

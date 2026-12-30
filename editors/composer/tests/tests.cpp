@@ -4631,6 +4631,7 @@ static void test_export()
     CHECK( tidy_dir( x->where ) == tidy_dir( to ), "%s", x->where );
     kind( 1 );
     kind( 2 );
+    kind( 3 );
     // As it is on the screen, not as it was saved.
     CHECK( sim_set_entry( "duration", "2 s" ) && file_dirty( g_sim.file ), "changed" );
     press( "export buttons", "Export" );
@@ -4666,9 +4667,23 @@ static void test_export()
 #endif
     CHECK( linked.first == 0, "%s", linked.second.c_str() );
 
+    // The FMU keeps what another system put in it. tests/emit/fmu_test.py runs one.
+#ifdef _WIN32
+    const char *here = "Windows", *add = "powershell -NoProfile -Command \"Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem; $z = [IO.Compression.ZipFile]::Open((Join-Path (Get-Location) 'Drivetrain.fmu'), 'Update'); $z.CreateEntry('binaries/other/x').Open().Close(); $z.Dispose()\"";
+#else
+    const char *here = "Linux", *add = "python3 -c \"import zipfile; zipfile.ZipFile('Drivetrain.fmu', 'a').writestr('binaries/other/x', '')\"";
+#endif
+    CHECK( !strcmp( x->fmu, here ), "%s", x->fmu );
+    CHECK( run( add, nullptr ).first == 0, "added" );
+    for ( int k = 0; k < 3; ++k ) kind( k );
+    press( "export buttons", "Export" );
+    wait();
+    CHECK( x->made.count == 1 && strstr( x->fmu, here ) && strstr( x->fmu, "other" ), "%s %s", x->fmu, x->why );
+    picture( "export-fmu" );
+
     // Stopped, and one that does not build.
-    kind( 1 );
-    kind( 2 );
+    kind( 0 );
+    kind( 3 );
     press( "export buttons", "Export" );
     for ( double end = os_time() + 60; x->busy && x->at < 0 && os_time() < end; ) { app_frame(); os_sleep( 0.005 ); }
     app_frame();

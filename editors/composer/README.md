@@ -153,6 +153,7 @@ has a package of.
 | Program | `Cart.exe` | `Cart` | runs by itself, writing its recording; with `--pipe`, another program runs it over standard input and output |
 | DLL, or shared library | `Cart.dll`, `Cart_dll.lib`, `se_sim.h` | `libCart.so`, `se_sim.h` | for C, C#, Python, LabVIEW and anything else that calls C |
 | Static library | `Cart.lib`, `Cart.hpp`, `se_sim.h` | `libCart.a`, `Cart.hpp`, `se_sim.h` | to link into a C++ or C program |
+| FMU | `Cart.fmu` | `Cart.fmu` | for Simulink, OpenModelica, FMPy and other programs that import FMI 2.0 co-simulation |
 
 They go in the folder `export` beside the simulation unless another is picked, and replace what an earlier export left there.
 What is on the screen is what is exported, saved or not, with the values from the settings file built in. The program takes the
@@ -160,6 +161,10 @@ same options as one that `sec` made (`Cart --help`).
 
 The program and the DLL bring the C++ runtime with them, so they start on a computer that has no compiler. On Windows the
 static library is built with `/MD`, and so is a program that links it by default.
+
+An FMU runs on the system it was made on. Exported again on the other one, into the same folder and with the model
+unchanged, it runs on both. The program that imports it sets the parameters, gives the inputs and keeps the time, so the
+simulation's recording, log file and inputs file are left out of it. The specification's section 14.5 has the details.
 
 ## Starting a new composite
 

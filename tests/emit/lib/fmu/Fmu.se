@@ -1,0 +1,54 @@
+// §14.5 — a model for a host that runs it as an FMU: tests/emit/fmu_test.py
+// asks it for everything an FMU can be asked for.
+package fmu;
+
+finite Phase { IDLE = 3, MOVING = 7 }
+
+/// An integrator beside a gain, that can end its own run.
+node Fmu {
+    settings {
+        /// What the direct output is multiplied by.
+        gain:    double(-) = 2;
+        follows: double(-) = 10 * param.gain;
+        label:   string(16) = "a <b> & \"c\"";
+        // 0: never; 1: sim.stop; 2: sim.abort; 3: a broken contract; 4: one that is required.
+        how:     int(-) = 0;
+        quit_at: int(-) = 5;
+        up:      bool = 1;
+    }
+    inputs {
+        /// The speed.
+        u:    double(m/s);
+        push: double(-);
+    }
+    outputs {
+        x:      double(m);
+        direct: double(-);
+        both:   double(-);
+        ticks:  int(-);
+        phase:  Phase;
+        name:   string(16);
+    }
+    states {
+        continuous x: double(m) = 1;
+        discrete   ticks: int(-) = 0;
+    }
+
+    output x()              { out.x = state.x; }
+    output direct(push)     { out.direct = param.gain * in.push; }
+    output both(push)       { out.both = param.follows + in.push + state.ticks; }
+    output default()        { out.ticks = state.ticks; out.phase = state.ticks > 0 ? Phase::MOVING : Phase::IDLE; out.name = param.label; }
+
+    derivative(u) { der.x = param.up ? in.u : -in.u; }
+
+    init() { log.info("starting # 1"); log.debug("a detail"); }
+
+    next() {
+        next.ticks = state.ticks + 1;
+        if (state.ticks != param.quit_at) return;
+        if (param.how == 1) sim.stop("far enough");
+        if (param.how == 2) sim.abort("a fault");
+        sim.check(param.how != 3, "a promise");
+        sim.require(param.how != 4, "a need");
+    }
+}

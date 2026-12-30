@@ -100,7 +100,7 @@ struct ProjectState
 static ProjectState g_project;
 
 // The page for an export, and the export that is going on; export.cpp has the rest.
-enum { EXPORT_KINDS = 3 };              // a program, a DLL, a static library
+enum { EXPORT_KINDS = 4 };              // a program, a DLL, a static library, an FMU
 struct ExportJob;
 struct ExportState
 {
@@ -114,6 +114,7 @@ struct ExportState
     Arena arena;
     Array<Str> made;                    // the files, and where they went
     char to[1024], inputs[1024];        // `inputs`: a file that the model will want
+    char fmu[256];                      // the systems that the FMU runs on
 };
 static ExportState g_export;
 

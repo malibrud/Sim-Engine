@@ -56,12 +56,14 @@ and the node code written directly in C++.
 - Two worked examples: a small drivetrain, and a classical motion-cueing
   washout validated against published reference runs.
 - The generated code has a small public C++ header, an example host, and a
-  build script with `run` / `exe` / `lib` / `test` / `clean` / `all` modes.
+  build script with `run` / `exe` / `lib` / `dynamic` / `fmu` / `test` / `clean` / `all` modes.
 - The generated executable can serve a live web page of its run, with no
   dependencies: `--monitor` to watch a run, `--debug` to configure, start,
   pause, step, restart and set breakpoints from the browser.
 - Another program, in any language, can run a model as a process of its own and
   step it over a pipe: `--pipe`, with a [Python client](examples/pipe/se_pipe.py).
+- A model can be packaged as an FMU, for Simulink, OpenModelica and the other
+  programs that import FMI 2.0 co-simulation.
 - A test suite of 183 cases, run by one script.
 
 **Not there yet, or known to be rough**
@@ -387,6 +389,7 @@ overrides that.
 | `main.cpp` | An example host that uses the header alone. `--no-main` suppresses it |
 | `se_serve.hpp` | The web monitor behind `main.cpp`'s `--debug` and `--monitor` (§14.3): an HTTP and WebSocket server and its page, header-only, the same text for every model. Written with `main.cpp` |
 | `se_pipe.hpp` | The pipe host behind `main.cpp`'s `--pipe` (§14.4), the same text for every model. Written with `main.cpp` |
+| `modelDescription.xml`, `Drivetrain_fmi.cpp`, `se_fmi.hpp` | What the `fmu` build adds to the C interface (§14.5). Written with `main.cpp` |
 | `Drivetrain.units.txt` | The unit manifest (§15.6): the contract for an external solver or host, not documentation |
 | `Drivetrain.topology.html` | The signal-flow graph as it actually runs, interactive: open it in a browser, click any node for its settings, states and wiring, collapse composites and `group`s, which open collapsed where the model says `@diagram(collapsed)`. Laid out by Graphviz, which the page loads from jsDelivr, so it needs a network connection |
 | `Drivetrain.topology.md` | The same graph as a Mermaid diagram |
@@ -459,6 +462,11 @@ Everything above is also available from C, as `se_` functions declared in
 nothing else. Every model exports the same names, so one wrapper in C#, Python
 or LabVIEW can load any model.
 
+`build.ps1 fmu` makes `Drivetrain.fmu`, one file that Simulink, OpenModelica,
+FMPy and others import as an FMI 2.0 co-simulation (§14.5). Every setting is a
+parameter there and every recordable channel can be read. It runs on the system
+it was built on; build it on the other one into the same folder and it runs on both.
+
 A program can also run a model without loading it, as a process of its own.
 `--pipe` takes commands as lines of JSON and answers the same way (§14.4), and
 the model moves only when it is told to step. From Python, with
@@ -497,8 +505,8 @@ reach them is on the [Roadmap](#roadmap).
 ## Building a generated model
 
 ```
-.\build.ps1 [run|exe|lib|dynamic|test|clean|all] [-Config release|debug] [-Sanitize | -NoSanitize] [-StaticCrt] [-CPrefix NAME]
-./build.sh  [run|exe|lib|dynamic|test|clean|all] [--config release|debug] [--sanitize | --no-sanitize] [--static-crt] [--c-prefix NAME]
+.\build.ps1 [run|exe|lib|dynamic|fmu|test|clean|all] [-Config release|debug] [-Sanitize | -NoSanitize] [-StaticCrt] [-CPrefix NAME]
+./build.sh  [run|exe|lib|dynamic|fmu|test|clean|all] [--config release|debug] [--sanitize | --no-sanitize] [--static-crt] [--c-prefix NAME]
 ```
 
 | Mode | |
@@ -507,9 +515,10 @@ reach them is on the [Roadmap](#roadmap).
 | `exe` | `build/<config>/bin/Drivetrain.exe` |
 | `lib` | `build/<config>/lib/Drivetrain.lib` (`libDrivetrain.a`), the model and its C layer, with `build/<config>/include/Drivetrain.hpp` and `se_sim.h`: all a consumer needs |
 | `dynamic` | `build/<config>/bin/Drivetrain.dll` (`lib/libDrivetrain.so`), exporting the `se_` functions of `se_sim.h` and nothing else, with its import library `lib/Drivetrain_dll.lib` and `include/se_sim.h` |
+| `fmu` | `build/<config>/bin/Drivetrain.fmu`, for programs that import FMI 2.0 co-simulation. Needs nothing beside it. On Linux the script wants `python3`, or `zip` and `unzip` |
 | `test` | Build the exe in debug with AddressSanitizer, run it, and fail unless it exits 0. A contract failure, an abort or a sanitizer report fails it. `-NoSanitize` builds it without the sanitizer; if the optional ASan component is missing, it does so anyway and says so |
 | `clean` | Delete `build/` |
-| `all` | `exe`, `lib` and `dynamic` |
+| `all` | `exe`, `lib`, `dynamic` and `fmu` |
 
 **Configurations.** `release` is optimised and keeps debug information.
 `debug` uses the debug C runtime, so a debug `lib` links only into a debug
@@ -669,10 +678,8 @@ In rough order. Each step is decided on its own, so this list changes.
    in the spec's Appendix C, such as display units for recording and
    field-level wires. Larger candidate features are cataloged in
    [docs/feature-ideas.md](docs/feature-ideas.md).
-11. **Parked: an FMU.** Packaging a model as an FMI 2.0 co-simulation FMU, with
-    every setting as a parameter and every recordable channel as a local. It
-    waits until someone needs a model inside another tool. It is a thin layer
-    over the C interface, so nothing built before then is in its way.
+11. ~~**An FMU.** `build.ps1 fmu` packages a model for programs that import FMI
+    2.0 co-simulation (§14.5).~~ Done.
 
 ---
 

@@ -275,6 +275,26 @@ for cxx in $compilers; do
         [ "$(echo "$out" | grep -c '^ok   \|^FAIL ')" = 7 ] || echo "FAIL linux $cxx : tests/emit/pipe_test.py did not report all 7"
     fi
 
+    # The FMU (SPEC 14.5), built from five models and run by FMPy. It is a
+    # download: skipped where nobody has made this folder, with
+    #     python3 -m venv ~/.cache/sim-engine/fmi
+    #     ~/.cache/sim-engine/fmi/bin/pip install fmpy
+    fmpy=$HOME/.cache/sim-engine/fmi/bin/python
+    if [ ! -x "$fmpy" ]; then
+        echo "skip linux $cxx : tests/emit/fmu_test.py, no FMPy in ~/.cache/sim-engine/fmi"
+    else
+        args=()
+        for p in Fmu=Fmu drivetrain=Drivetrain InDrive=InDrive Text=Text ArrSt=ArrSt; do
+            args+=("${p#*=}=$(find_model "${p%=*}")")
+        done
+        out=$(CXX=$cxx "$fmpy" -B "$root/tests/emit/fmu_test.py" "linux $cxx : tests/emit/fmu_test.py" "${args[@]}" 2>&1)
+        echo "$out"
+        good=$(echo "$out" | grep -c '^ok   ')
+        pass=$((pass + good))
+        [ "$good" = 10 ] || fail=$((fail + 1))
+        [ "$(echo "$out" | grep -c '^ok   \|^FAIL ')" = 10 ] || echo "FAIL linux $cxx : tests/emit/fmu_test.py did not report all 10"
+    fi
+
     # se.net over loopback: tests/emit/udp_host.cpp includes UdpLoop.cpp.
     t=$(find_model UdpLoop)
     if [ -z "$t" ]; then

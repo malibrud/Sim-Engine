@@ -1,5 +1,5 @@
 #pragma once
-// Export: the open simulation as a program, a DLL or a static library, for use outside the composer.
+// Export: the open simulation as a program, a DLL, a static library or an FMU, for use outside the composer.
 // sec writes its C++ into a folder of our own, the build script that comes with that C++ makes each
 // of them, as it would for anybody, and what they made is copied to where it was asked for. Part of
 // app.cpp.
@@ -9,12 +9,14 @@ static const ExportKind export_kinds[EXPORT_KINDS] = {
     { "exe", "Program",        "exe",     "the program" },
     { "dll", OS_LIBRARY[1] == 'd' ? "DLL" : "Shared library", "dynamic", OS_LIBRARY[1] == 'd' ? "the DLL" : "the shared library" },
     { "lib", "Static library", "lib",     "the static library" },
+    { "fmu", "FMU",            "fmu",     "the FMU" },
 };
 // The files of one: where the build script leaves it, and what it is called then.
 struct ExportFile { std::string from, name; };
 static std::vector<ExportFile> export_files( int kind, const std::string& name )
 {
     const std::string out = "build/release/";
+    if ( kind == 3 ) return { { out + "bin/", name + ".fmu" } };
 #ifdef _WIN32
     if ( kind == 0 ) return { { out + "bin/", name + ".exe" } };
     if ( kind == 1 ) return { { out + "bin/", name + ".dll" }, { out + "lib/", name + "_dll.lib" }, { "", "se_sim.h" } };
@@ -33,7 +35,7 @@ struct ExportJob
     Array<WorkText> copies;
     bool kinds[EXPORT_KINDS];
     // What came of it.
-    std::string why, log, inputs;
+    std::string why, log, inputs, fmu;
     std::vector<std::string> made;
 };
 static void export_work( ExportJob *job )
@@ -55,9 +57,15 @@ static void export_work( ExportJob *job )
     {
         if ( !job->kinds[k] ) continue;
         x->at = k;
+        // An FMU that is there may have been made on the other system, and then the build adds to it.
+        if ( k == 3 && fs::exists( fs::u8path( job->to + "/" + name + ".fmu" ), ec ) )
+        {
+            fs::create_directories( fs::u8path( dir + "/build/release/bin" ), ec );
+            fs::copy_file( fs::u8path( job->to + "/" + name + ".fmu" ), fs::u8path( dir + "/build/release/bin/" + name + ".fmu" ), ec );
+        }
         // A program and a DLL bring the C++ runtime along, so that they start on a computer without
         // it. A library is built the way a program that links it is by default.
-        const bool whole = k != 2;
+        const bool whole = k < 2;           // an FMU always does
 #ifdef _WIN32
         const std::string command = std::string( "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File build.ps1 " ) + export_kinds[k].mode + ( whole ? " -StaticCrt" : "" );
 #else
@@ -76,6 +84,13 @@ static void export_work( ExportJob *job )
             const size_t from = at == std::string::npos ? 0 : all.rfind( '\n', at ) == std::string::npos ? 0 : all.rfind( '\n', at ) + 1;
             job->why = std::string( "Building " ) + export_kinds[k].busy + " failed; the Log has all of it. " + all.substr( from, min_of( all.find_first_of( "\r\n", from ) - from, (size_t)400 ) );
             return;
+        }
+        if ( const size_t at = all.rfind( ".fmu (" ); k == 3 && at != std::string::npos )
+        {
+            const size_t from = at + strlen( ".fmu (" );
+            job->fmu = all.substr( from, all.find( ')', from ) - from );
+            for ( auto [is, says] : { std::pair( "win64", "Windows" ), std::pair( "linux64", "Linux" ) } )
+                if ( const size_t i = job->fmu.find( is ); i != std::string::npos ) job->fmu.replace( i, strlen( is ), says );
         }
         for ( const ExportFile& f : export_files( k, name ) )
         {
@@ -99,6 +114,7 @@ static void export_thread( void *arg )
 }
 
 static bool can_export() { const Doc *d = g_app.doc; return d && !d->untitled && !d->library && !d->unreadable && !g_app.loading; }
+static bool export_any() { for ( bool k : g_export.kinds ) if ( k ) return true; return false; }
 static void export_begin()
 {
     App *a = &g_app;
@@ -115,7 +131,7 @@ static void export_begin()
         const std::string sim = x->of;
         snprintf( x->where, sizeof x->where, "%s/export", sim.substr( 0, sim.find_last_of( '/' ) ).c_str() );
     }
-    if ( !x->kinds[0] && !x->kinds[1] && !x->kinds[2] ) x->kinds[0] = true;
+    if ( !export_any() ) x->kinds[0] = true;
 }
 static void export_start()
 {
@@ -156,6 +172,7 @@ static void export_adopt()
     for ( const std::string& f : job->made ) push( &x->arena, &x->made, str_copy( &x->arena, f.c_str(), (int)f.size() ) );
     snprintf( x->to, sizeof x->to, "%s", job->to.c_str() );
     snprintf( x->inputs, sizeof x->inputs, "%s", job->inputs.c_str() );
+    snprintf( x->fmu, sizeof x->fmu, "%s", job->fmu.c_str() );
     snprintf( x->why, sizeof x->why, "%s", x->stop ? "Stopped." : job->why.c_str() );
     if ( !x->stop && !job->why.empty() && !job->log.empty() ) app_log( 2, "%s", job->log.c_str() );
     for ( const std::string& f : job->made ) app_log( 0, "exported %s/%s", job->to.c_str(), f.c_str() );
@@ -183,7 +200,7 @@ static void export_page( Box *canvas )
     }
     // While its text can't be read it is called what its file is.
     const std::string name = g_sim.view.name.n ? g_sim.view.name.p : g_sim.file ? stem_of( g_sim.file->path ).p : "";
-    const float w = S( 600 ), label = S( 96 ), h = S( 250 + 4 * ( T().row_height + 2 ) );
+    const float w = S( 600 ), label = S( 96 ), h = S( 250 + ( EXPORT_KINDS + 1 ) * ( T().row_height + 2 ) );
     ui_push( canvas );
     Box *box = ui_box( BOX_FLOAT | BOX_SHADOW | BOX_COLUMN | BOX_CLICK, px( w ), sum_size(), ui_key( "export page" ) );
     box->fill = T().tooltip_bg;
@@ -202,7 +219,7 @@ static void export_page( Box *canvas )
     ui_label( str( "Make" ), T().text_muted );
     ui_pop();
     ui_push( ui_box( BOX_COLUMN, fill(), sum_size(), ui_key( "export kinds" ) ) );
-    const char *uses[EXPORT_KINDS] = { "runs by itself, or for another program with --pipe", "for programs in C, C#, Python, LabVIEW and others", "to link into a C++ or C program" };
+    const char *uses[EXPORT_KINDS] = { "runs by itself, or for another program with --pipe", "for programs in C, C#, Python, LabVIEW and others", "to link into a C++ or C program", "for Simulink, OpenModelica and others that import FMI 2.0" };
     for ( int k = 0; k < EXPORT_KINDS; ++k )
         if ( choice_row( export_kinds[k].id, str( export_kinds[k].name ), str_fmt( ui_arena(), "%s: %s", export_files( k, name )[0].name.c_str(), uses[k] ), x->kinds[k], false, !x->busy ) ) { x->kinds[k] = !x->kinds[k]; x->why[0] = 0; x->made = {}; }
     ui_pop();
@@ -226,7 +243,7 @@ static void export_page( Box *canvas )
     }
     ui_pop();
 
-    const bool any = x->kinds[0] || x->kinds[1] || x->kinds[2];
+    const bool any = export_any();
     if ( !x->busy && !x->made.count && !x->why[0] )
     {
         // What is there of an earlier one is replaced, and that is said first.
@@ -245,7 +262,9 @@ static void export_page( Box *canvas )
         Str all = {};
         for ( int i = 0; i < x->made.count; ++i ) all = i ? str_fmt( ui_arena(), "%s, %s", all.p, x->made[i].p ) : x->made[i];
         ui_prose( str_fmt( ui_arena(), "Made %s.", all.p ), inner, T().text );
-        if ( x->inputs[0] ) ui_prose( str_fmt( ui_arena(), "It reads its inputs from %s, so that file has to be there on another computer, or be named with --inputs.", x->inputs ), inner, T().text_muted );
+        if ( x->kinds[3] && x->fmu[0] ) ui_prose( str_fmt( ui_arena(), "The FMU runs on %s. Exporting to this folder on another system adds that one to it.", x->fmu ), inner, T().text_muted );
+        // Not an FMU: its host gives it all of its inputs.
+        if ( x->inputs[0] && ( x->kinds[0] || x->kinds[1] || x->kinds[2] ) ) ui_prose( str_fmt( ui_arena(), "It reads its inputs from %s, so that file has to be there on another computer, or be named with --inputs.", x->inputs ), inner, T().text_muted );
         ui_gap( S( 6 ) );
     }
 

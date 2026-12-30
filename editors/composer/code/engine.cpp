@@ -14,4 +14,5 @@
 #include "../../../src/runtime_src.cpp"
 #include "../../../src/serve_src.cpp"
 #include "../../../src/pipe_src.cpp"
+#include "../../../src/fmi_src.cpp"
 #include "../../../src/topology_page.cpp"

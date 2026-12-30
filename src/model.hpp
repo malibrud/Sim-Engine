@@ -79,7 +79,7 @@ inline bool is_generated_name(const std::string& n) {
         "output_pass_minor", "publish_outputs", "publish_settings", "px", "pxd", "read",
         "read_text", "record", "record_clear", "record_every", "record_file",
         "record_file_name", "record_open", "record_row", "resolve_settings", "row",
-        "sample_handles", "seed_next", "set", "set_text", "setting_rows", "settings_list",
+        "sample", "sample_handles", "seed_next", "set", "set_text", "setting_rows", "settings_list",
         "settle", "settle_columns", "sig", "signal_map", "Signals", "Sim", "start",
         "state_map", "state_size", "step_seconds", "stop", "sync_realtime", "t", "tables",
         "text_of", "tick", "tick_index", "time", "v", "value_of", "x", "xd", "xnx"};

@@ -1420,6 +1420,41 @@ if (-not $cl) {
         }
     }
 
+    # The FMU (SPEC 14.5): five of the models above built as FMUs and run by
+    # FMPy, a host that is not ours. It is a download, so the check is skipped
+    # where nobody has made this folder:
+    #     python -m venv build\fmi-tools\win
+    #     build\fmi-tools\win\Scripts\python -m pip install fmpy
+    $fmpy = Join-Path $root 'build\fmi-tools\win\Scripts\python.exe'
+    if (-not (Test-Path $fmpy)) {
+        Write-Host "skip tests/emit/fmu_test.py : no FMPy in build\fmi-tools\win" -ForegroundColor DarkGray
+    } else {
+        $fmuArgs = @('-B', 'tests/emit/fmu_test.py', 'tests/emit/fmu_test.py')
+        foreach ($p in @('Fmu=Fmu', 'drivetrain=Drivetrain', 'InDrive=InDrive', 'Text=Text', 'ArrSt=ArrSt')) {
+            $dir, $exeName = $p.Split('=')
+            $fmuArgs += ($exeName + '=' + $emitDirs[$dir])
+        }
+        $ft = & $fmpy @fmuArgs 2>&1
+        $ftLines = 0
+        foreach ($line in $ft) {
+            $text = "$line"
+            if ($text.StartsWith('ok   ')) {
+                Write-Host $text -ForegroundColor Green
+                $script:pass++
+                $ftLines++
+            } elseif ($text.StartsWith('FAIL ')) {
+                Write-Host $text -ForegroundColor Red
+                $script:fail++
+                $ftLines++
+            }
+        }
+        if ($ftLines -ne 10) {
+            Write-Host "FAIL tests/emit/fmu_test.py : reported $ftLines of 10" -ForegroundColor Red
+            Write-Host ($ft | Out-String)
+            $script:fail++
+        }
+    }
+
     # `build.ps1 lib` has to produce a library a stranger can use: the headers
     # (the model's and the C interface's, SPEC 14.2, and the web monitor and pipe
     # host main.cpp includes, SPEC 14.3 and 14.4) and the .lib, and nothing else. The consumer is the emitted main.cpp,
