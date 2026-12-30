@@ -1485,8 +1485,8 @@ if (-not $cl) {
                 $ytLines++
             }
         }
-        if ($ytLines -ne 9) {
-            Write-Host "FAIL tests/emit/python_test.py : reported $ytLines of 9" -ForegroundColor Red
+        if ($ytLines -ne 10) {
+            Write-Host "FAIL tests/emit/python_test.py : reported $ytLines of 10" -ForegroundColor Red
             Write-Host ($yt | Out-String)
             $script:fail++
         }

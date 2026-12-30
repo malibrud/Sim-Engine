@@ -86,15 +86,20 @@ def compiler_environment():
     raise BuildError('to load a .sim this needs a C++ compiler: Visual Studio with "Desktop development with C++"')
 
 
-def _own_headers(work):
-    """What the model's own include folders hold (`include_dir`): the generated code names a header, and not what is in it."""
+def _own_files(work):
+    """What the model's own include folders hold, and the library files it links: the script names them, and not what is in them."""
     script = (work / ("build.ps1" if WINDOWS else "build.sh")).read_text(encoding="utf-8")
     found = re.findall(r"'/I([^']+)'" if WINDOWS else r"'-I([^']+)'|\s-I(\S+)", script)
-    for folder in sorted({f if isinstance(f, str) else f[0] or f[1] for f in found}):
-        for at, _, files in os.walk(work / folder):
-            for f in sorted(files):
-                is_ = os.stat(os.path.join(at, f))
-                yield "%s %d %d" % (os.path.join(at, f), is_.st_size, is_.st_mtime_ns)
+    files = []
+    for folder in {f if isinstance(f, str) else f[0] or f[1] for f in found}:
+        for at, _, names in os.walk(os.path.normpath(work / folder)):
+            files += [os.path.join(at, f) for f in names]
+    for a, b in re.findall(r"'([^'\n]*[\\/][^'\n]*\.(?:lib|a|so))'|\s([^\s'\"$]*/[^\s'\"$]*\.(?:a|so))(?=\s)", script):
+        files.append(os.path.normpath(work / (a or b)))
+    for f in sorted(set(files)):
+        if os.path.isfile(f):
+            is_ = os.stat(f)
+            yield "%s %d %d" % (f, is_.st_size, is_.st_mtime_ns)
 
 
 def _run(command, cwd, env=None):
@@ -107,7 +112,7 @@ def build(sim, *, roots=(), sec=None):
 
     `roots` are folders to look for nodes in, beside those of the project's
     se.roots and the standard library. The C++ that `sec` generates, and the
-    headers in the model's own include folders, decide whether there is something
+    headers and libraries that the model names, decide whether there is something
     to build, so a change in any of its files is seen.
     """
     sim = os.path.abspath(os.fspath(sim))
@@ -132,8 +137,8 @@ def build(sim, *, roots=(), sec=None):
         for f in sorted(work.iterdir()):
             if f.suffix in (".cpp", ".hpp", ".h", ".ps1", ".sh") and f.name != "main.cpp":
                 what.update(f.name.encode() + b"\0" + f.read_bytes() + b"\0")
-        for header in _own_headers(work):
-            what.update(header.encode("utf-8", "surrogatepass") + b"\0")
+        for own in _own_files(work):
+            what.update(own.encode("utf-8", "surrogatepass") + b"\0")
         what.update(("%s %s %s" % (platform.system(), platform.machine(), env.get("CXX", "") if not WINDOWS else "")).encode())
         home = cache / ("%s-%s" % (stem, what.hexdigest()[:20]))
         name = stem + ".dll" if WINDOWS else "lib" + stem + ".so"

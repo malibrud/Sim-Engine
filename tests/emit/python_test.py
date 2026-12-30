@@ -302,6 +302,72 @@ def _():
         m.run(duration=0.001)
 
 
+@group("a node's header folder and library file are found from its root")
+def _():
+    from simengine._build import compiler_environment
+    env = dict(compiler_environment())
+
+    def write(name, text):
+        os.makedirs(os.path.dirname(name), exist_ok=True)
+        with open(name, "w") as f:
+            f.write(text)
+
+    def library(gain):
+        write("lib one/deep/foo.cpp", "double foo() { return %d; }\n" % gain)
+        at = os.path.abspath("lib one/deep")
+        for c in ([["cl", "/nologo", "/c", "/MD", "foo.cpp"], ["lib", "/nologo", "/OUT:foo.lib", "foo.obj"]] if windows
+                  else [[env.get("CXX") or "c++", "-c", "-fPIC", "foo.cpp"], ["ar", "rcs", "libfoo.a", "foo.o"]]):
+            p = subprocess.run(c, cwd=at, env=env, shell=windows, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            check(p.returncode == 0, p.stdout)
+    # Two roots, and a header of the same name in each.
+    library(5)
+    write("lib one/inc/one.hpp", "double foo();\ninline double from_one() { return foo(); }\n")
+    write("lib one/one/package.se", """package one;
+build { include_dir "inc"; link "deep/foo" when windows; link "deep/libfoo.a" when linux; }
+declarations {
+    #include "one.hpp"
+}
+""")
+    write("lib one/one/A.se", "package one;\nnode A { outputs { y: double(-); } output() { out.y = from_one(); } }\n")
+    write("app/inc/two.hpp", "inline double from_two() { return 2; }\n")
+    write("app/two/B.se", """package two;
+use one.A;
+build { include_dir "./inc/"; }
+node B {
+    outputs { y: double(-); z: double(-); }
+    structure { node a: A {}; node c: C {}; a.y --> self.y; c.z --> self.z; }
+}
+node C {
+    declarations {
+        #include "two.hpp"
+    }
+    outputs { z: double(-); }
+    output() { out.z = from_two(); }
+}
+""")
+    write("app/App.sim", "sim App { root: two.B {}; step: 10 (ms); duration: 0.1 (s); }\n")
+    write("app/se.roots", ".\n../lib one\n")
+    a = simengine.load("app/App.sim")
+    b = a.run(record="**")
+    check((b["a.y"][0], b["c.z"][0]) == (5, 2), dict(b))
+    check(simengine.load("app/App.sim").path == a.path, "not built again")
+    library(6)
+    check(simengine.load("app/App.sim").run(record="**")["a.y"][0] == 6, "a new library")
+
+    # The scripts name them from their own folder, so all of it can be moved.
+    subprocess.run([sec, "--quiet", "--no-topology", "--emit", "App.sim", "-o", "made here"], cwd="app", check=True)
+    said = open("app/made here/build.sh", encoding="utf-8").read()
+    check("-I../inc " in said and "'-I../../lib one/inc'" in said and "'../../lib one/deep/libfoo.a'" in said, "build.sh")
+    said = open("app/made here/build.ps1", encoding="utf-8-sig").read()
+    check("'/I../inc'" in said and "'..\\..\\lib one\\deep\\foo.lib'" in said, "build.ps1")
+    os.mkdir("moved")
+    shutil.move("app", "moved/app")
+    shutil.move("lib one", "moved/lib one")
+    at = os.path.abspath("moved/app/made here")
+    p = subprocess.run((script[:-1] + [os.path.join(at, "build.ps1")] if windows else script) + ["exe"], cwd=at, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    check(p.returncode == 0, p.stdout[-400:])
+
+
 @group("a .sim is built when its code is new, and says what is wrong with it")
 def _():
     os.makedirs("proj/pk")
@@ -311,12 +377,12 @@ def _():
         with open(os.path.join("proj", name), "w") as f:
             f.write(text)
     node = "package pk;\nbuild { include_dir \"%s\"; }\nnode Ext { settings { k: double(-) = 1; } outputs { y: double(-); } output() { out.y = param.k * %s; } }\n"
-    own = os.path.abspath("proj/my own").replace("\\", "/")
+    own = "my own"                              # from the root, which is proj (SPEC 12.1)
     write("my own/g.hpp", "inline double gain_of() { return 2.0; }\n")
     write("pk/package.se", "package pk;\ndeclarations {\n    #include \"g.hpp\"\n}\n")
     write("pk/Ext.se", node % (own, "gain_of()"))
     write("Ext.sim", "sim Ext { root: pk.Ext {}; step: 10 (ms); duration: 0.1 (s); }\n")
-    builds = lambda: sorted(os.listdir("cache"))
+    builds = lambda: sorted(f for f in os.listdir("cache") if f.startswith("Ext-"))
     a = simengine.load("proj/Ext.sim")
     check(a.run()["y"][0] == 2 and len(builds()) == 1, builds())
     began = time.time()

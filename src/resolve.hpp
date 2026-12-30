@@ -100,7 +100,9 @@ private:
     void check_methods(const NodeInfo& info);
     void check_structure(const NodeInfo& info);
 
-    void collect_build(const std::vector<ast::BuildStmt>& stmts);
+    // `path` is the file they are in, and `rel` where that is inside its root.
+    void collect_build(const std::vector<ast::BuildStmt>& stmts, const std::string& path,
+                       const std::string& rel);
 
     Diagnostics& diag_;
     std::vector<std::string> roots_;
@@ -116,6 +118,12 @@ private:
     std::map<const ast::TypeDef*, RecordInfo*> record_by_def_;
     std::map<const ast::EnumDef*, EnumInfo*> enum_by_def_;
 };
+
+// §12.1 — a `link` names a library, or a file when it has a slash in it.
+bool link_is_file(const std::string& argument);
+
+// What the linker is given for it: `ws2_32.lib` or `-lpthread`, or the file.
+std::string link_argument(const std::string& argument, bool windows);
 
 }  // namespace se
 

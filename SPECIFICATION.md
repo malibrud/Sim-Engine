@@ -196,7 +196,7 @@ toolchain's standard library, whole into `frozen/`, and writes `se.frozen` besid
 roots file:
 
 ```
-sec 0.4.0
+sec 0.4.1
 root .
 copy frozen/nodes
 copy frozen/stdlib
@@ -3795,13 +3795,28 @@ it would force such a backend.
 
 | Primitive | Argument |
 |---|---|
-| `link` | Library name or path, as the linker expects it |
+| `link` | Library name; or, with a slash in it, the path of a library file, relative to the declaring file's root |
 | `include_dir` | Path, relative to the declaring file's root |
 | `define` | `NAME` or `NAME=value` |
 | `cflag` | Verbatim compiler flag |
 
-Duplicate primitives are aggregated and de-duplicated; order of first appearance
-is preserved.
+A relative path starts at the **root** (§2.1) that the declaring file was found
+in, not at the file: `vendor/asio/include` is the same folder from every package
+of a root. A frozen library (§2.1) therefore uses its own copy. An absolute path
+stays as it is. The emitted scripts have the path from their own folder, so a
+project with its output inside can be moved, and `build.ps1` and `build.sh` work
+on the same checkout; with the output on another drive the path is absolute.
+
+A library name becomes `ws2_32.lib` or `-lpthread`. A library file is given to the
+linker itself, with `.lib` added on Windows if it isn't there:
+
+```
+link "vendor/foo/foo"      when windows;     // vendor/foo/foo.lib
+link "vendor/foo/libfoo.a" when linux;
+```
+
+Duplicate primitives are aggregated and de-duplicated, paths after they are
+resolved; order of first appearance is preserved.
 
 ### 12.2 Platform conditionals
 

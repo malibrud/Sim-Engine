@@ -108,7 +108,7 @@ repository's `build` folder when the package is used from there. On Windows, Vis
 Studio is found by itself; on Linux it is `CXX`, or else `c++`, `g++` or `clang++`.
 
 The first load builds, which takes some seconds. Later ones only check that the
-generated code is still the same. Each version is a file of its own, so an edited
+generated code, and the headers and libraries it names, are still the same. Each version is a file of its own, so an edited
 model can be loaded again without restarting Python. They are in
 `%LOCALAPPDATA%\simengine\cache` or `~/.cache/simengine`, or where `SIMENGINE_CACHE`
 says, and one that is not used for a month is deleted.

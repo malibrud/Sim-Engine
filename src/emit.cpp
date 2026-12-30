@@ -4,6 +4,7 @@
 #include "emit.hpp"
 #include "doc.hpp"
 #include "fmi.hpp"
+#include "resolve.hpp"
 
 #include <algorithm>
 #include <array>
@@ -370,7 +371,8 @@ public:
     std::string topology_json(const Topo& t) const;
     // `exe_main` is the file holding main(). With `unity` it #includes the
     // implementation itself (a white-box test program), so it is compiled alone.
-    std::string build_script(Script kind, const std::string& exe_main, bool unity);
+    std::string build_script(Script kind, const std::string& exe_main, bool unity,
+                             const std::string& out_dir);
 
 private:
     // The public header's pieces (§15.7).
@@ -5894,7 +5896,8 @@ std::string fmi_id(const std::string& stem) {
     return r.empty() || std::isdigit(static_cast<unsigned char>(r[0])) ? "m" + r : r;
 }
 
-std::string Emitter::build_script(Script kind, const std::string& exe_main, bool unity) {
+std::string Emitter::build_script(Script kind, const std::string& exe_main, bool unity,
+                                  const std::string& out_dir) {
     const char* platform = kind == Script::Sh ? "linux" : "windows";
     const bool windows = kind != Script::Sh;
     const std::string name = stem_;   // the product is named for its sources
@@ -5903,17 +5906,31 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
     // UNQUOTED: each shell has its own idea of what needs quoting, and an
     // `include_dir` with a space in it is the case that separates them, so the
     // quoting is applied where the text is laid out.
+    // Paths are written from the script's own folder, where it works, so that
+    // both platforms' scripts can be used on one checkout, and it can be moved.
+    // On another drive there is no such path, and it stays absolute.
+    auto from_here = [&](const std::string& p) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path full = fs::u8path(p);
+        if (!full.is_absolute()) return p;           // the other platform's
+        const fs::path r = fs::relative(full, fs::path(out_dir), ec);
+        if (ec || r.empty() || r.is_absolute()) return p;
+        const std::string s = r.generic_u8string();
+        return link_is_file(s) || s[0] == '.' ? s : "./" + s;   // the slash says it is a file
+    };
     std::vector<std::string> extra, links;
     for (const ast::BuildStmt& b : m_.program->build) {
         if (!b.when.empty() && b.when != platform) continue;
         if (b.primitive == "include_dir")
-            extra.push_back((windows ? "/I" : "-I") + b.argument);
+            extra.push_back((windows ? "/I" : "-I") + from_here(b.argument));
         else if (b.primitive == "define")
             extra.push_back((windows ? "/D" : "-D") + b.argument);
         else if (b.primitive == "cflag")
             extra.push_back(b.argument);
         else if (b.primitive == "link")
-            links.push_back(windows ? b.argument + ".lib" : "-l" + b.argument);
+            links.push_back(link_argument(
+                link_is_file(b.argument) ? from_here(b.argument) : b.argument, windows));
     }
     // A white-box test program #includes the implementation, so it is the
     // whole program on its own.
@@ -7490,9 +7507,9 @@ bool emit(Diagnostics& diag, const Model& m, const EmitOptions& opt) {
     }
     if (opt.write_build && has_main) {
         const std::string exe_main = unity ? opt.unity_main : "main.cpp";
-        ok = write_file(diag, path("build.ps1"), e.build_script(Script::Ps1, exe_main, unity),
+        ok = write_file(diag, path("build.ps1"), e.build_script(Script::Ps1, exe_main, unity, dir),
                         opt.quiet) && ok;
-        ok = write_file(diag, path("build.sh"), e.build_script(Script::Sh, exe_main, unity),
+        ok = write_file(diag, path("build.sh"), e.build_script(Script::Sh, exe_main, unity, dir),
                         opt.quiet) && ok;
         // Its own header says `./build.sh`, which needs the x bit, and fopen
         // leaves a file at 0666 & ~umask. Executable by whoever may read it,

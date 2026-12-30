@@ -4367,11 +4367,14 @@ static void test_simulate_new()
     snprintf( top, sizeof top, "%s/Top.se", dir );
     snprintf( saved, sizeof saved, "%s/Mine.sim", dir );
     for ( const char *name : { "Mine.sim", "Mine.settings", "Top.settings", "Top.sim" } ) { char p[1200]; snprintf( p, sizeof p, "%s/%s", dir, name ); remove( p ); }
-    // With a library of the system's, and a name for its own compiler line.
-    char package[1200];
+    // With a library of the system's, a name for its own compiler line, and a folder of headers, which is found from the root.
+    char package[1200], headers[1200];
+    snprintf( headers, sizeof headers, "%s/own headers", g_tmp );
+    os_make_dir( headers );
+    write_text( str_fmt( ui_arena(), "%s/trouble.hpp", headers ).p, "inline double as_is(double x) { return x; }\n" );
     snprintf( package, sizeof package, "%s/package.se", dir );
-    write_text( package, "package trouble;\n\nbuild {\n    link \"winmm\" when windows;\n    link \"m\" when linux;\n    define \"TROUBLE_DT=0.001\";\n}\n\ndeclarations {\n    #ifdef _WIN32\n    extern \"C\" __declspec(dllimport) unsigned long __stdcall timeGetTime();\n    #else\n    #include <math.h>\n    inline unsigned long timeGetTime() { volatile double x = 4; return (unsigned long)cbrt(x) + 1; }\n    #endif\n}\n" );
-    write_text( leaf, "package trouble;\n\nnode Bad {\n    settings { gain: double(-) = 1; mode: double(-) = 0; }\n    outputs { y: double(-); }\n    states { discrete x: double(-) = 0; }\n    output() { out.y = state.x; }\n    next() {\n        next.x = state.x + (timeGetTime() == 1 ? 0 : param.gain) * TROUBLE_DT;\n"
+    write_text( package, "package trouble;\n\nbuild {\n    link \"winmm\" when windows;\n    link \"m\" when linux;\n    define \"TROUBLE_DT=0.001\";\n    include_dir \"own headers\";\n}\n\ndeclarations {\n    #include \"trouble.hpp\"\n    #ifdef _WIN32\n    extern \"C\" __declspec(dllimport) unsigned long __stdcall timeGetTime();\n    #else\n    #include <math.h>\n    inline unsigned long timeGetTime() { volatile double x = 4; return (unsigned long)cbrt(x) + 1; }\n    #endif\n}\n" );
+    write_text( leaf, "package trouble;\n\nnode Bad {\n    settings { gain: double(-) = 1; mode: double(-) = 0; }\n    outputs { y: double(-); }\n    states { discrete x: double(-) = 0; }\n    output() { out.y = state.x; }\n    next() {\n        next.x = state.x + (timeGetTime() == 1 ? 0 : param.gain) * as_is(TROUBLE_DT);\n"
                       "        if (param.mode == 1 && state.x > 0.5) { volatile int *p = nullptr; *p = 1; }\n        if (param.mode == 2 && state.x > 0.5) sim.abort(\"enough\");\n        if (param.mode == 3) for (volatile int i = 0;; i = i + 1) {}\n    }\n}\n" );
     write_text( top, "package trouble;\n\nnode Top {\n    outputs { y: double(-); }\n    structure {\n        node b: Bad {};\n        b.y --> self.y;\n    }\n}\n" );
     doc_open( top, true );

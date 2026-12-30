@@ -712,7 +712,7 @@ void *os_compiler()
 Str os_build_command( Arena *a, void *compiler, const char *flags, const Array<Str>& links, const char *out )
 {
     Str libs = str( "" );
-    for ( int i = 0; i < links.count; ++i ) libs = str_fmt( a, "%s -l%s", libs.p, links[i].p );
+    for ( int i = 0; i < links.count; ++i ) libs = str_fmt( a, "%s %s", libs.p, links[i].p );
     const char *cxx = (const char *)compiler;
     // The two at the same time. The flags are those of a generated build.sh, but for the last bit of speed.
     const Str each = str_fmt( a, "%s -std=c++20 -O1 -DNDEBUG -fPIC -fvisibility=hidden -DSE_BUILD_DLL %s", cxx, flags );

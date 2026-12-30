@@ -312,8 +312,8 @@ for cxx in $compilers; do
         echo "$out"
         good=$(echo "$out" | grep -c '^ok   ')
         pass=$((pass + good))
-        [ "$good" = 9 ] || fail=$((fail + 1))
-        [ "$(echo "$out" | grep -c '^ok   \|^FAIL ')" = 9 ] || echo "FAIL linux $cxx : tests/emit/python_test.py did not report all 9"
+        [ "$good" = 10 ] || fail=$((fail + 1))
+        [ "$(echo "$out" | grep -c '^ok   \|^FAIL ')" = 10 ] || echo "FAIL linux $cxx : tests/emit/python_test.py did not report all 10"
     fi
 
     # se.net over loopback: tests/emit/udp_host.cpp includes UdpLoop.cpp.

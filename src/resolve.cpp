@@ -4,6 +4,7 @@
 #include "resolve.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <set>
 
 #include "dump.hpp"
@@ -276,8 +277,8 @@ FileInfo* Resolver::load_file(const std::string& pkg, const std::string& name,
     by_file_key_[key] = raw;
 
     bind_imports(*raw);
-    collect_build(raw->ast->build);
-    for (const ast::NodeDef& def : raw->ast->nodes) collect_build(def.build);
+    collect_build(raw->ast->build, path, rel);
+    for (const ast::NodeDef& def : raw->ast->nodes) collect_build(def.build, path, rel);
     load_package_manifest(pkg);
     return raw;
 }
@@ -307,7 +308,7 @@ void Resolver::load_package_manifest(const std::string& pkg) {
     file->ast = parser.parse_model_file();
     file->package = file->ast->package.str();
     file->public_name = "package";
-    collect_build(file->ast->build);
+    collect_build(file->ast->build, path, rel);
     program_.files.push_back(std::move(file));
 }
 
@@ -350,8 +351,47 @@ bool Resolver::bind_imports(FileInfo& file) {
     return ok;
 }
 
-void Resolver::collect_build(const std::vector<ast::BuildStmt>& stmts) {
-    for (const ast::BuildStmt& s : stmts) {
+bool link_is_file(const std::string& argument) {
+    return argument.find_first_of("/\\") != std::string::npos;
+}
+
+std::string link_argument(const std::string& argument, bool windows) {
+    if (!link_is_file(argument)) return windows ? argument + ".lib" : "-l" + argument;
+    if (!windows) return argument;
+    std::string s = argument;           // to link.exe a leading `/` is an option
+    for (char& c : s)
+        if (c == '/') c = '\\';
+    std::string end = s.size() > 4 ? s.substr(s.size() - 4) : "";
+    for (char& c : end) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return end == ".lib" ? s : s + ".lib";
+}
+
+// §12.1 — a path in a `build` block starts at the root that its file is in. It
+// is made absolute here, where that root is still known. One that is absolute on
+// either platform stays, since a declaration may be `when` the other one.
+static std::string from_root(const std::string& argument, const std::string& path,
+                             const std::string& rel) {
+    namespace fs = std::filesystem;
+    if (argument.empty() || argument[0] == '/' || argument[0] == '\\' ||
+        (argument.size() > 1 && argument[1] == ':'))
+        return argument;
+    std::string asked = argument;
+    for (char& c : asked)
+        if (c == '\\') c = '/';
+    std::error_code ec;
+    const fs::path root = fs::u8path(path.substr(0, path.size() - rel.size()));
+    const fs::path full = fs::absolute(root.empty() ? fs::path(".") : root, ec);
+    if (ec) return argument;
+    std::string s = (full / fs::u8path(asked)).lexically_normal().generic_u8string();
+    while (s.size() > 3 && s.back() == '/') s.pop_back();
+    return s;
+}
+
+void Resolver::collect_build(const std::vector<ast::BuildStmt>& stmts, const std::string& path,
+                             const std::string& rel) {
+    for (ast::BuildStmt s : stmts) {
+        if (s.primitive == "include_dir" || (s.primitive == "link" && link_is_file(s.argument)))
+            s.argument = from_root(s.argument, path, rel);
         bool dup = false;
         for (const ast::BuildStmt& have : program_.build) {
             if (have.primitive == s.primitive && have.argument == s.argument &&

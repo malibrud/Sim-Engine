@@ -564,7 +564,7 @@ const char *os_compiler_missing() { return "To run a model the composer needs a 
 Str os_build_command( Arena *a, void *, const char *flags, const Array<Str>& links, const char *out )
 {
     Str libs = str( "" );
-    for ( int i = 0; i < links.count; ++i ) libs = str_fmt( a, "%s %s.lib", libs.p, links[i].p );
+    for ( int i = 0; i < links.count; ++i ) libs = str_fmt( a, "%s %s", libs.p, links[i].p );
     // /O1: a third of the time of a run without it, for half a second more here.
     return str_fmt( a, "cmd /d /s /c \"cl /nologo /std:c++20 /EHsc /permissive- /utf-8 /MD /O1 /MP /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /LD /DSE_BUILD_DLL%s model.cpp model_c.cpp /Fe:%s /link /INCREMENTAL:NO%s\"", flags, out, libs.p );
 }
