@@ -361,7 +361,8 @@ done, and Save writes those that have changed, with their comments as they were.
 
 After the first run, another value runs it again at once, as does another duration or curve. Anything
 that needs the compiler waits for Run: blocks, wires, the step, the solver, and settings that decide the
-size of something. The curves are dimmed until then.
+size of something. The curves are dimmed until then. A header in one of a node's `include_dir` folders, or
+a library file it links, counts too: Run builds the model again when one has changed.
 
 *Stop* ends a run, *Pause* holds it where it is and *Continue* goes on. *Step* goes on by one row of the
 curves; with nothing running, it begins a run that waits at the start. A setting can't change in the

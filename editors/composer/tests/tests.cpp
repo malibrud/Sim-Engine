@@ -4368,10 +4368,11 @@ static void test_simulate_new()
     snprintf( saved, sizeof saved, "%s/Mine.sim", dir );
     for ( const char *name : { "Mine.sim", "Mine.settings", "Top.settings", "Top.sim" } ) { char p[1200]; snprintf( p, sizeof p, "%s/%s", dir, name ); remove( p ); }
     // With a library of the system's, a name for its own compiler line, and a folder of headers, which is found from the root.
-    char package[1200], headers[1200];
+    char package[1200], headers[1200], header[1300];
     snprintf( headers, sizeof headers, "%s/own headers", g_tmp );
+    snprintf( header, sizeof header, "%s/trouble.hpp", headers );
     os_make_dir( headers );
-    write_text( str_fmt( ui_arena(), "%s/trouble.hpp", headers ).p, "inline double as_is(double x) { return x; }\n" );
+    write_text( header, "inline double as_is(double x) { return x; }\n" );
     snprintf( package, sizeof package, "%s/package.se", dir );
     write_text( package, "package trouble;\n\nbuild {\n    link \"winmm\" when windows;\n    link \"m\" when linux;\n    define \"TROUBLE_DT=0.001\";\n    include_dir \"own headers\";\n}\n\ndeclarations {\n    #include \"trouble.hpp\"\n    #ifdef _WIN32\n    extern \"C\" __declspec(dllimport) unsigned long __stdcall timeGetTime();\n    #else\n    #include <math.h>\n    inline unsigned long timeGetTime() { volatile double x = 4; return (unsigned long)cbrt(x) + 1; }\n    #endif\n}\n" );
     write_text( leaf, "package trouble;\n\nnode Bad {\n    settings { gain: double(-) = 1; mode: double(-) = 0; }\n    outputs { y: double(-); }\n    states { discrete x: double(-) = 0; }\n    output() { out.y = state.x; }\n    next() {\n        next.x = state.x + (timeGetTime() == 1 ? 0 : param.gain) * as_is(TROUBLE_DT);\n"
@@ -4391,6 +4392,19 @@ static void test_simulate_new()
     CHECK( sim_set( str( "b.gain" ), "2" ), "a value, in a settings file of its own" );
     wait_run();
     CHECK( g_sim.settings && g_sim.view.values.count == 1 && fabs( highest( g_sim.data->paths[0].p ) - 20 ) < 0.01, "highest %g", highest( g_sim.data->paths[0].p ) );
+
+    // A header of its own is edited, which no file of the model shows. The same Run again builds nothing.
+    const int builds = g_run.number;
+    press_with( MOD_CTRL, 'R' );
+    wait_run();
+    CHECK( g_run.number == builds, "nothing changed, and it was built again" );
+    write_text( header, "inline double as_is(double x) { return 3 * x; }\n" );
+    press_with( MOD_CTRL, 'R' );
+    wait_run();
+    CHECK( g_run.number == builds + 1 && fabs( highest( g_sim.data->paths[0].p ) - 60 ) < 0.03, "an edited header: %d builds, highest %g", g_run.number - builds, highest( g_sim.data->paths[0].p ) );
+    write_text( header, "inline double as_is(double x) { return x; }\n" );
+    press_with( MOD_CTRL, 'R' );        // it is code, so a value alone would wait for Run
+    wait_run();
 
     // It crashes, stops itself, and never ends: the composer goes on.
     CHECK( sim_set( str( "b.mode" ), "1" ), "a crash" );

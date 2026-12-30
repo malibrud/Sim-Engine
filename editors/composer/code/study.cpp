@@ -459,6 +459,33 @@ static string state_text( const se::StateSlot& s )
 static string enum_name( const se::EnumInfo *e ) { return e->fq.substr( e->fq.rfind( '.' ) + 1 ); }
 static string join( const string& a, const string& b ) { return a.empty() ? b : a + "." + b; }
 
+// The C++ that a model brings along and that no `.se` file shows: what is in its folders of headers,
+// and the library files it links. Another size or time of any of them is another program.
+static u64 own_files( const se::Model& m )
+{
+    u64 all = 0;
+    int seen = 0;
+    auto add = [&]( const fs::directory_entry& e )
+    {
+        std::error_code ec;
+        const string s = e.path().generic_u8string() + " " + std::to_string( e.file_size( ec ) ) + " " + std::to_string( e.last_write_time( ec ).time_since_epoch().count() );
+        all += hash_bytes( s.data(), s.size() );        // a sum, as the order they come in is the system's
+    };
+    for ( const se::ast::BuildStmt& b : m.program->build )
+    {
+        std::error_code ec;
+        if ( !b.when.empty() && b.when != OS_PLATFORM ) continue;
+        if ( b.primitive == "link" && se::link_is_file( b.argument ) ) add( fs::directory_entry( fs::u8path( se::link_argument( b.argument, string( OS_PLATFORM ) == "windows" ) ), ec ) );
+        if ( b.primitive != "include_dir" ) continue;
+        for ( fs::recursive_directory_iterator it( fs::u8path( b.argument ), fs::directory_options::skip_permission_denied, ec ), end; !ec && it != end && ++seen < 20000; it.increment( ec ) )
+        {
+            std::error_code is;
+            if ( it->is_regular_file( is ) ) add( *it );
+        }
+    }
+    return all;
+}
+
 // Everything about it that the panel shows, and what tells one program from another.
 static void describe( const Whole& w, const Whole& plain, SimCheck *out )
 {
@@ -518,6 +545,7 @@ static void describe( const Whole& w, const Whole& plain, SimCheck *out )
         if ( !c.array && !c.sig.text && c.sig.label.empty() ) push( a, &out->channels, SimChannel{ put( a, c.path ), put( a, c.sig.enm ? enum_name( c.sig.enm ) : c.sig.unit.str() ) } );
     if ( m.inputs.file.empty() )
         for ( const se::BoundaryIn& b : m.boundary_in ) push( a, &out->notes, put( a, "Nothing drives the input " + b.path + ", so it stays at 0." ) );
+    fixed += std::to_string( own_files( m ) );
     std::vector<string> files;
     for ( const std::unique_ptr<se::FileInfo>& f : m.program->files ) if ( f->src && f->ast ) files.push_back( f->path + "\n" + essence( *f ) );
     std::sort( files.begin(), files.end() );
