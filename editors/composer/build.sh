@@ -49,7 +49,7 @@ echo "build: $out/$exe"
 if [ "$target" = test ]; then
     # The model and the parts with the mouse, at the same time.
     root=$(cd ../.. && pwd)
-    parts='model program editing wiring blocks groups edge simulate'
+    parts='model program editing wiring blocks groups edge simulate export'
     pids=
     for part in $parts; do "$out/$exe" "$root" "$part" >"$out/$part.log" 2>&1 & pids="$pids $!"; done
     # The file dialogs with a desktop made up for them.

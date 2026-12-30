@@ -79,6 +79,7 @@ which is compiled only when something in `src/` has changed. Each file includes 
 | `os_win32.cpp`, `os_linux.cpp` | the window, its input, files and other programs, behind `os.h` |
 | `roots.cpp` | the folders nodes are looked for in, from `se.roots` or `se.frozen` |
 | `project.cpp` | the page for a new project |
+| `export.cpp` | the page for an export, and the thread that builds it |
 | `freeze.cpp` | freezing a project, with the code of `sec` that does it |
 | `portal_linux.cpp` | the desktop's file dialog, over D-Bus |
 | `render_d3d11.cpp`, `render_gl.cpp` | the two shapes everything is drawn with, behind `render.h` |
@@ -142,6 +143,23 @@ example that runs or from nothing. For `Cart` it makes a folder
 and opens the model. The libraries and the location are offered again the next time. Nothing that is there is
 written over: a folder with something in it is refused, and so is a name that the language keeps for itself or that a library
 has a package of.
+
+## Exporting a model
+
+*Export* makes the open simulation into something to use without the composer. Tick what is wanted:
+
+| | Windows | Linux | |
+|---|---|---|---|
+| Program | `Cart.exe` | `Cart` | runs by itself, writing its recording; with `--pipe`, another program runs it over standard input and output |
+| DLL, or shared library | `Cart.dll`, `Cart_dll.lib`, `se_sim.h` | `libCart.so`, `se_sim.h` | for C, C#, Python, LabVIEW and anything else that calls C |
+| Static library | `Cart.lib`, `Cart.hpp`, `se_sim.h` | `libCart.a`, `Cart.hpp`, `se_sim.h` | to link into a C++ or C program |
+
+They go in the folder `export` beside the simulation unless another is picked, and replace what an earlier export left there.
+What is on the screen is what is exported, saved or not, with the values from the settings file built in. The program takes the
+same options as one that `sec` made (`Cart --help`).
+
+The program and the DLL bring the C++ runtime with them, so they start on a computer that has no compiler. On Windows the
+static library is built with `/MD`, and so is a program that links it by default.
 
 ## Starting a new composite
 

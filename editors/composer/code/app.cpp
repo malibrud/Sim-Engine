@@ -99,6 +99,24 @@ struct ProjectState
 };
 static ProjectState g_project;
 
+// The page for an export, and the export that is going on; export.cpp has the rest.
+enum { EXPORT_KINDS = 3 };              // a program, a DLL, a static library
+struct ExportJob;
+struct ExportState
+{
+    bool open, busy;
+    bool kinds[EXPORT_KINDS];           // remembered
+    char of[1024], where[1024];         // the simulation that `where` was offered for
+    char why[2400];
+    volatile int  at;                   // which is being built; below 0: none yet
+    volatile bool stop;
+    ExportJob *volatile done;           // handed over by the thread
+    Arena arena;
+    Array<Str> made;                    // the files, and where they went
+    char to[1024], inputs[1024];        // `inputs`: a file that the model will want
+};
+static ExportState g_export;
+
 // No file was picked: it was cancelled, or there was no dialog to pick one in.
 static bool dialog_refused()
 {
@@ -183,6 +201,7 @@ static void state_save()
     int n = snprintf( text, sizeof text, "theme %s\nwires %d\ngrid %d\nhints %d\nlibrary %d\nrealtime %d\nsides %g %g %g\n", a->theme_name, g_canvas.wire_style,
                       g_canvas.grid_style, g_canvas.hints, a->show_library, g_run.paced, a->side_size[0], a->side_size[1], a->side_size[2] );
     for ( int i = 0; i < PANEL_COUNT; ++i ) n += snprintf( text + n, sizeof text - n, "panel %d %d %d\n", i, a->panels[i].side, a->panels[i].open );
+    n += snprintf( text + n, sizeof text - n, "export %d\n", (int)g_export.kinds[0] + 2 * g_export.kinds[1] + 4 * g_export.kinds[2] );
     if ( g_project.where[0] ) n += snprintf( text + n, sizeof text - n, "projects %s\n", g_project.where );
     for ( int i = 0; i < g_project.lib_count; ++i ) n += snprintf( text + n, sizeof text - n, "nodes %d %s\n", g_project.libs[i].on, g_project.libs[i].dir );
     state_path( path, sizeof path );
@@ -208,6 +227,7 @@ static void state_load()
         if ( sscanf( p, "grid %d", &i ) == 1 )  g_canvas.grid_style = clamp_of( i, 0, GRID_STYLES - 1 );
         if ( sscanf( p, "hints %d", &i ) == 1 ) g_canvas.hints = i != 0;
         if ( sscanf( p, "library %d", &i ) == 1 ) a->show_library = i != 0;
+        if ( sscanf( p, "export %d", &i ) == 1 ) for ( int k = 0; k < EXPORT_KINDS; ++k ) g_export.kinds[k] = i >> k & 1;
         if ( sscanf( p, "realtime %d", &i ) == 1 ) g_run.paced = i != 0;
         if ( sscanf( p, "sides %f %f %f", f, f + 1, f + 2 ) == 3 ) for ( int k = 0; k < 3; ++k ) a->side_size[k] = clamp_of( f[k], 120.f, 900.f );
         if ( sscanf( p, "panel %d %d %d", &i, &x, &y ) == 3 && i >= 0 && i < PANEL_COUNT ) { a->panels[i].side = (Side)clamp_of( x, 0, SIDE_COUNT - 1 ); a->panels[i].open = y != 0; }
@@ -1910,6 +1930,7 @@ static void details_of( float width )
 }
 #include "sim_panel.cpp"
 #include "project.cpp"
+#include "export.cpp"
 
 typedef void PanelFn( float width );
 static PanelFn *const PANEL_FN[PANEL_COUNT] = { browser_panel, details_of, log_panel, sim_panel };
@@ -2033,6 +2054,8 @@ static void toolbar()
     ui_space( S( 10 ) );
     run_button();
     ui_fill();
+    if ( ui_button( "Export", "The model as a program, a DLL or a static library", false, can_export() && !g_project.open ) ) export_begin();
+    ui_space( S( 10 ) );
     if ( ui_button( "Fit", "F: the whole drawing. With a selection, Z zooms to it" ) && a->doc ) canvas_frame_rect( a->doc->bounds, 1.5f, false, S( 60 ) );
     if ( ui_button( WIRE_NAMES[g_canvas.wire_style], "W: rounded, curved, square" ) ) { g_canvas.wire_style = ( g_canvas.wire_style + 1 ) % WIRE_STYLES; state_save(); }
     if ( ui_button( GRID_NAMES[g_canvas.grid_style], "G: dots, lines, off" ) ) { g_canvas.grid_style = ( g_canvas.grid_style + 1 ) % GRID_STYLES; state_save(); }
@@ -2152,7 +2175,7 @@ static void hotkeys()
         if ( e->kind == EV_CLOSE ) close_program();
         if ( e->kind == EV_BACK ) go_back();
         if ( e->kind == EV_DROP_FILE ) doc_open( e->path, true );
-        if ( e->kind == EV_TEXT && e->text == ' ' && !g_ui.focus && !g_project.open && !( e->mods & MOD_CTRL ) && !canvas_busy() && !a->holding && a->doc && can_add() )
+        if ( e->kind == EV_TEXT && e->text == ' ' && !g_ui.focus && !g_project.open && !g_export.open && !( e->mods & MOD_CTRL ) && !canvas_busy() && !a->holding && a->doc && can_add() )
         {
             e->text = 0xffff;                       // not into the field that this opens
             open_find();
@@ -2173,7 +2196,7 @@ static void hotkeys()
             if ( e->key == 'F' ) { a->panels[PANEL_BROWSER].open = true; g_ui.focus = ui_key( "filter" ); g_ui.caret = 1000; }
             continue;
         }
-        if ( g_ui.focus || g_project.open ) continue;
+        if ( g_ui.focus || g_project.open || g_export.open ) continue;
         switch ( e->key )
         {
             case 'F': if ( a->doc ) canvas_frame_rect( a->doc->bounds, 1.5f, false, S( 60 ) ); break;
@@ -2262,6 +2285,7 @@ static void app_frame()
         }
     }
     project_page( canvas );
+    export_page( canvas );
     dock( SIDE_BOTTOM );
     ui_pop();
     dock( SIDE_RIGHT );

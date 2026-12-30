@@ -135,20 +135,24 @@ static void sim_new()
     sim_use( file_new( path, d->untitled && a->file ? a->file->beside.p : dir, text ) );
     a->inside[0] = 0;
 }
-// Run what is open. With no simulation open it is the one there is of this composite, or a new one.
-static void sim_run( double until = INFINITY )
+// With no simulation open, opens the one there is of this composite, or a new one. False: there are more.
+static bool sim_ready()
 {
-    run_until( until );
     App *a = &g_app;
     show_sim_panel();
     if ( !g_sim.file && a->doc )
     {
         const Array<Str>& sims = sims_here();
-        if ( sims.count > 1 ) { snprintf( a->notice, sizeof a->notice, "%s has %d simulations. Pick one in the Simulate panel.", a->doc->name.p, sims.count ); return; }
+        if ( sims.count > 1 ) { snprintf( a->notice, sizeof a->notice, "%s has %d simulations. Pick one in the Simulate panel.", a->doc->name.p, sims.count ); return false; }
         if ( sims.count ) sim_open( str_copy( ui_arena(), sims[0].p, sims[0].n ).p, false );
         else sim_new();
     }
-    g_sim.run_due = g_sim.file != nullptr;
+    return g_sim.file != nullptr;
+}
+static void sim_run( double until = INFINITY )
+{
+    run_until( until );
+    if ( sim_ready() ) g_sim.run_due = true;
 }
 
 // ─── Every frame ─────────────────────────────────────────────────────────────
@@ -217,8 +221,9 @@ static void sim_update()
 }
 static void sim_quit()
 {
-    g_run.quit = g_run.drop = g_run.stop = true;
-    for ( double end = os_time() + 5; g_run.busy && os_time() < end; ) os_sleep( 0.01 );
+    g_run.quit = g_run.drop = g_run.stop = g_export.stop = true;
+    for ( double end = os_time() + 5; ( g_run.busy || ( g_export.busy && !g_export.done ) ) && os_time() < end; ) os_sleep( 0.01 );
+    if ( !g_run.dir[0] && g_export.of[0] ) os_temp_dir( g_run.dir, sizeof g_run.dir );     // an export has one too
     if ( g_run.dir[0] ) os_temp_clean( g_run.dir );
 }
 static void sim_watch()

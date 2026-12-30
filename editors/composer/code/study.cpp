@@ -593,6 +593,31 @@ static SimCheck *sim_check( const char *path, const char *stdlib, Array<WorkText
     }
     return out;
 }
+// Its whole program in the folder `dir`, with a main and the scripts that build it, as `sec --emit`
+// writes them. `inputs`: the file it will read, if there is one.
+static bool sim_write( const char *path, const char *stdlib, Array<WorkText> list, const char *dir, std::string *name, std::string *inputs, std::string *why, std::string *log )
+{
+    using namespace study;
+    const Copies copies = { list };
+    string text;
+    if ( !copies.get( path, text ) ) { *why = "The simulation can't be read."; return false; }
+    Whole w( path, text, stdlib, copies, false );
+    se::EmitOptions opt;
+    opt.out_dir = dir;
+    opt.topology_html = opt.topology_mermaid = false;
+    opt.quiet = true;
+    const bool ok = w.ok && se::emit( w.diag, w.model, opt );
+    *log = w.log.str();
+    if ( !ok )
+    {
+        const std::vector<string> problems = problems_of( *log );
+        *why = !problems.empty() ? problems[0] : w.ok ? string( "Can't write to " ) + dir : "It can't be put together. The Log says why.";
+        return false;
+    }
+    *name = w.model.name;
+    *inputs = w.model.inputs.file;
+    return true;
+}
 static void check_free( SimCheck *c ) { if ( c ) { arena_free( &c->arena ); free( c ); } }
 
 // The simulations below a folder that run the node `root`.

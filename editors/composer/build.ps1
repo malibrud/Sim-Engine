@@ -48,7 +48,7 @@ try {
     if ( $Target -eq 'test' ) {
         # The model and the parts with the mouse, at the same time.
         $root = ( Resolve-Path "$PSScriptRoot\..\.." ).Path
-        $parts = foreach ( $part in 'program', 'editing', 'wiring', 'blocks', 'groups', 'edge', 'simulate' ) {
+        $parts = foreach ( $part in 'program', 'editing', 'wiring', 'blocks', 'groups', 'edge', 'simulate', 'export' ) {
             $p = Start-Process ".\build\$exe.exe" "`"$root`"", $part -NoNewWindow -PassThru -RedirectStandardOutput "build\$part.log"
             $null = $p.Handle       # or its exit code is not kept
             @{ name = $part; process = $p }

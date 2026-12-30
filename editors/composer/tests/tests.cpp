@@ -4590,6 +4590,106 @@ static void test_dialogs()
 }
 #endif
 
+static Str tell_quit( void *user ) { int *told = (int *)user; return ( *told )++ ? Str{} : str( "{\"cmd\":\"start\"}\n{\"cmd\":\"step\",\"to\":2}\n{\"cmd\":\"quit\"}\n" ); }
+static void test_export()
+{
+    ExportState *x = &g_export;
+    namespace fs = std::filesystem;
+    char to[1100], path[1400];
+    std::error_code ec;
+    snprintf( to, sizeof to, "%s/out", g_tmp );
+    fs::remove_all( fs::u8path( to ), ec );             // of the last run
+    auto press = [&]( const char *row, const char *label ) { settle(); click( box_at( ui_key( label, ui_key( row ) ) ) ); };
+    auto kind = [&]( int k ) { settle(); click( box_at( ui_key( export_kinds[k].id, ui_key( "export kinds" ) ) ) ); };
+    auto wait = [&] { for ( double end = os_time() + 120; x->busy && os_time() < end; ) { app_frame(); os_sleep( 0.005 ); } CHECK( !x->busy, "it ends" ); settle(); };
+    auto there = [&]( const std::string& f ) { snprintf( path, sizeof path, "%s/%s", to, f.c_str() ); return os_file_stamp( path ) != 0; };
+    auto run = [&]( const std::string& command, TellFn *tell )
+    {
+        Gather said = {};
+        int told = 0;
+        // What it is told and where what it says goes share one pointer, so only one of them at a time.
+        static Gather *into; into = &said;
+        const int code = os_run( command.c_str(), to, os_compiler(), nullptr, []( void *, const char *p, int n ) { gather( into, p, n ); }, &told, tell );
+        push( &said.arena, &said.all, (char)0 );
+        const std::string all = said.all.v;
+        arena_free( &said.arena );
+        return std::make_pair( code, all );
+    };
+
+    snprintf( path, sizeof path, "%s/examples/drivetrain/Corner.se", g_repo );
+    doc_open( path, false );
+    wait_doc();
+    press( "toolbar", "Export" );
+    CHECK( x->open && g_sim.file && strstr( x->where, "/examples/drivetrain/export" ), "open, with its simulation: %s", x->where );
+    CHECK( x->kinds[0] && !x->kinds[1] && !x->kinds[2], "a program to begin with" );
+    picture( "export" );
+    snprintf( x->where, sizeof x->where, "out" );
+    press( "export buttons", "Export" );
+    CHECK( !x->busy && strstr( x->why, "a whole path" ), "%s", x->why );
+    snprintf( g_os.fake_save, sizeof g_os.fake_save, "%s", to );
+    press( "export where row", "Browse" );
+    CHECK( tidy_dir( x->where ) == tidy_dir( to ), "%s", x->where );
+    kind( 1 );
+    kind( 2 );
+    // As it is on the screen, not as it was saved.
+    CHECK( sim_set_entry( "duration", "2 s" ) && file_dirty( g_sim.file ), "changed" );
+    press( "export buttons", "Export" );
+    CHECK( x->busy, "%s", x->why );
+    for ( double end = os_time() + 60; x->busy && x->at < 0 && os_time() < end; ) { app_frame(); os_sleep( 0.005 ); }
+    picture( "export-building" );
+    wait();
+    CHECK( !x->why[0], "%s", x->why );
+    picture( "export-done" );
+    for ( int k = 0; k < EXPORT_KINDS; ++k ) for ( const ExportFile& f : export_files( k, "Drivetrain" ) ) CHECK( there( f.name ), "%s", f.name.c_str() );
+    int files = 0;
+    for ( const auto& f : fs::directory_iterator( fs::u8path( to ), ec ) ) { (void)f; ++files; }
+    CHECK( files == x->made.count, "and nothing else: %d", files );
+    press( "export buttons", "Show folder" );
+    CHECK( tidy_dir( g_os.edited ) == tidy_dir( to ), "%s", g_os.edited );
+
+    // Each of them, used.
+    snprintf( path, sizeof path, "%s/%s", to, export_files( 0, "Drivetrain" )[0].name.c_str() );
+    const std::string exe = os_quoted( ui_arena(), path ).p;
+    CHECK( strstr( run( exe + " --dump-settings", nullptr ).second.c_str(), "sim.duration = 2 (s)" ), "the value that was not saved" );
+    const auto piped = run( exe + " --pipe", tell_quit );
+    CHECK( piped.first == 0 && strstr( piped.second.c_str(), "\"hello\"" ) && strstr( piped.second.c_str(), "\"done\":true" ), "%d %s", piped.first, piped.second.c_str() );
+    snprintf( path, sizeof path, "%s/%s", to, export_files( 1, "Drivetrain" )[0].name.c_str() );
+    void *lib = os_library( path );
+    const char *( *model_name )() = lib ? ( const char *( * )() )os_symbol( lib, "se_model_name" ) : nullptr;
+    CHECK( model_name && !strcmp( model_name(), "Drivetrain" ), "the library loads" );
+    snprintf( path, sizeof path, "%s/host.cpp", to );
+    write_text( path, "#include \"Drivetrain.hpp\"\nint main() { drivetrain::Sim s; if ( !s.init() ) return 1; while ( !s.done() ) s.tick(); return s.finish(); }\n" );
+#ifdef _WIN32
+    const auto linked = run( "cmd /d /s /c \"cl /nologo /std:c++20 /EHsc /MD host.cpp Drivetrain.lib /Fe:host.exe && .\\host.exe\"", nullptr );
+#else
+    const auto linked = run( std::string( (const char *)os_compiler() ) + " -std=c++20 host.cpp libDrivetrain.a -o host && ./host", nullptr );
+#endif
+    CHECK( linked.first == 0, "%s", linked.second.c_str() );
+
+    // Stopped, and one that does not build.
+    kind( 1 );
+    kind( 2 );
+    press( "export buttons", "Export" );
+    for ( double end = os_time() + 60; x->busy && x->at < 0 && os_time() < end; ) { app_frame(); os_sleep( 0.005 ); }
+    app_frame();
+    click( box_at( ui_key( "Stop", ui_key( "export buttons" ) ) ) );
+    wait();
+    CHECK( x->open && !strcmp( x->why, "Stopped." ) && !x->made.count, "%s", x->why );
+    const Str good = g_sim.file->text;
+    g_sim.file->text = str_fmt( &g_sim.file->arena, "%s\nnonsense", good.p );
+    settle();
+    press( "export buttons", "Export" );
+    wait();
+    CHECK( x->why[0] && !x->made.count, "refused" );
+    picture( "export-refused" );
+    g_sim.file->text = good;
+    press_key( KEY_ESC );
+    CHECK( !x->open, "Esc closes it" );
+    snprintf( path, sizeof path, "%s/stdlib/se/sig/ct/SecondOrderLowpass.se", g_repo );
+    doc_open( path, false );
+    wait_doc();
+    CHECK( !can_export(), "not a node of the library" );
+}
 int main( int argc, char **argv )
 {
     if ( argc == 3 && !strcmp( argv[1], "--run-model" ) ) return run_model( argv[2] );
@@ -4654,6 +4754,7 @@ int main( int argc, char **argv )
     if ( runs( "groups" ) )  { RUN( test_groups ); RUN( test_drops ); }
     if ( runs( "edge" ) )    { RUN( test_edge ); RUN( test_slots ); RUN( test_values ); }
     if ( runs( "simulate" ) ) { RUN( test_sim_check ); RUN( test_simulate ); RUN( test_simulate_new ); RUN( test_project ); sim_quit(); }
+    if ( runs( "export" ) )  { RUN( test_export ); sim_quit(); }
 #ifndef _WIN32
     if ( !strcmp( part, "dialogs" ) ) RUN( test_dialogs );      // only by name: it wants a bus of its own
 #endif
