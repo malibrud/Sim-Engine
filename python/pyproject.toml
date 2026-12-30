@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "simengine"
+description = "Run models made with sim-engine from Python"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["numpy"]
+license = { text = "MIT" }
+dynamic = ["version"]
+
+[tool.setuptools]
+packages = ["simengine"]
+
+[tool.setuptools.dynamic]
+version = { attr = "simengine._version.__version__" }

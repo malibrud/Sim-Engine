@@ -159,6 +159,8 @@ They go in the folder `export` beside the simulation unless another is picked, a
 What is on the screen is what is exported, saved or not, with the values from the settings file built in. The program takes the
 same options as one that `sec` made (`Cart --help`).
 
+From Python, the package in [python/](../../python/README.md) loads the DLL or shared library.
+
 The program and the DLL bring the C++ runtime with them, so they start on a computer that has no compiler. On Windows the
 static library is built with `/MD`, and so is a program that links it by default.
 

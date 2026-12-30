@@ -295,6 +295,27 @@ for cxx in $compilers; do
         [ "$(echo "$out" | grep -c '^ok   \|^FAIL ')" = 10 ] || echo "FAIL linux $cxx : tests/emit/fmu_test.py did not report all 10"
     fi
 
+    # The Python package (python/), against six models. It needs NumPy: the
+    # python3 on PATH, or the one of the FMU's test.
+    py=
+    for p in python3 "$fmpy"; do
+        [ -n "$py" ] || ! "$p" -c 'import numpy' 2>/dev/null || py=$p
+    done
+    if [ -z "$py" ]; then
+        echo "skip linux $cxx : tests/emit/python_test.py, no python3 with NumPy"
+    else
+        args=()
+        for p in Fmu=Fmu drivetrain=Drivetrain InDrive=InDrive Text=Text ArrSt=ArrSt IcLink=IcLink; do
+            args+=("${p#*=}=$(find_model "${p%=*}")")
+        done
+        out=$(CXX=$cxx "$py" -B "$root/tests/emit/python_test.py" "linux $cxx : tests/emit/python_test.py" "$work/$cxx/sec" "${args[@]}" 2>&1)
+        echo "$out"
+        good=$(echo "$out" | grep -c '^ok   ')
+        pass=$((pass + good))
+        [ "$good" = 9 ] || fail=$((fail + 1))
+        [ "$(echo "$out" | grep -c '^ok   \|^FAIL ')" = 9 ] || echo "FAIL linux $cxx : tests/emit/python_test.py did not report all 9"
+    fi
+
     # se.net over loopback: tests/emit/udp_host.cpp includes UdpLoop.cpp.
     t=$(find_model UdpLoop)
     if [ -z "$t" ]; then

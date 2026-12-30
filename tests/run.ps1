@@ -1455,6 +1455,43 @@ if (-not $cl) {
         }
     }
 
+    # The Python package (python/), against six of the models above. It needs
+    # NumPy: the Python on PATH, or the one of the FMU's test.
+    $py = $null
+    foreach ($p in @($(if ($python) { $python.Source }), $fmpy)) {
+        if ($py -or -not $p -or -not (Test-Path $p)) { continue }
+        & $p -c "import sys, importlib.util as u; sys.exit(0 if u.find_spec('numpy') and sys.version_info >= (3, 9) else 1)"
+        if ($LASTEXITCODE -eq 0) { $py = $p }
+    }
+    if (-not $py) {
+        Write-Host "skip tests/emit/python_test.py : no python with NumPy" -ForegroundColor DarkGray
+    } else {
+        $pyArgs = @('-B', 'tests/emit/python_test.py', 'tests/emit/python_test.py', $sec)
+        foreach ($p in @('Fmu=Fmu', 'drivetrain=Drivetrain', 'InDrive=InDrive', 'Text=Text', 'ArrSt=ArrSt', 'IcLink=IcLink')) {
+            $dir, $exeName = $p.Split('=')
+            $pyArgs += ($exeName + '=' + $emitDirs[$dir])
+        }
+        $yt = & $py @pyArgs 2>&1
+        $ytLines = 0
+        foreach ($line in $yt) {
+            $text = "$line"
+            if ($text.StartsWith('ok   ')) {
+                Write-Host $text -ForegroundColor Green
+                $script:pass++
+                $ytLines++
+            } elseif ($text.StartsWith('FAIL ')) {
+                Write-Host $text -ForegroundColor Red
+                $script:fail++
+                $ytLines++
+            }
+        }
+        if ($ytLines -ne 9) {
+            Write-Host "FAIL tests/emit/python_test.py : reported $ytLines of 9" -ForegroundColor Red
+            Write-Host ($yt | Out-String)
+            $script:fail++
+        }
+    }
+
     # `build.ps1 lib` has to produce a library a stranger can use: the headers
     # (the model's and the C interface's, SPEC 14.2, and the web monitor and pipe
     # host main.cpp includes, SPEC 14.3 and 14.4) and the .lib, and nothing else. The consumer is the emitted main.cpp,

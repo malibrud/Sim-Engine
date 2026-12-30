@@ -5,3 +5,5 @@ out/
 *.exe
 *.pdb
 *.ilk
+*.egg-info/
+__pycache__/

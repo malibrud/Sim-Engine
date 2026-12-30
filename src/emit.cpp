@@ -6425,6 +6425,11 @@ const char* se_sim_h() {
 #  define se_setting_kind         SE_NAME(se_setting_kind)
 #  define se_setting_unit         SE_NAME(se_setting_unit)
 #  define se_setting_type         SE_NAME(se_setting_type)
+#  define se_setting_doc          SE_NAME(se_setting_doc)
+#  define se_input_type           SE_NAME(se_input_type)
+#  define se_input_doc            SE_NAME(se_input_doc)
+#  define se_output_type          SE_NAME(se_output_type)
+#  define se_output_doc           SE_NAME(se_output_doc)
 #  define se_setting_structural   SE_NAME(se_setting_structural)
 #  define se_setting_linked       SE_NAME(se_setting_linked)
 #  define se_get                  SE_NAME(se_get)
@@ -6501,10 +6506,14 @@ SE_API double      se_step_seconds(void);         /* s, one tick; fixed */
 SE_API int         se_input_count(void);
 SE_API const char* se_input_name(int i);          /* "axle_torque", "cmd.gain" */
 SE_API const char* se_input_unit(int i);
+SE_API const char* se_input_type(int i);          /* double, int, bool, string, a finite type */
+SE_API const char* se_input_doc(int i);           /* its `///` comment, "" for none */
 SE_API int         se_input_index(const char* name);   /* -1 if none */
 SE_API int         se_output_count(void);
 SE_API const char* se_output_name(int i);         /* "ws.speed" */
 SE_API const char* se_output_unit(int i);
+SE_API const char* se_output_type(int i);
+SE_API const char* se_output_doc(int i);
 SE_API int         se_output_index(const char* name);  /* -1 if none */
 
 /* ---- life -------------------------------------------------------------- */
@@ -6525,6 +6534,7 @@ SE_API const char* se_setting_path(se_sim* s, int i);
 SE_API int         se_setting_kind(se_sim* s, int i);   /* 0 setting, 1 initial, 2 run */
 SE_API const char* se_setting_unit(se_sim* s, int i);   /* canonical; "-" for none */
 SE_API const char* se_setting_type(se_sim* s, int i);   /* double, int, bool, string, a finite type */
+SE_API const char* se_setting_doc(se_sim* s, int i);    /* its `///` comment, "" for none */
 SE_API int         se_setting_structural(se_sim* s, int i);
 SE_API int         se_setting_linked(se_sim* s, int i);  /* follows another; needs SE_DETACH */
 SE_API double      se_get(se_sim* s, const char* path);              /* NaN if unknown, or text */
@@ -6739,6 +6749,19 @@ std::string Emitter::c_layer() {
     o << "    return refused;\n";
     o << "}\n\n";
 
+    // The `///` comments, which an FMU's description has too (§14.5).
+    const FmiModel told = fmi_model();
+    auto doc_of = [&](const std::string& path, bool setting) {
+        for (const FmiVar& v : told.vars) {
+            const bool is = v.kind == FmiVar::Kind::Parameter || v.kind == FmiVar::Kind::Constant;
+            if (v.path != path || is != setting || v.kind == FmiVar::Kind::Channel) continue;
+            const std::string first = "Initial value";       // what is added there to a state's
+            if (v.description.rfind(first, 0) != 0 || !setting) return v.description;
+            return v.description.rfind(first + ": ", 0) == 0 ? v.description.substr(first.size() + 2) : std::string();
+        }
+        return std::string();
+    };
+
     // ── the port tables ──────────────────────────────────────────────────────
     auto table = [&](const char* name, const std::vector<CPort>& ps, const char* what) {
         if (ps.empty()) {
@@ -6750,15 +6773,35 @@ std::string Emitter::c_layer() {
         for (const CPort& p : ps) w = std::max(w, quote(p.name).size() + 1);
         o << "const Port " << name << "[] = {\n";
         for (const CPort& p : ps)
-            o << "    {" << pad(quote(p.name) + ",", w) << " " << quote(p.unit) << "},\n";
+            o << "    {" << pad(quote(p.name) + ",", w) << " " << quote(p.unit) << ", "
+              << quote(p.type.text ? "string" : p.type.enm ? p.unit : p.type.scalar) << ", "
+              << cpp_string(doc_of(p.name, false)) << "},\n";
         o << "};\n";
         o << "const int n_" << name << " = " << ps.size() << ";\n\n";
     };
     o << "// The root's ports (§14.2): declaration order, records flattened, each\n";
     o << "// with the bracket a CSV header gives it.\n";
-    o << "struct Port {\n    const char* name;\n    const char* unit;\n};\n";
+    o << "struct Port {\n    const char* name;\n    const char* unit;\n    const char* type;\n    const char* doc;   // its `///` comment\n};\n";
     table("inputs", ins, "inputs");
     table("outputs", outs, "outputs");
+
+    o << "// The settings' `///` comments, those that have one.\n";
+    o << "const char* setting_doc(const char* path) {\n";
+    o << "    static const char* const docs[][2] = {\n";
+    {
+        std::set<std::string> done;
+        for (const FmiVar& v : told.vars) {
+            if (v.kind != FmiVar::Kind::Parameter && v.kind != FmiVar::Kind::Constant) continue;
+            const std::string text = doc_of(v.path, true);
+            if (!text.empty() && done.insert(v.path).second)
+                o << "        {" << quote(v.path) << ", " << cpp_string(text) << "},\n";
+        }
+    }
+    o << "        {nullptr, \"\"},\n    };\n";
+    o << "    int i = 0;\n";
+    o << "    while (docs[i][0] && std::strcmp(docs[i][0], path)) ++i;\n";
+    o << "    return docs[i][1];\n";
+    o << "}\n\n";
 
     o << "int index_of(const Port* ports, int n, const char* name) {\n";
     o << "    for (int i = 0; name && i < n; ++i)\n";
@@ -6951,6 +6994,10 @@ std::string Emitter::c_layer() {
         o << "    return i >= 0 && i < " << q << "n_" << t << " ? " << q << t << "[i].name : \"\";\n}\n";
         o << "const char* se_" << side << "_unit(int i) {\n";
         o << "    return i >= 0 && i < " << q << "n_" << t << " ? " << q << t << "[i].unit : \"\";\n}\n";
+        for (const char* field : {"type", "doc"}) {
+            o << "const char* se_" << side << "_" << field << "(int i) {\n";
+            o << "    return i >= 0 && i < " << q << "n_" << t << " ? " << q << t << "[i]." << field << " : \"\";\n}\n";
+        }
         o << "int se_" << side << "_index(const char* name) {\n";
         o << "    return " << q << "index_of(" << q << t << ", " << q << "n_" << t << ", name);\n}\n\n";
     }
@@ -7000,6 +7047,7 @@ std::string Emitter::c_layer() {
     field("setting_kind", "settings", "int", "static_cast<int>(r->kind)", "-1");
     field("setting_unit", "settings", "const char*", "r->unit.c_str()", "\"\"");
     field("setting_type", "settings", "const char*", "r->type.c_str()", "\"\"");
+    field("setting_doc", "settings", "const char*", (q + "setting_doc(r->path.c_str())").c_str(), "\"\"");
     field("setting_structural", "settings", "int", "r->structural ? 1 : 0", "0");
     field("setting_linked", "settings", "int", "r->linked ? 1 : 0", "0");
     o << "double se_get(se_sim* s, const char* path) {\n";

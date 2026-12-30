@@ -196,7 +196,7 @@ toolchain's standard library, whole into `frozen/`, and writes `se.frozen` besid
 roots file:
 
 ```
-sec 0.3.0
+sec 0.4.0
 root .
 copy frozen/nodes
 copy frozen/stdlib
@@ -5065,6 +5065,12 @@ does. The rules below are what C adds.
     order. `n` must equal the count.
   - The root's settings have no struct here. They are paths like any other,
     reached through `se_get` and `se_set`.
+  - `se_input_type` and `se_output_type` give a port's type, as
+    `se_setting_type` does a setting's: `double`, `int`, `bool`, `string`, or
+    the name of a finite type.
+- **A `///` comment is there to read**, as `se_setting_doc`, `se_input_doc` and
+  `se_output_doc`; "" where there is none. A record's fields have the comment of
+  their port.
 - **A string port is text, in the same numbering.**
   - A text port's unit is `string`, which is how a host tells it from a
     number.
@@ -5103,6 +5109,9 @@ does. The rules below are what C adds.
     (`dt_se_create`), as FMI's prefix macro does;
   - a host that uses two models this way includes `se_sim.h` once in each of
     two source files, one per prefix.
+
+[`python/`](python/README.md) is a wrapper of this interface in Python. Like any
+other, it loads every model.
 
 ### 14.3 The web monitor
 

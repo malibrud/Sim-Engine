@@ -62,6 +62,8 @@ and the node code written directly in C++.
   pause, step, restart and set breakpoints from the browser.
 - Another program, in any language, can run a model as a process of its own and
   step it over a pipe: `--pipe`, with a [Python client](examples/pipe/se_pipe.py).
+- A [Python package](python/README.md) runs a model from its DLL or its `.sim`,
+  with NumPy arrays, named settings and steps for a controller in Python.
 - A model can be packaged as an FMU, for Simulink, OpenModelica and the other
   programs that import FMI 2.0 co-simulation.
 - A test suite of 183 cases, run by one script.
@@ -467,6 +469,16 @@ FMPy and others import as an FMI 2.0 co-simulation (§14.5). Every setting is a
 parameter there and every recordable channel can be read. It runs on the system
 it was built on; build it on the other one into the same folder and it runs on both.
 
+For Python there is a wrapper already, the package in [python/](python/README.md):
+
+```python
+import simengine
+
+car = simengine.load("examples/drivetrain/Drivetrain.sim", roots="examples")
+a = car.run(settings={"whl.radius": 0.33}, inputs={"axle_torque": 300})
+a.time, a["whl.state.omega"]            # NumPy arrays
+```
+
 A program can also run a model without loading it, as a process of its own.
 `--pipe` takes commands as lines of JSON and answers the same way (§14.4), and
 the model moves only when it is told to step. From Python, with
@@ -680,6 +692,8 @@ In rough order. Each step is decided on its own, so this list changes.
    [docs/feature-ideas.md](docs/feature-ideas.md).
 11. ~~**An FMU.** `build.ps1 fmu` packages a model for programs that import FMI
     2.0 co-simulation (§14.5).~~ Done.
+12. ~~**A Python package.** Models as something to import, with whole runs as
+    NumPy arrays or a step at a time ([python/](python/README.md)).~~ Done.
 
 ---
 

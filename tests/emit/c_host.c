@@ -111,6 +111,11 @@ typedef void* lib_handle;
     X(int, se_read_many, (se_sim*, const int*, int, double*))                  \
     X(const char*, se_read_text, (se_sim*, int))                               \
     X(void, se_stop, (se_sim*, const char*))                                   \
+    X(const char*, se_setting_doc, (se_sim*, int))                             \
+    X(const char*, se_input_type, (int))                                       \
+    X(const char*, se_input_doc, (int))                                        \
+    X(const char*, se_output_type, (int))                                      \
+    X(const char*, se_output_doc, (int))                                       \
     X(const char*, se_reason, (se_sim*))                                       \
     X(void, se_sample, (se_sim*))                                              \
     X(void, se_sync_realtime, (se_sim*))                                       \
@@ -172,6 +177,9 @@ int main(int argc, char** argv) {
               same(p_se_output_name(2), "ws.slip") && same(p_se_output_unit(2), "-") &&
               same(p_se_output_name(3), "torque_cut") && same(p_se_output_unit(3), "N*m"),
           "the outputs, a record flattened to its fields");
+    check(same(p_se_input_type(0), "double") && same(p_se_output_type(3), "double") && same(p_se_input_type(2), "") &&
+              same(p_se_input_doc(0), "") && same(p_se_output_doc(9), ""),
+          "their types and comments, and none past the ports");
     check(p_se_input_index("ground_speed") == 1 && p_se_output_index("ws.slip") == 2,
           "a port by name");
     check(p_se_input_index("nope") == -1 && p_se_output_index(NULL) == -1, "no such port");
