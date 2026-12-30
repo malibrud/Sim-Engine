@@ -5,6 +5,6 @@
 
 namespace se {
 
-constexpr const char* kVersion = "0.1.0";
+constexpr const char* kVersion = "0.2.0";
 
 }  // namespace se

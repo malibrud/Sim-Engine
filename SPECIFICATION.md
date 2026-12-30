@@ -196,7 +196,7 @@ toolchain's standard library, whole into `frozen/`, and writes `se.frozen` besid
 roots file:
 
 ```
-sec 0.1.0
+sec 0.2.0
 root .
 copy frozen/nodes
 copy frozen/stdlib
@@ -3864,16 +3864,20 @@ external build tool:
     given `--realtime SYNC`, a time that is a whole number of base steps, and
     then calls `sync_realtime()` after every `SYNC` of ticks. `run` and `test`
     pass any arguments after the script's own through to it. Given `--debug`
-    or `--monitor`, it hands the run to the web monitor (§14.3) in one line.
+    or `--monitor`, it hands the run to the web monitor (§14.3) in one line, and
+    given `--pipe`, to the program at the other end of its standard input and
+    output (§14.4).
   - `se_serve.hpp` is the web monitor, which `main.cpp` includes. Like the
     runtime it is the same text for every model; it is written beside
     `main.cpp` and only when `main.cpp` is. It uses the header alone, so a
     program of your own can include it too.
+  - `se_pipe.hpp` is the pipe host, written and included the same way. It needs
+    `se_serve.hpp` beside it.
 - **Two scripts, one set of modes.** `build.ps1` for Windows and `build.sh` for
   a POSIX shell. They differ in quoting and in how an exit code is read, and
   take the same modes: `run` (build the exe and run it as the `.sim`
   describes; the default), `exe`, `lib` (a static library of the model and its
-  C layer, plus both headers and `se_serve.hpp`, so `main.cpp` builds against
+  C layer, plus both headers, `se_serve.hpp` and `se_pipe.hpp`, so `main.cpp` builds against
   it; the library serves nothing), `dynamic` (a DLL or shared object that exports
   the C interface of §14.2 and nothing else, plus `se_sim.h`), `test` (build
   in debug, run, fail unless the exit status is 0), `clean`, and `all` (exe,
@@ -4885,6 +4889,7 @@ text from its command line:
 | `--monitor [HOST:]PORT` | run as usual, and serve the web monitor to watch it, read-only (§14.3) |
 | `--token TOKEN` | the monitor's page and socket need `?t=TOKEN` |
 | `--token-file FILE` | the token, read from the first line of `FILE` |
+| `--pipe` | let another program run the model, by JSON lines on standard input and output (§14.4) |
 
 Everything a run can be configured with therefore arrives through one list,
 applied left to right:
@@ -5237,6 +5242,115 @@ Commands up carry `cmd` and an `id` the reply echoes:
 - The token is never in settings, never dumped and never logged.
 - There is no TLS. Serving beyond a trusted network is a job for a reverse
   proxy in front of it.
+
+### 14.4 The pipe
+
+`--pipe` lets another program run the model, in any language that can start a
+program and read what it prints. The model stays a process of its own, so a
+crash in it takes nothing else down. The host is `se_pipe.hpp`, the same bytes
+for every model, over the public operations of §14.1.
+
+- **The other program keeps time.** The model moves only while a `step` is
+  carried out, and waits in between for as long as it takes. A run driven this
+  way is the same every time, however slow its driver.
+- **One JSON object a line**, in UTF-8, each way: commands on standard input,
+  answers on standard output.
+- **Every command gets exactly one `reply`**, in order. Log lines and samples
+  that belong to the command come before its reply. A driver reads up to the
+  reply before it sends more; one that writes on without reading can fill both
+  pipes, and then both sides wait.
+- **Standard output carries nothing else.** Whatever the model itself prints
+  there goes to standard error, and a model that reads standard input finds it
+  empty.
+- Every other flag still applies, and applies first. `--debug` and `--monitor`
+  are refused beside it.
+- There is no network part. `ssh host ./Car --pipe` runs a model elsewhere.
+
+#### Answers
+
+| `type` | Carries |
+|---|---|
+| `hello` | sent once, first: `protocol`, `model`, `step` in seconds, `inputs` and `outputs` (each `name`, `unit`, `type`, and for a finite type `values`), and `settings` |
+| `reply` | `ok`; the command's `id`, if it had one; `error` when `ok` is false; else what the command gives |
+| `sample` | a step asked for with `every`: `t`, `out`, `watch` |
+| `log` | `t`, `level`, `path`, `text`: a logged line. The console does not print it as well |
+
+#### Commands
+
+Each has `cmd`, and may have an `id`, a number or a string, which its reply
+repeats.
+
+| Command | Fields | |
+|---|---|---|
+| `set` | `path`, `value`, `detach` | one setting, initial condition or `sim.duration`. A number is in the setting's own unit; a string is what a settings file would say, `"340 (kg)"`. `detach` as in §13.3 |
+| `load` | `text`, `origin` | a settings source (§14), all or nothing. It reaches the recording, the log and the inputs file too |
+| `settings`, `channels`, `dump` | | the settings with their values; everything that can be watched or recorded; `text`, the recipe of §14.1 |
+| `watch` | `channels` | paths or patterns (§13.5), in place of those watched before. Their values come with every step from then on. At any time |
+| `start` | | `init()`. Its reply has `done`, and `next` |
+| `step` | `n` or `to`, `every`, `in` | below |
+| `stop` | | ends the run, as `sim.stop` does |
+| `restart` | | a fresh `Sim`, configured as the last run began, not yet started. Settings may be changed again; the watched channels stay |
+| `quit` | | ends the program; a run still going is stopped first |
+
+- `set` and `load` are refused once a run has begun.
+- A refused command changes nothing, and the model carries on. A field that the
+  command does not have is refused too, so that a misspelt one is found.
+
+#### `step`
+
+`n` is a number of steps, 1 if not given. `to` is a time in seconds: as many
+steps as it takes to have sampled the first instant at or after it. `to` the
+end of the run therefore ends it.
+
+`in` holds values for root inputs by name, a record's fields as `w.speed`. They
+are written before the first of the steps, and **an input keeps its value until
+it is given another**. If one of them is wrong the step is refused and none is
+written. An inputs file (§13.8), if there is one, is written over them.
+
+The reply describes the last step taken:
+
+| Field | |
+|---|---|
+| `t` | the instant it sampled |
+| `out` | every root output at `t`, by name |
+| `watch` | the watched channels at `t`, by path, if there are any |
+| `done` | whether the run is over |
+| `next` | the instant the next step samples, until the run is over |
+| `code`, `message` | once it is over, the exit code and what `error()` says, `""` for a clean end |
+
+- With `every`, a `sample` is sent for each step whose number in the run is a
+  multiple of it, counting from 0 as `record` does.
+- The outputs in a reply are at `t`, and the inputs that answer them take effect
+  at `next`. That one step of delay is part of any loop closed from outside.
+- With `--realtime SYNC` the steps keep pace with the clock (§9.4). Time that
+  the driver takes between them counts, so a slow driver is caught up with.
+
+#### Values
+
+- A number is written with the fewest digits that read back as the same double,
+  so nothing is lost on the way. The values JSON has no number for are the
+  strings `"nan"`, `"inf"` and `"-inf"`, both ways.
+- A bool is 0 or 1 and a finite value its number, as in a recording. An input
+  also takes `true` and `false`, or the name of the finite value.
+- A string is a string. One longer than its input holds is refused, not cut.
+
+#### The end
+
+- The process exits with the code of the last run, 0 if there was none.
+- When standard input closes, or nobody reads the answers any more, a run that
+  is going is stopped and finished as `stop` would, so its recording is whole.
+- An error on the command line is reported on standard error, with exit code 2,
+  before any `hello`.
+
+#### Versions
+
+`protocol` is 1. It is raised when a program written for the older one would go
+wrong. New commands and new fields in answers do not raise it, so a driver
+ignores the fields it does not know.
+
+[`examples/pipe/se_pipe.py`](examples/pipe/se_pipe.py) is a client in Python,
+one file with no dependencies, and `launch.py` beside it closes a loop around
+the drivetrain example.
 
 ---
 

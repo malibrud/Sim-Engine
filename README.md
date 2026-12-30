@@ -60,6 +60,8 @@ and the node code written directly in C++.
 - The generated executable can serve a live web page of its run, with no
   dependencies: `--monitor` to watch a run, `--debug` to configure, start,
   pause, step, restart and set breakpoints from the browser.
+- Another program, in any language, can run a model as a process of its own and
+  step it over a pipe: `--pipe`, with a [Python client](examples/pipe/se_pipe.py).
 - A test suite of 183 cases, run by one script.
 
 **Not there yet, or known to be rough**
@@ -384,6 +386,7 @@ overrides that.
 | `Drivetrain_c.cpp`, `se_sim.h` | The C interface (§14.2): `se_` functions over `Sim`, for the `dynamic` build and any language that calls C. The header is the same text for every model |
 | `main.cpp` | An example host that uses the header alone. `--no-main` suppresses it |
 | `se_serve.hpp` | The web monitor behind `main.cpp`'s `--debug` and `--monitor` (§14.3): an HTTP and WebSocket server and its page, header-only, the same text for every model. Written with `main.cpp` |
+| `se_pipe.hpp` | The pipe host behind `main.cpp`'s `--pipe` (§14.4), the same text for every model. Written with `main.cpp` |
 | `Drivetrain.units.txt` | The unit manifest (§15.6): the contract for an external solver or host, not documentation |
 | `Drivetrain.topology.html` | The signal-flow graph as it actually runs, interactive: open it in a browser, click any node for its settings, states and wiring, collapse composites and `group`s, which open collapsed where the model says `@diagram(collapsed)`. Laid out by Graphviz, which the page loads from jsDelivr, so it needs a network connection |
 | `Drivetrain.topology.md` | The same graph as a Mermaid diagram |
@@ -455,6 +458,25 @@ Everything above is also available from C, as `se_` functions declared in
 `se_sim.h` (§14.2). `build.ps1 dynamic` builds a DLL that exports them, and
 nothing else. Every model exports the same names, so one wrapper in C#, Python
 or LabVIEW can load any model.
+
+A program can also run a model without loading it, as a process of its own.
+`--pipe` takes commands as lines of JSON and answers the same way (§14.4), and
+the model moves only when it is told to step. From Python, with
+[examples/pipe/se_pipe.py](examples/pipe/se_pipe.py):
+
+```python
+from se_pipe import Model
+
+with Model("out/drivetrain/build/release/bin/Drivetrain.exe") as car:
+    car.set("wheel_inertia", 1.1)
+    car.start()
+    while not car.done:
+        r = car.step(inputs={"axle_torque": 250, "ground_speed": 22})
+        cut = r["out"]["torque_cut"]
+```
+
+[launch.py](examples/pipe/launch.py) beside it closes a loop around the same
+model: the car and its driver are in Python, the wheel is the model.
 
 **[What a generated model does](docs/generated-model.md)** describes precisely how
 settings and initial conditions are finalized, what is called on every tick and in
@@ -641,11 +663,13 @@ In rough order. Each step is decided on its own, so this list changes.
    server that use it for host names and peers.~~ Done.
 8. ~~**A web monitor.** `--monitor` and `--debug` serve a live page of the run
    from inside the executable, with no dependencies (§14.3).~~ Done.
-9. **Later:** clean-ups to the generated code's readability, and the open items
+9. ~~**A model as a separate process.** `--pipe` lets another program configure
+   and step it by lines of JSON (§14.4), with a client in Python.~~ Done.
+10. **Later:** clean-ups to the generated code's readability, and the open items
    in the spec's Appendix C, such as display units for recording and
    field-level wires. Larger candidate features are cataloged in
    [docs/feature-ideas.md](docs/feature-ideas.md).
-10. **Parked: an FMU.** Packaging a model as an FMI 2.0 co-simulation FMU, with
+11. **Parked: an FMU.** Packaging a model as an FMI 2.0 co-simulation FMU, with
     every setting as a parameter and every recordable channel as a local. It
     waits until someone needs a model inside another tool. It is a thin layer
     over the C interface, so nothing built before then is in its way.

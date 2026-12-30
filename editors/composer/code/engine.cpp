@@ -13,4 +13,5 @@
 #include "../../../src/emit.cpp"
 #include "../../../src/runtime_src.cpp"
 #include "../../../src/serve_src.cpp"
+#include "../../../src/pipe_src.cpp"
 #include "../../../src/topology_page.cpp"

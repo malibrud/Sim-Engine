@@ -1387,9 +1387,42 @@ if (-not $cl) {
         }
     }
 
+    # The pipe host (SPEC 14.4): five of the models above run by another
+    # program, through the Python client in examples/pipe. One line per group of
+    # checks. tests/linux.sh runs the same script.
+    $python = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $python) {
+        Write-Host "skip tests/emit/pipe_test.py : no python on PATH" -ForegroundColor DarkGray
+    } else {
+        $pipeArgs = @('tests/emit/pipe_test.py')
+        foreach ($p in @('Decay=Decay', 'InDrive=InDrive', 'Text=Text', 'Noisy=Noisy', 'drivetrain=Drivetrain')) {
+            $dir, $exeName = $p.Split('=')
+            $pipeArgs += ($exeName + '=' + (Join-Path $emitDirs[$dir] "build\release\bin\$exeName.exe"))
+        }
+        $pt = & $python.Source $pipeArgs[0] 'tests/emit/pipe_test.py' @($pipeArgs[1..5]) 2>&1
+        $ptLines = 0
+        foreach ($line in $pt) {
+            $text = "$line"
+            if ($text.StartsWith('ok   ')) {
+                Write-Host $text -ForegroundColor Green
+                $script:pass++
+                $ptLines++
+            } elseif ($text.StartsWith('FAIL ')) {
+                Write-Host $text -ForegroundColor Red
+                $script:fail++
+                $ptLines++
+            }
+        }
+        if ($ptLines -ne 7) {
+            Write-Host "FAIL tests/emit/pipe_test.py : reported $ptLines of 7" -ForegroundColor Red
+            Write-Host ($pt | Out-String)
+            $script:fail++
+        }
+    }
+
     # `build.ps1 lib` has to produce a library a stranger can use: the headers
-    # (the model's and the C interface's, SPEC 14.2, and the web monitor main.cpp
-    # includes, SPEC 14.3) and the .lib, and nothing else. The consumer is the emitted main.cpp,
+    # (the model's and the C interface's, SPEC 14.2, and the web monitor and pipe
+    # host main.cpp includes, SPEC 14.3 and 14.4) and the .lib, and nothing else. The consumer is the emitted main.cpp,
     # copied OUT of the emit directory and compiled with only include\ on its
     # path, so a header that leaned on anything but itself would fail here.
     if ($emitDirs.ContainsKey('Decay')) {
@@ -1403,7 +1436,8 @@ if (-not $cl) {
         $made = (Test-Path (Join-Path $inc 'Decay.hpp')) -and (Test-Path $lib) -and
                 (Test-Path (Join-Path $inc 'se_sim.h')) -and
                 (Test-Path (Join-Path $inc 'se_serve.hpp')) -and
-                ((Get-ChildItem -File $inc | Measure-Object).Count -eq 3)
+                (Test-Path (Join-Path $inc 'se_pipe.hpp')) -and
+                ((Get-ChildItem -File $inc | Measure-Object).Count -eq 4)
         $consumer = Join-Path $root 'build\emit\lib-consumer'
         if (Test-Path $consumer) { Remove-Item -Recurse -Force $consumer }
         New-Item -ItemType Directory -Force $consumer | Out-Null

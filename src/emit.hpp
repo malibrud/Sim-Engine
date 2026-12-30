@@ -65,6 +65,10 @@ const std::string& se_runtime_hpp();
 // includes (see serve_src.cpp).
 const std::string& se_serve_hpp();
 
+// §14.4 — the pipe host, the same header for every model, which main.cpp
+// includes (see pipe_src.cpp).
+const std::string& se_pipe_hpp();
+
 // §5.1b — the bounded string type, guarded, which the public header carries
 // as well as the runtime (see runtime_src.cpp).
 const char* se_string_type();

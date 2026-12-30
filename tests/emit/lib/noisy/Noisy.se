@@ -1,0 +1,25 @@
+// What a model must not be able to do to a host that runs it over a pipe
+// (§14.4): its own printing goes to standard error, and its own reading finds
+// nothing, so neither gets into the conversation.
+package noisy;
+
+node Noisy {
+    settings { quit_at: int(-) = 5; }
+    outputs  { got: int(-); }
+    states   { discrete ticks: int(-) = 0; }
+
+    init() {
+        std::printf("printed by init\n");
+        log.info("logged by init");
+    }
+
+    output() { out.got = std::getchar() == EOF ? 0 : 1; }
+
+    next() {
+        std::puts("printed by next");
+        next.ticks = state.ticks + 1;
+        if (state.ticks + 1 >= param.quit_at) sim.abort("enough");
+    }
+
+    final() { std::printf("printed by final\n"); }
+}

@@ -18,6 +18,7 @@
 #                     release run against exp(-2t)
 #    udp_host.cpp     se.net over loopback, through the POSIX sockets branch
 #    tcp_host.cpp     se.net's TCP nodes the same way
+#    pipe_test.py     --pipe, through the Python client in examples/pipe
 #    userinput        examples/user_input through evdev: a joystick that is not
 #                     there, and a key name that is not a key
 #    c_host.c         the C interface as a .so: se_ exports only, found by name
@@ -255,6 +256,23 @@ for cxx in $compilers; do
             bad "$cxx" "Decay --monitor (page or handshake)"
             echo "$hs"
         fi
+    fi
+
+    # The pipe host (SPEC 14.4): five models run by another program. The script
+    # prints a line per group of checks.
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "skip linux $cxx : tests/emit/pipe_test.py, no python3"
+    else
+        args=()
+        for p in Decay=Decay InDrive=InDrive Text=Text Noisy=Noisy drivetrain=Drivetrain; do
+            args+=("${p#*=}=$(find_model "${p%=*}")/build/release/bin/${p#*=}")
+        done
+        out=$(python3 "$root/tests/emit/pipe_test.py" "linux $cxx : tests/emit/pipe_test.py" "${args[@]}" 2>&1)
+        echo "$out"
+        good=$(echo "$out" | grep -c '^ok   ')
+        pass=$((pass + good))
+        [ "$good" = 7 ] || fail=$((fail + 1))
+        [ "$(echo "$out" | grep -c '^ok   \|^FAIL ')" = 7 ] || echo "FAIL linux $cxx : tests/emit/pipe_test.py did not report all 7"
     fi
 
     # se.net over loopback: tests/emit/udp_host.cpp includes UdpLoop.cpp.

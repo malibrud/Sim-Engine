@@ -1,0 +1,8 @@
+// §14.4 — a model that prints to standard output, reads standard input and
+// ends its own run. See lib/noisy/Noisy.se; tests/emit/pipe_test.py drives it.
+sim Noisy {
+    root: noisy.Noisy {};
+
+    step:     10 (ms);
+    duration: 1 (s);
+}

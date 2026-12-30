@@ -4780,7 +4780,8 @@ std::string Emitter::main_cpp() {
     t << "//  same four things; copy this file to start one.\n";
     t << "// " << std::string(76, '-') << "\n";
     t << "#include " << quote(hdr_) << "\n";
-    t << "#include \"se_serve.hpp\"   // the web monitor: --debug and --monitor (section 14.3)\n\n";
+    t << "#include \"se_serve.hpp\"   // the web monitor: --debug and --monitor (section 14.3)\n";
+    t << "#include \"se_pipe.hpp\"    // --pipe: another program runs the model (section 14.4)\n\n";
     t << "#include <cmath>\n#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n"
          "#include <string>\n\n";
 
@@ -4803,7 +4804,7 @@ std::string Emitter::main_cpp() {
         t << "    " << line("usage: " + m_.name +
                             " [--settings FILE...]... [--set PATH=VALUE]... [--inputs FILE]"
                             " [--duration TIME] [--dump-settings] [--list-signals]"
-                            " [--realtime SYNC] [--debug PORT | --monitor PORT]"
+                            " [--realtime SYNC] [--debug PORT | --monitor PORT | --pipe]"
                             " [--token TOKEN | --token-file FILE]")
           << "\n";
         t << "    " << line("  --settings FILE... load settings files (section 14), left to "
@@ -4835,7 +4836,40 @@ std::string Emitter::main_cpp() {
                             "this machine one is made up if none is given")
           << "\n";
         t << "    " << line("  --token-file FILE  the token, from the first line of FILE")
+          << "\n";
+        t << "    " << line("  --pipe             another program runs the model: JSON lines, "
+                            "commands in and answers out (section 14.4)")
           << ";\n\n";
+    }
+
+    {
+        // One line a port; a finite type's carries its values' names.
+        t << "// The root's ports by name, for --pipe (section 14.4). A record's fields are\n";
+        t << "// ports of their own, named as the recording names them.\n";
+        t << "static void name_ports(se_pipe::Ports& ports, " << sim_t << "& sim) {\n";
+        const std::vector<RootPort> ins = root_ports(true), outs = root_ports(false);
+        auto list = [&](const std::vector<RootPort>& ps, const std::string& dir) {
+            for (const RootPort& p : ps) {
+                t << "    ports." << dir << (p.type.text ? "_text(" : "(") << quote(p.name) << ", ";
+                if (!p.type.text) t << quote(p.unit) << ", ";
+                else if (dir == "in") t << p.type.capacity << ", ";
+                t << "sim." << p.member;
+                if (p.type.enm) {
+                    t << ", {";
+                    bool first = true;
+                    for (const EnumInfo::Value& v : p.type.enm->values) {
+                        t << (first ? "" : ", ") << "{" << quote(v.name) << ", " << v.value << "}";
+                        first = false;
+                    }
+                    t << "}";
+                }
+                t << ");\n";
+            }
+        };
+        list(ins, "in");
+        list(outs, "out");
+        if (ins.empty() && outs.empty()) t << "    (void)ports;\n    (void)sim;   // the root has none\n";
+        t << "}\n\n";
     }
 
     t << "// A time in seconds, written `0.01`, `10ms` or `10 (ms)`; negative if it is not one.\n";
@@ -4878,6 +4912,7 @@ std::string Emitter::main_cpp() {
     t << "    bool realtime = false;     // --realtime: keep pace with wall time\n";
     t << "    std::uint64_t frame = 1;   // ticks between sync_realtime() calls\n";
     t << "    se_serve::Options web(" << quote(who) << ");   // --debug, --monitor, --token\n";
+    t << "    bool pipe = false;         // --pipe\n";
     t << "    for (int i = 1; i < argc; ++i) {\n";
     t << "        const std::string arg = argv[i];\n";
     t << "        std::string text;\n";
@@ -4947,6 +4982,9 @@ std::string Emitter::main_cpp() {
     t << "            realtime = true;\n";
     t << "            frame = static_cast<std::uint64_t>(n);\n";
     t << "            continue;\n";
+    t << "        } else if (arg == \"--pipe\") {\n";
+    t << "            pipe = true;\n";
+    t << "            continue;\n";
     t << "        } else if (web.parse(argc, argv, i)) {\n";
     t << "            continue;\n";
     t << "        } else {\n";
@@ -4962,6 +5000,13 @@ std::string Emitter::main_cpp() {
     t << "        std::fputs(dump ? sim.dump_settings() : sim.list_signals(), stdout);\n";
     t << "        return 0;\n";
     t << "    }\n\n";
+    t << "    // With --pipe the program at the other end runs the model, from here to the\n";
+    t << "    // exit code: se_pipe.hpp makes the same calls as this file, when told to.\n";
+    t << "    if (pipe && web.wanted()) {\n";
+    t << "        std::fprintf(stderr, \"" << who << ": --pipe goes without --debug and --monitor\\n\");\n";
+    t << "        return 2;\n";
+    t << "    }\n";
+    t << "    if (pipe) return se_pipe::run(sim, " << quote(who) << ", name_ports, realtime ? frame : 0);\n\n";
     t << "    // With --debug a browser starts, steps and restarts the run; with --monitor\n";
     t << "    // it runs as below and a browser watches. se_serve.hpp drives the Sim\n";
     t << "    // through the same calls as this file, from here to the exit code.\n";
@@ -5986,9 +6031,9 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
              "\"$out\\obj\\${name}_c.obj\" | Out-Host\n";
         t << "    if ($LASTEXITCODE -ne 0) { return $false }\n";
         t << "    Copy-Item \"$name.hpp\", 'se_sim.h' \"$out\\include\\\" -Force\n";
-        t << "    # main.cpp's web monitor (section 14.3), so the example host builds\n";
+        t << "    # main.cpp's web monitor and pipe (14.3, 14.4), so the example host builds\n";
         t << "    # against the library too; the library itself serves nothing.\n";
-        t << "    if (Test-Path 'se_serve.hpp') { Copy-Item 'se_serve.hpp' \"$out\\include\\\" -Force }\n";
+        t << "    if (Test-Path 'se_serve.hpp') { Copy-Item 'se_serve.hpp', 'se_pipe.hpp' \"$out\\include\\\" -Force }\n";
         t << "    Write-Host \"build: $out\\lib\\$name.lib\"\n";
         t << "    Write-Host \"build: $out\\include\\$name.hpp, $out\\include\\se_sim.h\"\n";
         t << "    Write-Host \"build: link it into a program built with the same C runtime "
@@ -6133,7 +6178,7 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
     t << "    $CXX $flags" << model_args << " $cdefs -c -o \"$out/obj/${name}_c.o\" \"${name}_c.cpp\"\n";
     t << "    ar rcs \"$out/lib/lib$name.a\" \"$out/obj/$name.o\" \"$out/obj/${name}_c.o\"\n";
     t << "    cp \"$name.hpp\" se_sim.h \"$out/include/\"\n";
-    t << "    if [ -f se_serve.hpp ]; then cp se_serve.hpp \"$out/include/\"; fi\n";
+    t << "    if [ -f se_serve.hpp ]; then cp se_serve.hpp se_pipe.hpp \"$out/include/\"; fi\n";
     t << "    echo \"build: $out/lib/lib$name.a\"\n";
     t << "    echo \"build: $out/include/$name.hpp, $out/include/se_sim.h\"\n";
     t << "}\n\n";
@@ -7061,6 +7106,7 @@ bool emit(Diagnostics& diag, const Model& m, const EmitOptions& opt) {
     if (opt.write_main && !unity) {
         ok = write_file(diag, path("main.cpp"), e.main_cpp(), opt.quiet) && ok;
         ok = write_file(diag, path("se_serve.hpp"), se_serve_hpp(), opt.quiet) && ok;
+        ok = write_file(diag, path("se_pipe.hpp"), se_pipe_hpp(), opt.quiet) && ok;
     }
     ok = write_file(diag, path(stem + ".units.txt"), e.manifest(), opt.quiet) && ok;
     if (opt.topology_html || opt.topology_mermaid) {
