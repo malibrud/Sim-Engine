@@ -1,32 +1,45 @@
-﻿error[SE0260]: duplicate `step` entry
- --> tests/err/dup_entry.sim:6:5
+﻿error[SE0260]: `sim.step` is given twice in this file
+ --> tests/err/dup_entry.se-sim:7:5
   |
-6 |     step:     2 (ms);
-  |     ^^^^ already set
-  = note: `step` first appears on line 5
-  = note: each `sim` entry may appear at most once (§13.1)
+7 |     sim.step     = 2 (ms);
+  |     ^^^ already given
+  = note: first given on line 6
 
-error[SE0261]: unknown `sim` entry `duratoin`
- --> tests/err/dup_entry.sim:7:5
+error[SE0261]: unknown line `sim.duratoin`
+ --> tests/err/dup_entry.se-sim:8:5
   |
-7 |     duratoin: 10 (s);
-  |     ^^^^^^^^
-  = help: did you mean `duration`?
-  = note: the entries are root, step, solver, duration, settings, record, log, inputs (§13.1)
+8 |     sim.duratoin = 10 (s);
+  |     ^^^^^^^^^^^^
+  = help: did you mean `sim.duration`?
+  = note: the run's own lines are `sim.root`, `sim.step`, `sim.solver` and `sim.duration` (§13.1)
+
+error[SE0260]: `total_mass` is given twice in this file
+  --> tests/err/dup_entry.se-sim:12:5
+   |
+12 |     total_mass = 1800 (kg);
+   |     ^^^^^^^^^^ already given
+   = note: first given on line 11
+
+error[SE0275]: an `include` after other lines
+  --> tests/err/dup_entry.se-sim:14:5
+   |
+14 |     include "shared.se-sim";
+   |     ^^^^^^^ move this to the top
+   = note: a file's own lines win over what it includes, so the includes come first and the order on the page is the order they apply in (§13.2)
 
 error[SE0261]: unknown `record` key `evrey`
-  --> tests/err/dup_entry.sim:12:9
+  --> tests/err/dup_entry.se-sim:18:9
    |
-12 |         evrey = 10;
+18 |         evrey = 10;
    |         ^^^^^
    = help: did you mean `every`?
    = note: a `record` body takes channels, `-channel;`, `clear;`, `file = …;` and `every = …;` (§13.5)
 
-warning[SE0201]: no `;` is needed after a block entry
-  --> tests/err/dup_entry.sim:13:6
+warning[SE0201]: no `;` is needed after a section
+  --> tests/err/dup_entry.se-sim:19:6
    |
-13 |     };
+19 |     };
    |      ^ remove this `;`
-   = note: block-valued entries (`record:`, `log:`, `inputs:`) take no trailing semicolon (§13.1)
+   = note: `record { }`, `log { }` and `inputs { }` take no semicolon after them (§13.1)
 
-3 errors, 1 warning emitted
+5 errors, 1 warning emitted

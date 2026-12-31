@@ -1,0 +1,5 @@
+sim Loop {
+    sim.root     = loop.Loop;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (s);
+}

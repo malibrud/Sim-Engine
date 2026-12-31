@@ -1,0 +1,16 @@
+// §13.4 — linked initial values. See lib/iclink/IcLink.se.
+sim IcLink {
+    include "shared/iclink.se-sim";
+
+    sim.root     = iclink.IcLink;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (ms);
+
+    start = 3000 (mm);
+
+    record {
+        file = "iclink.csv";
+        left.state.z;  left.state.x;  left.state.n;  left.state.p;
+        right.state.z;  right.state.x;
+    }
+}

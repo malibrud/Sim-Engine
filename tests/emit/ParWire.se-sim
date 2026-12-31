@@ -1,0 +1,12 @@
+// §6.9.2 — settings as wire sources. See lib/parwire/ParWire.se for the three
+// spellings under test and why the recorded column is 17 exactly.
+sim ParWire {
+    sim.root     = parwire.ParWire;
+    sim.step     = 1 (ms);
+    sim.duration = 10 (ms);
+
+    record {
+        file = "parwire.csv";
+        s5.y;
+    }
+}

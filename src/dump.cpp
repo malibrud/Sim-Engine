@@ -328,8 +328,7 @@ void dump(std::ostream& o, const ast::ModelFile& f) {
 
 // ─── Sim file ────────────────────────────────────────────────────────────────
 
-// §13.5, §13.7 — the bodies a `.sim` entry and a settings section share, one
-// line per edit, in order.
+// §13.5, §13.7 — a sim's sections, one line per edit, in order.
 static void dump_record_body(std::ostream& o, int depth, const ast::RecordBlock& b) {
     for (const ast::RecordItem& it : b.items) {
         o << indent(depth);
@@ -371,41 +370,14 @@ static void dump_inputs_body(std::ostream& o, int depth, const ast::InputsBlock&
 
 void dump(std::ostream& o, const ast::SimFile& f) {
     o << "sim-file " << f.name << "\n";
-    for (const ast::SimEntry& e : f.entries) {
-        switch (e.kind) {
-            case ast::SimEntry::Kind::Root:
-                o << indent(1) << "root: " << e.root.str() << "\n";
-                dump_bindings(o, 2, e.bindings);
-                break;
-            case ast::SimEntry::Kind::Value:
-                o << indent(1) << e.key << ": " << expr_to_string(e.value.get()) << "\n";
-                break;
-            case ast::SimEntry::Kind::Word:
-                o << indent(1) << e.key << ": " << e.word << "\n";
-                break;
-            case ast::SimEntry::Kind::Text:
-                o << indent(1) << e.key << ": \"" << e.text << "\"\n";
-                break;
-            case ast::SimEntry::Kind::Record:
-                o << indent(1) << "record\n";
-                dump_record_body(o, 2, e.record);
-                break;
-            case ast::SimEntry::Kind::Log:
-                o << indent(1) << "log\n";
-                dump_log_body(o, 2, e.log);
-                break;
-            case ast::SimEntry::Kind::Inputs:
-                o << indent(1) << "inputs\n";
-                dump_inputs_body(o, 2, e.inputs);
-                break;
-        }
+    for (const ast::Include& in : f.includes) o << indent(1) << "include \"" << in.file << "\"\n";
+    for (const ast::SimLine& l : f.lines) {
+        o << indent(1) << "sim." << l.key << " = ";
+        if (l.key == "root") o << l.root.str();
+        else if (l.key == "solver") o << l.word;
+        else o << expr_to_string(l.value.get());
+        o << "\n";
     }
-}
-
-// ─── Settings source ─────────────────────────────────────────────────────────
-
-void dump(std::ostream& o, const ast::SettingsFile& f) {
-    o << "settings-source\n";
     for (const ast::Override& ov : f.overrides)
         o << indent(1) << (ov.detach ? "detach " : "") << ov.path.str() << " = "
           << expr_to_string(ov.value.get()) << "\n";

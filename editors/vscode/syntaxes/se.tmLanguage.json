@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
   "name": "SE model",
   "scopeName": "source.se",
-  "comment": "Model files (.se). SPECIFICATION.md §17 is the grammar this follows. Verbatim C++ regions (§11) are handed to VS Code's own C++ grammar; this grammar owns only their boundaries. The repository also holds the pieces the .sim and .settings grammars include: comments, strings, expressions, paths, bindings and the record/log/inputs bodies.",
+  "comment": "Model files (.se). SPECIFICATION.md §17 is the grammar this follows. Verbatim C++ regions (§11) are handed to VS Code's own C++ grammar; this grammar owns only their boundaries. The repository also holds the pieces the .se-sim grammar includes: comments, strings, expressions, paths, bindings and the record/log/inputs bodies.",
   "patterns": [
     { "include": "#comments" },
     { "include": "#annotation" },
@@ -197,7 +197,7 @@
     },
 
     "binding": {
-      "comment": "`name = expression;` in an instance's settings block, a test's settings, a .sim root block or a .settings file. `detach` (§13.3) is contextual.",
+      "comment": "`name = expression;` in an instance's settings block, a test's settings, or a .se-sim file. `detach` (§13.3) is contextual.",
       "begin": "(?:\\b(detach)\\s+)?(?=[A-Za-z_][\\w.\\[\\]\\s]*=(?!=))",
       "end": ";",
       "beginCaptures": { "1": { "name": "keyword.other.detach.se" } },
@@ -748,7 +748,7 @@
     },
 
     "record-body": {
-      "comment": "§13.5: the body shared by a .sim `record:` entry and a .settings `record` section.",
+      "comment": "§13.5: the body of a `record` section.",
       "begin": "\\{",
       "end": "\\}",
       "beginCaptures": { "0": { "name": "punctuation.section.block.begin.se" } },

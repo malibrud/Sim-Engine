@@ -1,0 +1,38 @@
+// What Reid & Nahon's golden cases share: the gravity, the clock and the
+// washout's recording. It names no root, so it is included and never run.
+//
+// The golden runs they are overlaid on were made with the washout repo's
+// default, g = 9.81 m/s^2; `Classical` defaults to standard gravity, 9.80665.
+// The difference is small, but it is in every tilt angle (asin(a/g)), in the -g
+// inside `sf` and in the gravity term that cancels it, so it would be a real, if
+// tiny, disagreement that has nothing to do with the model.
+sim RN85 {
+    sim.step   = 1 (ms);
+    sim.solver = rk4;
+
+    // `Classical` flows `grav.z` down into `TiltCalc`'s `G`, so this reaches
+    // the lean as well. Only Z of it is nonzero.
+    wash.grav.z = 9.81 (m/s^2);
+
+    // The commanded platform motion, at the golden's rate. A sim that includes
+    // this names a file and adds the channels of its own drive.
+    record {
+        every = 10;          // 100 Hz
+
+        wash.aout.x;         // translation
+        wash.aout.y;
+        wash.aout.z;
+        wash.vout.x;
+        wash.vout.y;
+        wash.vout.z;
+        wash.pout.x;
+        wash.pout.y;
+        wash.pout.z;
+        wash.ecmd.x;         // the commanded attitude
+        wash.ecmd.y;
+        wash.ecmd.z;
+        wash.wcmd.x;         // and its body rate
+        wash.wcmd.y;
+        wash.wcmd.z;
+    }
+}

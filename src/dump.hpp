@@ -13,7 +13,6 @@ namespace se {
 
 void dump(std::ostream& out, const ast::ModelFile& file);
 void dump(std::ostream& out, const ast::SimFile& file);
-void dump(std::ostream& out, const ast::SettingsFile& file);
 
 // Rendered forms, also useful in diagnostics.
 std::string unit_to_string(const ast::UnitExpr* u);

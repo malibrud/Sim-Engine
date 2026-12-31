@@ -1,0 +1,12 @@
+// §6.9.2 — literals as wire sources. See lib/litwire/LitWire.se for the five
+// spellings under test and why the recorded column is 16 exactly.
+sim LitWire {
+    sim.root     = litwire.LitWire;
+    sim.step     = 1 (ms);
+    sim.duration = 10 (ms);
+
+    record {
+        file = "litwire.csv";
+        s6.y;
+    }
+}

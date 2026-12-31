@@ -1,0 +1,17 @@
+// §6.2c — record-typed settings. See lib/recset/RecSet.se for what the four
+// recorded columns assert and why no two of them are interchangeable.
+sim RecSet {
+    include "shared/recset.se-sim";
+
+    sim.root     = recset.RecSet;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 1 (s);
+    record {
+        file = "recset.csv";
+        cue.vout.x;
+        cue.vout.y;
+        cue.vout.z;
+        nest.y;
+    }
+}

@@ -1,25 +1,25 @@
-﻿error[SE0265]: the `mode` entry was removed
- --> tests/emit/frames.sim:9:5
+﻿error[SE0265]: `sim.mode` was removed
+ --> tests/emit/frames.se-sim:9:5
   |
-9 |     mode:     realtime;
-  |     ^^^^ not a `sim` entry
-  = note: real-time pacing is the host's, not the sim file's: `tick()` never waits, and a host keeps pace by calling `sync_realtime()` (§9.4)
+9 |     sim.mode     = realtime;
+  |     ^^^^^^^^ not a line of a sim
+  = note: real-time pacing is the host's, not the sim's: `tick()` never waits, and a host keeps pace by calling `sync_realtime()` (§9.4)
   = help: delete it; the generated exe takes `--realtime SYNC`, as `--realtime "10 (ms)"`
 
-error[SE0265]: the `sync` entry was removed
-  --> tests/emit/frames.sim:10:5
+error[SE0265]: `sim.sync` was removed
+  --> tests/emit/frames.se-sim:10:5
    |
-10 |     sync:     10 (ms);
-   |     ^^^^ not a `sim` entry
-   = note: real-time pacing is the host's, not the sim file's: `tick()` never waits, and a host keeps pace by calling `sync_realtime()` (§9.4)
+10 |     sim.sync     = 10 (ms);
+   |     ^^^^^^^^ not a line of a sim
+   = note: real-time pacing is the host's, not the sim's: `tick()` never waits, and a host keeps pace by calling `sync_realtime()` (§9.4)
    = help: delete it; the generated exe takes `--realtime SYNC`, as `--realtime "10 (ms)"`
 
-error[SE0265]: the `window` entry was removed
-  --> tests/emit/frames.sim:11:5
+error[SE0265]: `sim.window` was removed
+  --> tests/emit/frames.se-sim:11:5
    |
-11 |     window:   1 (s);
-   |     ^^^^^^ not a `sim` entry
-   = note: real-time pacing is the host's, not the sim file's: `tick()` never waits, and a host keeps pace by calling `sync_realtime()` (§9.4)
+11 |     sim.window   = 1 (s);
+   |     ^^^^^^^^^^ not a line of a sim
+   = note: real-time pacing is the host's, not the sim's: `tick()` never waits, and a host keeps pace by calling `sync_realtime()` (§9.4)
    = help: delete it; the generated exe takes `--realtime SYNC`, as `--realtime "10 (ms)"`
 
 3 errors emitted

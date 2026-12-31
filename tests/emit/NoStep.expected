@@ -1,0 +1,9 @@
+﻿error[SE0262]: `NoStep` has no `sim.step`
+ --> tests/emit/NoStep.se-sim:2:5
+  |
+2 | sim NoStep {
+  |     ^^^^^^ required here
+  = note: one global fixed base step (§9.1)
+  = help: write `sim.step = 1 (ms);`
+
+1 error emitted

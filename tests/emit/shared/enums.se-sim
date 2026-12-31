@@ -1,0 +1,4 @@
+// §13.4 — an initial condition by enumerator, through the override channel.
+sim EnumsValues {
+    dev.link = CONNECTING;
+}

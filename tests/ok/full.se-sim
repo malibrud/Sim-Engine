@@ -1,0 +1,31 @@
+// Every sim-file entry, in one file. §13.
+sim Full {
+    include "sweep.se-sim";
+
+    sim.root     = tests.Vehicle;
+    sim.step     = 0.5 (ms);
+    sim.solver   = rk4;
+    sim.duration = 10 (s);
+
+    total_mass = 1800 (kg);
+    ctl_rate   = 100.0;
+
+    record {
+        file  = "run.csv";
+        every = 20;
+        front.left.out.force;
+        front.left.state.velocity;
+        mix.total;                     // bare, legal when unambiguous
+        sim.utilization;
+        sim.overrun_pct;
+    }
+
+    log {
+        file  = "run.log";
+        level = info;
+        levels {
+            front.left = debug;
+            mix        = trace;
+        }
+    }
+}

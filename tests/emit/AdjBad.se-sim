@@ -1,0 +1,7 @@
+// Must FAIL. See lib/adjbad/AdjBad.se for which two diagnostics and why.
+sim AdjBad {
+    sim.root     = adjbad.AdjBad;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 2 (ms);
+}

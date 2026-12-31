@@ -1,0 +1,5 @@
+sim LitBad {
+    sim.root     = litbad.LitBad;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (s);
+}

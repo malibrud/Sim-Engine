@@ -186,6 +186,7 @@ static void curves_panel( float width )
         if ( s->file && s->check && !s->check->ok )  note( str( "It can't run yet. What is in the way is on the left." ), T().warn );
         else if ( busy )                             note( str( g_run.phase == RUN_BUILDING ? "Building the model..." : "Running..." ), T().text_muted );
         else if ( d && d->done && !d->paths.count )  note( str( "It ran, and nothing was recorded. Add a curve on the left." ), T().text_muted );
+        else if ( s->file && s->view.ok && !s->view.root.n ) note( str( "Open a simulation that includes it to see curves." ), T().text_muted );
         else if ( s->file )                          note( str( "Press Run, or Ctrl+R, to see its curves here." ), T().text_muted );
         ui_pop();
         return;

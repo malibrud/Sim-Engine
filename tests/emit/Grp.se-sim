@@ -1,0 +1,6 @@
+// §6.9.3 — groups on the topology diagram. See lib/grp/Grp.se.
+sim Grp {
+    sim.root     = grp.Grp;
+    sim.step     = 1 (ms);
+    sim.duration = 2 (ms);
+}

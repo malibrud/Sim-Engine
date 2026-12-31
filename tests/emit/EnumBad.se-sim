@@ -1,0 +1,6 @@
+// §5.2a / §7.2a — finite-type misuse. See lib/enumbad/EnumBad.se.
+sim EnumBad {
+    sim.root     = enumbad.EnumBad;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (ms);
+}

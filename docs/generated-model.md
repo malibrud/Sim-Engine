@@ -98,8 +98,8 @@ happen in the compiled program.
 |---|---|---|---|
 | 1 | Definition default | `settings { mass: double(kg) = 1500; }` | Compile time |
 | 2 | Flow-down from the parent | `node whl : Wheel { inertia = param.wheel_inertia; };` | Compile time, re-evaluated at run time |
-| 3 | The sim file's `root` block | `root: drivetrain.Corner { wheel_inertia = 0.9 (kg*m^2); };` | Compile time |
-| 4 | A `.settings` file given to `sec` | `whl.radius = 0.315 (m);` | Compile time |
+| 3 | The files the sim includes | `include "rig.se-sim";` | Compile time |
+| 4 | The sim file's own lines | `whl.radius = 0.315 (m);` | Compile time |
 | 5 | `sim.settings()` | `sim.settings().wheel_inertia = 1.1;` | Run time, root settings only |
 | 6 | `sim.load_settings()` or `sim.set()`, or `--settings` and `--set` on the generated executable | `front.left.mass = 340 (kg);` | Run time, any depth |
 
@@ -138,8 +138,8 @@ code keeps its flow-down and starts it pinned at the override's value, in
 `detach_at_generation()`, so the binary still knows the setting is linked and
 overriding the parent at run time no longer reaches it.
 
-`sample_rate` and `time_step` are compile-time constants derived from the sim file's
-`step`.
+`sample_rate` and `time_step` are compile-time constants derived from the sim's
+`sim.step`.
 
 ### What is fixed, and when
 
@@ -200,7 +200,7 @@ A state's starting value is decided in this order:
 | # | Layer | Written by |
 |---|---|---|
 | 1 | Declared default | `states { continuous omega: double(rad/s) = 0.0; }` |
-| 2 | Override | The sim file, a `.settings` file, or `load_settings()` |
+| 2 | Override | The sim file, a file it includes, or `load_settings()` |
 | 3 | The node's `init()` | `state.omega = equilibrium();` |
 
 A declared default may read a setting: `discrete z: double(U) = param.initial;`.
@@ -226,10 +226,10 @@ zero, and are normally computed in `init()`.
 
 ## 4. What is recorded and logged
 
-The sim file's `record:` and `log:` entries are only where a run starts. Every path
+The sim file's `record` and `log` sections are only where a run starts. Every path
 the sim file could record is a channel in the compiled model: each leaf's outputs,
 states and vars, each port at every level, and the `sim.*` metrics. A run chooses
-among them without regenerating, through the same settings sources:
+among them without regenerating, by the same lines:
 
 ```
 record {
@@ -260,7 +260,7 @@ The same edits are calls on
 `record_every()`, `log_file()` and `log_level()`. `channels_list()` returns every
 channel and whether it is selected.
 
-Two outputs read back as settings sources:
+Two outputs are sim files that read back:
 
 - `dump_settings()` (`--dump-settings`) is the recipe for the run. Its `record`
   section starts with `clear;`, so loading it reproduces the selection exactly.
@@ -575,8 +575,8 @@ and `build.ps1 fmu` an FMU written over them ([§14.5](../SPECIFICATION.md#145-t
   string setting, and `se_read_text` a string channel. The number calls refuse
   a text port, and the array calls skip its slot, so the numbers still move in
   one call.
-- **Files by name.** `se_load_settings_file` reads a settings file and finds
-  the inputs file it names beside it. `se_inputs_file` names the table that
+- **Files by name.** `se_load_settings_file` reads a sim file and finds
+  what it includes and the inputs file it names beside it. `se_inputs_file` names the table that
   drives the root inputs, so a host can replay a recorded run without writing
   a single input itself.
 

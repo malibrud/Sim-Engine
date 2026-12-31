@@ -1,0 +1,5 @@
+sim PkgBad {
+    sim.root     = pkgbad.PkgBad;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (ms);
+}

@@ -1,0 +1,18 @@
+// §6.4c / §9.6 — finite states. See lib/fsm/Finite.se for what each column
+// has to read and why.
+sim Finite {
+    sim.root     = fsm.Finite;
+    sim.step     = 10 (ms);
+    sim.solver   = rk4;
+    sim.duration = 3 (s);
+
+    record {
+        file = "finite.csv";
+        cl.state.w_clutch;
+        cl.state.locked;
+        integ.out.y;
+        pi.u;
+        tx.state.range;
+        tx.state.gear;
+    }
+}

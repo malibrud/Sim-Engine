@@ -1410,7 +1410,7 @@ private:
         put_key(m, "state"); put_string(m, state_name(state_)); m += ',';
         put_key(m, "t"); put_number(m, sampled_, 12); m += ',';
         put_key(m, "tick"); m += std::to_string(sim_.tick_index()); m += ',';
-        put_key(m, "ticks"); m += std::to_string(sim_.tick_count()); m += ',';
+        put_key(m, "ticks"); m += sim_.tick_count() == UINT64_MAX ? "null" : std::to_string(sim_.tick_count()); m += ',';
         put_key(m, "wall"); put_number(m, wall_time(), 9); m += ',';
         put_key(m, "frame"); m += std::to_string(frame_); m += ',';
         const typename Sim::RealtimeStats r = sim_.realtime_stats();
@@ -1428,7 +1428,7 @@ private:
         put_key(m, "state"); put_string(m, state_name(state_)); m += ',';
         put_key(m, "t"); put_number(m, sampled_, 12); m += ',';
         put_key(m, "tick"); m += std::to_string(sim_.tick_index()); m += ',';
-        put_key(m, "ticks"); m += std::to_string(sim_.tick_count()); m += ',';
+        put_key(m, "ticks"); m += sim_.tick_count() == UINT64_MAX ? "null" : std::to_string(sim_.tick_count()); m += ',';
         put_key(m, "frame"); m += std::to_string(frame_); m += ',';
         put_key(m, "wall"); put_number(m, wall_time(), 9); m += ',';
         put_key(m, "code"); m += std::to_string(code_); m += ',';
@@ -2017,8 +2017,8 @@ body.debug button.debug-only, body.debug .tabs button.debug-only { display: inli
       <div class="row"><input id="recfile" placeholder="file"><button id="setrec">Set</button></div>
       <div class="row"><input id="recpat" placeholder="channel or pattern"><button id="recadd">Record</button><button id="recdel">Drop</button></div>
       <h3>Load settings</h3>
-      <textarea id="loadtext" placeholder="a settings source (section 14): bindings, record, log, inputs"></textarea>
-      <div class="row"><input type="file" id="loadfile" accept=".settings,.txt"><button id="loadbtn">Load</button></div>
+      <textarea id="loadtext" placeholder="lines of a sim (section 13): settings, record, log, inputs"></textarea>
+      <div class="row"><input type="file" id="loadfile" accept=".se-sim,.txt"><button id="loadbtn">Load</button></div>
       <h3>The recipe <button id="copydump" style="float:right">Copy</button></h3>
       <pre class="dump" id="dump"></pre>
     </div>
@@ -2126,7 +2126,7 @@ function takeConfig(m) {
   $("inputs").value = m.inputs || "";
   $("recfile").value = m.record || "";
   const dur = settings.find((s) => s.p === "sim.duration");
-  if (dur && document.activeElement !== $("duration")) $("duration").value = fmt(dur.v) + " (s)";
+  if (dur && document.activeElement !== $("duration")) $("duration").value = dur.v != null ? fmt(dur.v) + " (s)" : "";
   renderChannels();
   renderSettings();
 }
@@ -2154,10 +2154,10 @@ function takeState(m) {
 
 function takeHealth(h) {
   $("simt").textContent = fmt(h.t, 4) + " s";
-  const total = h.ticks * step;
+  const total = (h.ticks || 0) * step;
   const pct = total > 0 ? Math.min(100, 100 * (h.t + step) / total) : 0;
   $("prog").style.width = pct.toFixed(1) + "%";
-  $("progtext").textContent = "of " + fmt(total, 4) + " s";
+  $("progtext").textContent = h.ticks != null ? "of " + fmt(total, 4) + " s" : "no end";
   $("wall").textContent = fmt(h.wall, 4) + " s";
   const paced = h.frame > 0 && h.rt.frames > 0;
   $("rt").textContent = paced ? h.rt.util.toFixed(1) + "% · " + h.rt.overruns : (h.frame > 0 ? "-" : "flat out");

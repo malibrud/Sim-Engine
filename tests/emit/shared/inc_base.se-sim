@@ -1,0 +1,8 @@
+sim IncBase {
+    k = 5.0;
+
+    record {
+        file = "base.csv";
+        x;
+    }
+}

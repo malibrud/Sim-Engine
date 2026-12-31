@@ -1,0 +1,6 @@
+// `g` is not the gram: a mass in it is refused, and so is an acceleration in `gram`.
+sim GravBad {
+    sim.root     = gravbad.GravBad;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (ms);
+}

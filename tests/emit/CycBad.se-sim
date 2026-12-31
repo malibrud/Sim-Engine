@@ -1,0 +1,6 @@
+// What a cycle keeps apart: `Hz` and `1/s`, and a 2 pi written out on top of the unit's own.
+sim CycBad {
+    sim.root     = cycbad.CycBad;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (ms);
+}

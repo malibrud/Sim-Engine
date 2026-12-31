@@ -1,9 +1,0 @@
-// se.net over loopback: UdpSender to UdpReceiver, UdpClient to an echoing
-// UdpServer, and a sender with an empty payload that sends nothing. See
-// lib/udploop/Loop.se; tests/emit/udp_host.cpp drives it.
-sim UdpLoop {
-    root: udploop.Loop;
-
-    step:     1 (ms);
-    duration: 200 (ms);
-}

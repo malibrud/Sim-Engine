@@ -1,0 +1,7 @@
+sim IncLeft {
+    include "inc_base.se-sim";
+
+    k = 7.0;
+
+    record { out.value; }
+}

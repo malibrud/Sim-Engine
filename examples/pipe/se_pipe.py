@@ -77,7 +77,7 @@ class Model:
         self.command("set", path=path, value=value, detach=detach)
 
     def load(self, text):
-        """Loads settings as a .settings file has them."""
+        """Loads settings as the lines of a sim file."""
         self.command("load", text=text)
 
     def settings(self):

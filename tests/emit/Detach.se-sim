@@ -1,0 +1,23 @@
+// §13.3 — every kind of linked setting, cut, and each cut written `detach`:
+// this file cuts a derived default at the root, shared/detach.se-sim cuts a
+// binding and a derived default deeper down, and changes `total` besides.
+//
+// So the recorded columns say what a cut means. `q` (quarter) stays 3 though
+// `total` is 8; `c.m` stays 6, so `c.out.mk` is 6 * 2 / 2 = 6; `c.out.h` stays
+// 0.5 though `c.m` would give 3. Nothing still follows `total`.
+sim Detach {
+    include "shared/detach.se-sim";
+
+    sim.root     = detach.Detach;
+    sim.step     = 1 (ms);
+    sim.duration = 10 (ms);
+
+    detach quarter = 3.0 (kg);
+
+    record {
+        file = "detach.csv";
+        q;
+        c.out.mk;
+        c.out.h;
+    }
+}

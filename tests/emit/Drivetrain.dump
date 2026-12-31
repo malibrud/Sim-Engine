@@ -1,44 +1,47 @@
-// Drivetrain: how the run is configured (section 14.1): every setting and initial
-// condition, then the run's length, the recording, the log and the inputs.
+// Drivetrain: how the run is configured (section 14.1). Every setting and initial
+// condition, then the recording, the log and the inputs.
+sim Drivetrain {
+    sim.root     = drivetrain.Corner;
+    sim.step     = 0.001 (s);
+    sim.solver   = rk4;
+    sim.duration = 5 (s);
 
-// settings
-wheel_inertia = 0.95 (kg*m^2);
-detach whl.inertia = 1.05 (kg*m^2);
-whl.radius    = 0.315 (m);
-tc.slip_limit = 0.08;
-tc.gain       = 400 (N*m);
+    // settings
+    wheel_inertia = 0.95 (kg*m^2);
+    detach whl.inertia = 1.05 (kg*m^2);
+    whl.radius    = 0.315 (m);
+    tc.slip_limit = 0.08;
+    tc.gain       = 400 (N*m);
 
-// initial conditions
-whl.omega     = 5 (rad/s);
-tc.cut        = 0 (N*m);
+    // initial conditions
+    whl.omega     = 5 (rad/s);
+    tc.cut        = 0 (N*m);
 
-// the run (section 13.3)
-sim.duration = 5 (s);
-
-// the recording (section 13.5)
-record {
-    clear;
-    file  = "drivetrain.csv";
-    every = 10;
-    whl.state.omega;
-    whl.out.ws.slip;
-    tc.state.cut;
-    tc.out.torque_cut;
-    sim.utilization;
-    sim.overrun_pct;
-}
-
-// the log (section 13.7)
-log {
-    file  = "drivetrain.log";
-    level = info;
-    levels {
-        tc = debug;
+    // the recording (section 13.5)
+    record {
+        clear;
+        file  = "drivetrain.csv";
+        every = 10;
+        whl.state.omega;
+        whl.out.ws.slip;
+        tc.state.cut;
+        tc.out.torque_cut;
+        sim.utilization;
+        sim.overrun_pct;
     }
-}
 
-// the inputs (section 13.8)
-inputs {
-    clear;
-    file = "";
+    // the log (section 13.7)
+    log {
+        file  = "drivetrain.log";
+        level = info;
+        levels {
+            tc = debug;
+        }
+    }
+
+    // the inputs (section 13.8)
+    inputs {
+        clear;
+        file = "";
+    }
 }

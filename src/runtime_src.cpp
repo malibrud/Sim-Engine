@@ -1373,7 +1373,7 @@ enum class RowKind : unsigned char {
     Setting,   // a setting, at any depth; one leaf of a record setting
     Initial,   // a scalar state's initial value (section 13.4)
     Element,   // an array state, bound one element at a time
-    Run,       // sim.duration, the run's length (section 13.3)
+    Run,       // sim.duration, the run's length (section 13.1)
 };
 
 struct SettingRow {
@@ -1407,9 +1407,12 @@ struct Assignment {
 //
 // What a source says about the run rather than the model: which channels are
 // recorded, where and how often (section 13.5), the log (section 13.7), and
-// the file that drives the root inputs (section 13.8). The .sim's entries are
+// the file that drives the root inputs (section 13.8). The sim's sections are
 // where a run starts; each section edits that, in order, and a later source
 // edits what an earlier one left.
+
+// A run nobody gave a length: it goes on until it is stopped (section 13.1).
+inline constexpr std::uint64_t no_end = ~std::uint64_t{0};
 
 // One recordable channel. An array state is one row, its elements named by
 // index at the extent configuration settles.
@@ -1557,6 +1560,8 @@ struct Tables {
     const ChannelAlias* aliases;
     std::size_t n_aliases;
     double step;             // s: sim.duration is a whole number of these
+    const char* root;        // what the program was generated from, which a file
+    const char* solver;      // it loads may name again and not change (section 13.2)
     const SettingRow* inputs;
     std::size_t n_inputs;
 };
@@ -1755,22 +1760,73 @@ inline bool channel_picks(const Tables& t, const char* text, std::vector<Column>
 }
 
 )SERT"
-    R"SERT(// ─── The settings source, read by a compiled model (section 14.1) ───────────
+    R"SERT(// ─── A sim, read by a compiled model (section 14.1) ─────────────────────────
 
-// One source as the loader reads it: bindings of a number with an optional
-// unit, or a bare name for an enumerator, and the run's `record`, `log` and
-// `inputs` sections. Section 14.1 accepts nothing more at run time, and the
-// reader says so rather than evaluating a section-7 expression.
+// The whole of a file, or false.
+inline bool read_file(const std::string& path, std::string& out) {
+    std::FILE* f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char buf[65536];
+    out.clear();
+    for (std::size_t got; (got = std::fread(buf, 1, sizeof buf, f)) > 0;) out.append(buf, got);
+    std::fclose(f);
+    return true;
+}
+
+// The directory of a file, with its trailing separator.
+inline std::string dir_part(const std::string& path) {
+    const std::size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+}
+
+// One spelling for one file, so that including it by two routes is noticed.
+inline std::string file_key(const std::string& path) {
+    std::vector<std::string> parts;
+    std::string part;
+    for (std::size_t i = 0; i <= path.size(); ++i) {
+        char c = i < path.size() ? path[i] : '/';
+        if (c != '/' && c != '\\') {
+#ifdef _WIN32
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+#endif
+            part += c;
+            continue;
+        }
+        if (part == ".." && !parts.empty() && !parts.back().empty() && parts.back() != "..") parts.pop_back();
+        else if (part != "." && (!part.empty() || i == 0)) parts.push_back(part);
+        part.clear();
+    }
+    std::string key;
+    for (const std::string& p : parts) key += (key.empty() && &p == &parts[0] ? "" : "/") + p;
+    return key;
+}
+
+// The files one load has read, which its includes share.
+struct SourceFiles {
+    std::vector<std::string> read;      // file_key()s, each read once
+    std::vector<std::string> reading;   // the chain of includes being read
+    static bool has(const std::vector<std::string>& v, const std::string& k) {
+        for (const std::string& f : v)
+            if (f == k) return true;
+        return false;
+    }
+};
+
+// A sim as the loader reads it: a value is a number with an optional unit, a
+// bare name for an enumerator or a string, and never an expression. Section
+// 14.1 accepts nothing more at run time, and the reader says so. A file is a
+// whole `sim Name { ... }`; text passed in may be that or only its lines.
 class SourceReader {
 public:
     // `located` false: a fault names only the path, as one key-value call
     // reports it, with no origin and line. `base`: the directory of the file
-    // the text came from, with its trailing separator, where a relative
-    // inputs file is found (section 13.8); empty for the working directory.
+    // the text came from, with its trailing separator, where what it includes
+    // and a relative inputs file are found (sections 13.2, 13.8); empty for
+    // the working directory. `files`: set when the text is a file's.
     SourceReader(const char* text, const char* origin, bool located = true,
-                 const std::string& base = std::string())
+                 const std::string& base = std::string(), SourceFiles* files = nullptr)
         : s_(text ? text : ""), origin_(origin && *origin ? origin : "settings"),
-          located_(located), base_(base) {
+          located_(located), base_(base), files_(files) {
         if (s_.compare(0, 3, "\xEF\xBB\xBF") == 0) i_ = 3;   // a UTF-8 BOM, as editors save one
     }
 
@@ -1780,9 +1836,42 @@ public:
         edits.clear();
         std::vector<Assignment> got;
         std::vector<RunEdit> run;
+        SourceFiles own;
+        const bool whole_file = files_ != nullptr;
+        if (!files_) files_ = &own;
+        if (!blank()) return false;
+        const bool wrapped = sim_head();
+        if (!wrapped && whole_file) {
+            at_line_ = line_;
+            return fail("", "expected `sim Name {`: a file is a whole sim (section 13)");
+        }
+        std::size_t first = 0;   // this file's own lines, after its includes'
+        bool begun = false;
         for (;;) {
             if (!blank()) return false;
-            if (i_ >= s_.size()) break;
+            at_line_ = line_;
+            if (i_ >= s_.size()) {
+                if (wrapped) return fail("", "expected `}` to close the sim");
+                break;
+            }
+            if (wrapped && s_[i_] == '}') {
+                ++i_;
+                if (!blank()) return false;
+                at_line_ = line_;
+                if (i_ < s_.size()) return fail("", "one file is one sim, and this comes after it");
+                break;
+            }
+            std::string file;
+            if (at_include(file)) {
+                if (begun) return fail("", "an `include` comes before the file's own lines (section 13.2)");
+                if (!semi("include", "the file name") || !include(t, file, got, run)) return false;
+                first = got.size();
+                continue;
+            }
+            begun = true;
+            bool fixed = false;
+            if (!run_line(t, fixed)) return false;
+            if (fixed) continue;
             std::string which;
             if (at_section(which)) {
                 const bool ok = which == "record" ? record_section(t, run)
@@ -1793,6 +1882,9 @@ public:
             }
             Assignment a{};
             if (!binding(t, a)) return false;
+            for (std::size_t k = first; wrapped && k < got.size(); ++k)
+                if (got[k].row == a.row && got[k].index == a.index)
+                    return fail(t.rows[a.row].path, "given twice in this file");
             got.push_back(a);
         }
         out.swap(got);
@@ -1808,6 +1900,105 @@ private:
         err_ = (located_ ? origin_ + ":" + std::to_string(at_line_) + ": " : std::string()) +
                (path.empty() ? "" : path + ": ") + m;
         return false;
+    }
+
+    // `sim Name {`, or nothing read. `sim.duration = ...;` is a line.
+    bool sim_head() {
+        const std::size_t save_i = i_;
+        const int save_line = line_;
+        std::string w, name;
+        if (ident(w) && w == "sim" && blank() && ident(name) && blank() && i_ < s_.size() &&
+            s_[i_] == '{') {
+            ++i_;
+            return true;
+        }
+        err_.clear();
+        i_ = save_i;
+        line_ = save_line;
+        return false;
+    }
+
+    // `include "file"`: before anything but a string it is a path's name.
+    bool at_include(std::string& file) {
+        const std::size_t save_i = i_;
+        const int save_line = line_;
+        std::string w;
+        if (ident(w) && w == "include" && blank() && string_lit(file)) return true;
+        i_ = save_i;
+        line_ = save_line;
+        return false;
+    }
+
+    // Section 13.2: what the file says, beneath this one. A file reached twice
+    // counts where it came first.
+    bool include(const Tables& t, const std::string& name, std::vector<Assignment>& got,
+                 std::vector<RunEdit>& run) {
+        const std::string path = beside(base_, name), key = file_key(path);
+        if (SourceFiles::has(files_->reading, key)) return fail("", "`" + name + "` includes itself");
+        if (SourceFiles::has(files_->read, key)) return true;
+        std::string text;
+        if (!read_file(path, text)) return fail("", "cannot read " + path);
+        files_->read.push_back(key);
+        files_->reading.push_back(key);
+        SourceReader r(text.c_str(), path.c_str(), true, dir_part(path), files_);
+        std::vector<Assignment> values;
+        std::vector<RunEdit> edits;
+        if (!r.check(t, values, edits)) {
+            err_ = r.error();
+            return false;
+        }
+        files_->reading.pop_back();
+        got.insert(got.end(), values.begin(), values.end());
+        run.insert(run.end(), edits.begin(), edits.end());
+        return true;
+    }
+
+    // Section 13.2: `sim.root`, `sim.step` and `sim.solver` were settled when
+    // the program was generated. A file may say them, and has to agree.
+    bool run_line(const Tables& t, bool& fixed) {
+        const std::size_t save_i = i_;
+        const int save_line = line_;
+        if (s_.compare(i_, 4, "sim.") != 0) return true;
+        at_line_ = line_;
+        i_ += 4;
+        std::string key, said;
+        ident(key);
+        if (key != "root" && key != "step" && key != "solver") {
+            i_ = save_i;
+            line_ = save_line;
+            return true;
+        }
+        fixed = true;
+        const std::string path = "sim." + key;
+        if (!blank()) return false;
+        if (i_ >= s_.size() || s_[i_] != '=') return fail(path, "expected `=` after the path");
+        ++i_;
+        if (!blank()) return false;
+        const char* again = ", and this program was generated for ";
+        if (key == "step") {
+            Value v;
+            if (!value(path, v)) return false;
+            const SettingRow* time = nullptr;
+            for (std::size_t r = 0; r < t.n_rows; ++r)
+                if (t.rows[r].kind == RowKind::Run) time = &t.rows[r];
+            if (!v.numeric() || !v.has_unit) return fail(path, "expected a time, as `1 (ms)`");
+            if (!time || !in_unit(path, *time, v)) return false;
+            if (std::fabs(v.number - t.step) <= 1e-9 * t.step) return true;
+            std::ostringstream o;
+            o << "the step is " << v.number << " s here" << again << t.step
+              << " s: generate it again to change the step (section 13.2)";
+            return fail(path, o.str());
+        }
+        bool indexed = false;
+        std::size_t index = 0;
+        std::string shown;
+        if (!read_path(said, indexed, index, shown) || !semi(path, "the name")) return false;
+        const std::string mine = key == "root" ? t.root : t.solver;
+        if (said == mine) return true;
+        return fail(path, "`" + said + "`" + again + "`" + mine + "`: " +
+                              (key == "root" ? "it cannot run another model"
+                                             : "generate it again to change the solver") +
+                              " (section 13.2)");
     }
 
     // Whitespace and section 3.2's comments, counting lines.
@@ -2220,53 +2411,11 @@ private:
         ++i_;
         if (!blank()) return false;
 
-        // value := [ '-' | '+' ] number [ '(' unit ')' ] | enumerator | string
-        bool is_name = false, has_unit = false, is_text = false;
-        std::string name, unit, text;
-        double v = 0.0;
-        if (i_ < s_.size() && s_[i_] == '"') {
-            if (!string_lit(text))
-                return fail(shown, "a string is closed on its own line, and its escapes are "
-                                   "\\\" \\\\ \\n \\r \\t \\0 (section 3.6)");
-            is_text = true;
-        } else if (i_ < s_.size() && ident_char(s_[i_], true)) {
-            ident(name);
-            is_name = true;
-        } else {
-            double sign = 1.0;
-            if (i_ < s_.size() && (s_[i_] == '-' || s_[i_] == '+')) {
-                sign = s_[i_] == '-' ? -1.0 : 1.0;
-                ++i_;
-                if (!blank()) return false;
-            }
-            if (!number(v)) return fail(shown, "expected a number or an enumerator");
-            v *= sign;
-        }
-        if (!blank()) return false;
-        if (i_ < s_.size() && s_[i_] == '(') {
-            if (is_name) return fail(shown, "an enumerator takes no unit");
-            if (is_text) return fail(shown, "a string takes no unit");
-            int depth = 0;
-            const std::size_t at = i_;
-            for (; i_ < s_.size(); ++i_) {
-                if (s_[i_] == '(') ++depth;
-                if (s_[i_] == ')' && --depth == 0) break;
-                if (s_[i_] == '\n' || s_[i_] == ';') break;
-            }
-            if (i_ >= s_.size() || s_[i_] != ')') return fail(shown, "expected `)` to close the unit");
-            unit = s_.substr(at + 1, i_ - at - 1);
-            ++i_;
-            has_unit = true;
-            if (!blank()) return false;
-        }
-        if (i_ >= s_.size() || s_[i_] != ';') {
-            if (i_ < s_.size() && line_ == at_line_)
-                return fail(shown, "a compiled model accepts a number with an optional unit, "
-                                   "an enumerator or a string, and not an expression "
-                                   "(section 14.1)");
-            return fail(shown, "expected `;` after the value");
-        }
-        ++i_;
+        Value w;
+        if (!value(shown, w)) return false;
+        double& v = w.number;
+        const bool is_name = w.is_name, is_text = w.is_text;
+        const std::string& name = w.name;
 
         // The target.
         const SettingRow* row = nullptr;
@@ -2313,11 +2462,11 @@ private:
             if (!is_text)
                 return fail(shown, "expected a string in double quotes, as `\"text\"` "
                                    "(section 5.1b)");
-            if (text.size() > row->capacity)
-                return fail(shown, std::to_string(text.size()) + " bytes, and it holds " +
+            if (w.text.size() > row->capacity)
+                return fail(shown, std::to_string(w.text.size()) + " bytes, and it holds " +
                                        std::to_string(row->capacity) + " (section 5.1b)");
             a.value = 0.0;
-            a.text = std::move(text);
+            a.text = std::move(w.text);
             return true;
         }
         if (is_text)
@@ -2340,21 +2489,7 @@ private:
         if (is_name)
             return fail(shown, "a compiled model accepts a number with an optional unit, and "
                                "not a name or an expression (section 14.1)");
-        if (has_unit) {
-            Unit from, to;
-            UnitParser p(unit);
-            if (!p.parse(from)) return fail(shown, p.error());
-            for (int k = 0; k < 8; ++k) to.dim[k] = row->dim[k];
-            to.scale = row->scale;
-            to.offset = row->offset;
-            std::string written = unit;
-            while (!written.empty() && written.front() == ' ') written.erase(0, 1);
-            while (!written.empty() && written.back() == ' ') written.pop_back();
-            if (!unit_compatible(from, to))
-                return fail(shown, "incompatible units: (" + written + ") where (" + row->unit +
-                                       ") is declared");
-            v = unit_convert(v, from, to);
-        }
+        if (w.has_unit && !in_unit(shown, *row, w)) return false;
         if (std::strcmp(row->type, "int") == 0) {
             const double r = std::floor(v + 0.5);
             if (std::fabs(v - r) > 1e-9) {
@@ -2367,16 +2502,93 @@ private:
             v = v != 0.0 ? 1.0 : 0.0;
         }
         if (row->kind == RowKind::Run) {
-            // Section 13.3: a whole number of base steps, at least one.
+            // Section 13.1: a whole number of base steps.
             const double ticks = std::floor(v / t.step + 0.5);
-            if (ticks < 1.0 || std::fabs(ticks * t.step - v) > 1e-9 * v) {
+            if (!(ticks >= 0.0 && std::fabs(ticks * t.step - v) <= 1e-9 * v)) {
                 std::ostringstream o;
                 o << "not a whole number of base steps; the step is " << t.step
-                  << " s (section 13.3)";
+                  << " s (section 13.1)";
                 return fail(shown, o.str());
             }
         }
         a.value = v;
+        return true;
+    }
+
+    // value := [ '-' | '+' ] number [ '(' unit ')' ] | enumerator | string
+    struct Value {
+        bool is_name = false, has_unit = false, is_text = false;
+        std::string name, unit, text;
+        double number = 0.0;
+        bool numeric() const { return !is_name && !is_text; }
+    };
+
+    // The value and the `;` after it.
+    bool value(const std::string& shown, Value& out) {
+        bool &is_name = out.is_name, &has_unit = out.has_unit, &is_text = out.is_text;
+        std::string &name = out.name, &unit = out.unit, &text = out.text;
+        double& v = out.number;
+        if (i_ < s_.size() && s_[i_] == '"') {
+            if (!string_lit(text))
+                return fail(shown, "a string is closed on its own line, and its escapes are "
+                                   "\\\" \\\\ \\n \\r \\t \\0 (section 3.6)");
+            is_text = true;
+        } else if (i_ < s_.size() && ident_char(s_[i_], true)) {
+            ident(name);
+            is_name = true;
+        } else {
+            double sign = 1.0;
+            if (i_ < s_.size() && (s_[i_] == '-' || s_[i_] == '+')) {
+                sign = s_[i_] == '-' ? -1.0 : 1.0;
+                ++i_;
+                if (!blank()) return false;
+            }
+            if (!number(v)) return fail(shown, "expected a number or an enumerator");
+            v *= sign;
+        }
+        if (!blank()) return false;
+        if (i_ < s_.size() && s_[i_] == '(') {
+            if (is_name) return fail(shown, "an enumerator takes no unit");
+            if (is_text) return fail(shown, "a string takes no unit");
+            int depth = 0;
+            const std::size_t at = i_;
+            for (; i_ < s_.size(); ++i_) {
+                if (s_[i_] == '(') ++depth;
+                if (s_[i_] == ')' && --depth == 0) break;
+                if (s_[i_] == '\n' || s_[i_] == ';') break;
+            }
+            if (i_ >= s_.size() || s_[i_] != ')') return fail(shown, "expected `)` to close the unit");
+            unit = s_.substr(at + 1, i_ - at - 1);
+            ++i_;
+            has_unit = true;
+            if (!blank()) return false;
+        }
+        if (i_ >= s_.size() || s_[i_] != ';') {
+            if (i_ < s_.size() && line_ == at_line_)
+                return fail(shown, "a compiled model accepts a number with an optional unit, "
+                                   "an enumerator or a string, and not an expression "
+                                   "(section 14.1)");
+            return fail(shown, "expected `;` after the value");
+        }
+        ++i_;
+        return true;
+    }
+
+    // Section 4.2: the number in the target's canonical unit.
+    bool in_unit(const std::string& shown, const SettingRow& row, Value& w) {
+        Unit from, to;
+        UnitParser p(w.unit);
+        if (!p.parse(from)) return fail(shown, p.error());
+        for (int k = 0; k < 8; ++k) to.dim[k] = row.dim[k];
+        to.scale = row.scale;
+        to.offset = row.offset;
+        std::string written = w.unit;
+        while (!written.empty() && written.front() == ' ') written.erase(0, 1);
+        while (!written.empty() && written.back() == ' ') written.pop_back();
+        if (!unit_compatible(from, to))
+            return fail(shown, "incompatible units: (" + written + ") where (" + row.unit +
+                                   ") is declared");
+        w.number = unit_convert(w.number, from, to);
         return true;
     }
 
@@ -2388,6 +2600,7 @@ private:
     std::string err_;
     bool located_ = true;
     std::string base_;
+    SourceFiles* files_ = nullptr;
 };
 
 )SERT"
@@ -2422,14 +2635,26 @@ inline std::string source_string(const std::string& s) {
     return out + "\"";
 }
 
-// Section 14.1's dump. `values[r]` is row r's current value for a Setting or
+// `sim Name { ... }` around lines, each indented.
+inline std::string sim_text(const char* name, const std::string& says, const std::string& lines) {
+    std::string out = says + "sim " + name + " {\n";
+    for (std::size_t i = 0; i < lines.size();) {
+        const std::size_t end = lines.find('\n', i);
+        if (end > i) out += "    " + lines.substr(i, end - i);
+        out += '\n';
+        i = end + 1;
+    }
+    return out + "}\n";
+}
+
+// Section 14.1's dump, for sim_text(). `values[r]` is row r's current value for a Setting or
 // Initial row and is unused for an Element row, whose bound elements arrive
 // in `elements` instead: an array's uniform default has no path to write.
 // `pins[r]` says row r was overridden, and is read only for a linked row, which
 // is then written `detach`; one that still follows its link is written as a
 // comment, since loading it would cut the link. An element is here because it
 // was bound, so under a linked default it is a cut.
-inline std::string dump_source(const char* title, const SettingRow* rows, std::size_t n,
+inline std::string dump_source(const SettingRow* rows, std::size_t n,
                                const double* values, const std::vector<Assignment>& elements,
                                const std::string* texts = nullptr, const bool* pins = nullptr) {
     enum How { Plain, Structural, Detached, Follows };
@@ -2470,9 +2695,11 @@ inline std::string dump_source(const char* title, const SettingRow* rows, std::s
     for (const Line& l : settings) w = l.path.size() > w ? l.path.size() : w;
     for (const Line& l : initial) w = l.path.size() > w ? l.path.size() : w;
 
-    std::string out = std::string("// ") + title +
-                      ": how the run is configured (section 14.1): every setting and initial\n"
-                      "// condition, then the run's length, the recording, the log and the inputs.\n";
+    std::string out;
+    for (const Line& l : run)
+        out += l.value.compare(0, 3, "inf") == 0
+                   ? "// " + l.path + ": none, so the run goes on until it is stopped\n"
+                   : l.path + " = " + l.value + ";\n";
     auto section = [&](const char* head, const std::vector<Line>& ls, std::size_t width) {
         if (ls.empty()) return;
         out += std::string("\n// ") + head + "\n";
@@ -2487,7 +2714,6 @@ inline std::string dump_source(const char* title, const SettingRow* rows, std::s
     };
     section("settings", settings, w);
     section("initial conditions", initial, w);
-    section("the run (section 13.3)", run, 0);
     return out;
 }
 
@@ -2539,14 +2765,16 @@ inline std::string list_source(const char* title, const ChannelRow* rows, std::s
     }
     std::size_t w = 0;
     for (const Line& l : lines) w = l.path.size() > w ? l.path.size() : w;
-    std::string out = std::string("// ") + title +
-                      ": every channel this model can record (section 13.5). The selected\n"
-                      "// ones are lines and the rest are commented out: uncomment or delete,\n"
-                      "// then load this back as a settings source.\n";
+    std::string out;
     out += "record {\n    clear;\n";
     for (const Line& l : lines)
         out += "    " + l.path + std::string(w - l.path.size(), ' ') + "   // [" + l.label + "]\n";
-    return out + "}\n";
+    return sim_text(title,
+                    std::string("// ") + title +
+                        ": every channel this model can record (section 13.5). The selected\n"
+                        "// ones are lines and the rest are commented out: uncomment or delete,\n"
+                        "// then load this back, or include it.\n",
+                    out + "}\n");
 }
 
 )SERT"

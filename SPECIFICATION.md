@@ -22,7 +22,7 @@ lowered ahead of time to dependency-free C++20.
 11. [Verbatim C++ regions](#11-verbatim-c-regions)
 12. [Build metadata](#12-build-metadata)
 13. [The sim file](#13-the-sim-file)
-14. [The settings source](#14-the-settings-source)
+14. [Configuring a compiled model](#14-configuring-a-compiled-model)
 15. [Lowering to C++](#15-lowering-to-c)
 16. [Diagnostics](#16-diagnostics)
 17. [Grammar summary](#17-grammar-summary)
@@ -36,14 +36,13 @@ lowered ahead of time to dependency-free C++20.
 
 ### 1.1 What this document specifies
 
-This document specifies the **surface language** — three file kinds and their
+This document specifies the **surface language** — two file kinds and their
 meaning:
 
 | Kind | Extension | Contents |
 |---|---|---|
 | Model file | `.se` | Exactly one public `node`, `type` or `finite` declaration, plus optional file-private helpers. |
-| Sim file | `.sim` | One `sim` declaration: the run/experiment configuration. |
-| Settings source | `.settings` | A flat list of path-addressed setting and initial-condition overrides. |
+| Sim file | `.se-sim` | One `sim` declaration: a run, or a piece of one that others include. |
 
 It also specifies the **shape of the lowering** (§15) to the extent that the
 generated code is a public contract — the state-vector layout, the unit manifest,
@@ -196,7 +195,7 @@ toolchain's standard library, whole into `frozen/`, and writes `se.frozen` besid
 roots file:
 
 ```
-sec 0.4.1
+sec 0.5.0
 root .
 copy frozen/nodes
 copy frozen/stdlib
@@ -238,7 +237,7 @@ A mismatch is an error (`SE0301`). The declaration exists so that a reader — o
 grep — can see a file's package without reconstructing the root set; location
 remains the identity.
 
-`.sim` and `.settings` files have no `package` declaration. They are not library
+`.se-sim` files have no `package` declaration. They are not library
 members and are named by filesystem path only.
 
 ### 2.3 One public declaration per file
@@ -422,10 +421,10 @@ includes:
 
 - the build primitives `link`, `include_dir`, `define`, `cflag`, the tag keyword
   `when`, and the platform atoms — contextual inside `build`;
-- every sim-file key (`root`, `step`, `solver`, `duration`, `settings`,
-  `record`, `log`, `file`, `every`, `level`, `levels`, and `clear` inside a
-  record body) — contextual inside `sim`, and `record`, `log` and their bodies'
-  keys likewise inside a settings source (§14);
+- every word of a sim file but `sim`: `include`, `detach`, `record`, `log`,
+  `inputs`, their bodies' keys (`file`, `every`, `level`, `levels`, `hold`,
+  `clear`), and `root`, `step`, `solver` and `duration` after `sim.` — contextual
+  there;
 - annotation names and their keys (`diagram`, `collapsed`, `expanded`) —
   recognised only after an `@` (§6.15);
 - `layout`, with `at` inside it — a section only with a `{` after it (§6.9.4);
@@ -471,7 +470,7 @@ A string literal may not span a line break; an unterminated literal is an error
 passed through, so that adding escapes later is not a silent behaviour change.
 
 The same literal, with exactly these escapes, is how a string value (§5.1b) is
-written in a settings source (§14) and in a dump (§14.1). A compiled model
+written in a sim file (§13) and in a dump (§14.1). A compiled model
 reads and writes the same set, so text with a quote, a backslash or a line
 break round-trips through a dump.
 
@@ -595,7 +594,7 @@ Every one of these is a declarative site, checked at stage 4:
 3. A state default against the state's unit.
 4. A wire: the producing port's unit against the consuming port's — per field,
    for records, and per unit argument for a parametric record (§5.2).
-5. A sim-file or `.settings` value against its target's unit.
+5. A sim file's value against its target's unit.
 6. A recorded signal's unit, for the CSV header and the manifest.
 
 **Derivative units are derived, never declared.** `continuous omega (rad/s)`
@@ -1327,7 +1326,7 @@ Between construction and `init()`, a compiled model passes through
 **configuration**:
 
 1. Every setting holds the value elaboration computed for it.
-2. Overrides are applied from the §14 settings source, each **pinning** its
+2. Overrides are applied from the sources of §14, each **pinning** its
    target.
 3. Derived defaults (§6.2) and flow-down expressions (§6.9.1) are re-evaluated
    in dependency order, **skipping pinned settings**.
@@ -1367,7 +1366,7 @@ against the target's recorded dimension (§15.6) by the loader, which is the sam
 check applied to a value that arrives later.
 
 **A configuration that fails does not start a run.** Four things can be wrong
-here — a settings source that cannot be applied (§14.1: a path the model does
+here — a source that cannot be applied (§14.1: a path the model does
 not have, a dimension that disagrees with §15.6, a right-hand side the loader
 does not accept), an array extent that is not a non-negative integer, an element
 path (`bw.w1[3]`) that is out of range for the extent step 4 computed, and a
@@ -1381,7 +1380,7 @@ node having executed.
 compile stage (§16.4) and carries a source span; these arise in a shipped binary
 with no source in reach, and the last three of the four are not detectable at
 compile time at all. They are reported by the model against a *path*, in the
-mechanism §14 defines for a rejected settings source, and the catalogue in §16.4
+mechanism §14 defines for a rejected source, and the catalogue in §16.4
 deliberately does not cover them.
 
 #### 6.2c Record settings
@@ -1401,7 +1400,7 @@ settings {
 
 **A record setting is a tree of scalar leaf settings, and only the leaves are
 real.** This is the whole of the design. §6.2's dependency graph, `SE0421` cycle
-detection, required-ness, pinning, §6.2b step 3, the §13.2 override path and the
+detection, required-ness, pinning, §6.2b step 3, the §13.3 override path and the
 §15.6 manifest row all keep operating on scalars, exactly as before; a record
 setting simply contributes more than one of them. Nothing in §7 became
 record-valued, which is why §7.2's "every value is a real number with a
@@ -1475,7 +1474,7 @@ expressions has stopped being the small total language §7.4 argues for.
 
 ##### What did not change
 
-- **An override addresses a leaf, never a record** (§13.4).
+- **A compiled model's override addresses a leaf, never a record** (§13.4).
 - **The compiled model's loader is untouched** (§14.1). It still reads a flat
   path and a number with an optional unit suffix, because that is all a leaf
   ever is.
@@ -2062,7 +2061,7 @@ without the user writing an ordering anywhere.
 **A composite's settings therefore exist at run time**, unlike its ports and
 wires, which flatten away entirely (§15.2). They are the inputs to the flow-down
 expressions, and overriding one at configuration is the whole point of
-addressing a path like `front.left.mass` (§13.2). They compute nothing beyond
+addressing a path like `front.left.mass` (§13.3). They compute nothing beyond
 §6.2b step 3 — but because they are real members, one may be *read* as a wire
 source (§6.9.2), which is the cheapest **live** constant the language offers.
 
@@ -2265,7 +2264,7 @@ group := { annotation } 'group' string '{' { instance | wire | group } '}'
 ```
 
 - **A group is diagram-only.** It changes no path, no generated identifier, no
-  setting, no `.sim` address and no §8.5 order: `xyAccel` above is still
+  setting, no path (§13.3) and no §8.5 order: `xyAccel` above is still
   `xyAccel`, never `tilt.xyAccel`. Deleting every group from a model changes
   the topology outputs (§15) and nothing else. That is the whole point of the
   construct and its whole limit. A section that should have its own settings,
@@ -2727,7 +2726,7 @@ arg        := identifier [ '=' ( string | number | identifier ) ]
   followed by anything else — a wire, a `use`, a section, the end of a block —
   annotates nothing (`SE0287`).
 - **It is metadata.** An annotation never changes a path, a generated
-  identifier, a setting, a `.sim` address, the §8.5 order, the unit manifest or
+  identifier, a setting, a path (§13.3), the §8.5 order, the unit manifest or
   a `sec --doc` page. Deleting every annotation from a model changes the
   topology page (§15) and nothing else.
 - **Why `@` and not a contextual word.** The `@` gives every annotation, at
@@ -2783,7 +2782,7 @@ already.
 
 A small, total, side-effect-free expression language, evaluated **once per run,
 never per tick**. It appears in exactly four places: setting defaults, setting
-bindings at instantiation, state defaults, and sim-file / `.settings` values.
+bindings at instantiation, state defaults, and a sim file's values.
 (`tests {}` cells are §7 expressions too, at §7 sites — §6.13.)
 
 `sec` evaluates it at elaboration to produce the values a model starts with, and
@@ -2855,7 +2854,7 @@ override, a test cell — takes an **enumerator, written bare**:
 ```
 finite link: LinkState = IDLE;          // a state default
 node dev : Device { policy = RETRY; };  // a binding
-dev.link = CONNECTED;                   // a sim-file or .settings override
+dev.link = CONNECTED;                   // a sim file's line
 ```
 
 The site's type says which finite type the name belongs to, so `IDLE` can mean only
@@ -2882,7 +2881,7 @@ which copies it:
 ```
 host: string(64) = "127.0.0.1";          // a setting's default
 node tx : Sender { host = param.host; };  // a binding that flows down
-tx.host = "rig-pc";                       // a sim-file or .settings override
+tx.host = "rig-pc";                       // a sim file's line
 ```
 
 That is the whole of text in §7, as it is for an enumerator: no operation
@@ -3327,18 +3326,18 @@ out, then spin.
   See §13.6 for the metrics.
 
 **Why not in the sim file.** Earlier versions put `mode: realtime`, `sync` and
-`window` in the `.sim`, and the generated `tick()` waited at every frame
+`window` in the sim, and the generated `tick()` waited at every frame
 boundary. A host could then not run a real-time model flat out — in a test, say
 — without editing the experiment, nor pace a batch one, nor choose its own
 frame. Whether a run keeps pace with the wall is a property of how it is run,
 not of the model or the experiment, so it moved to the host. The three keys
-are now an error (`SE0265`) rather than unknown entries, so an old `.sim`
+are now an error (`SE0265`) rather than unknown entries, so an old sim
 says what happened to them. The emitted example host takes the frame from its
 command line as `--realtime SYNC` (§12.4).
 
 ### 9.5 The solver
 
-The solver is **global, not per-node** (`solver: rk4;`). Mixing integrators
+The solver is **global, not per-node** (`sim.solver = rk4;`). Mixing integrators
 across one state vector was deliberately kept closed. Normative values are
 `euler`, `rk2`, and `rk4`; the menu beyond that is an open question.
 
@@ -3873,7 +3872,7 @@ external build tool:
   - `main.cpp` is an example host that uses the header alone. It is what the
     `run` and `exe` modes build, and `--no-main` suppresses it. It takes its
     whole configuration — settings, initial conditions, run length, channels
-    and log — as a list of settings sources on its command line (§14.1). The
+    and log — as a list of sources on its command line (§14.1). The
     run's length is `tick_count()`, `sim.duration` in steps; `step_seconds`
     stays a constant. It runs flat out unless
     given `--realtime SYNC`, a time that is a whole number of base steps, and
@@ -3894,7 +3893,7 @@ external build tool:
     written when `main.cpp` and the scripts are.
 - **Two scripts, one set of modes.** `build.ps1` for Windows and `build.sh` for
   a POSIX shell. They differ in quoting and in how an exit code is read, and
-  take the same modes: `run` (build the exe and run it as the `.sim`
+  take the same modes: `run` (build the exe and run it as the sim
   describes; the default), `exe`, `lib` (a static library of the model and its
   C layer, plus both headers, `se_serve.hpp` and `se_pipe.hpp`, so `main.cpp` builds against
   it; the library serves nothing), `dynamic` (a DLL or shared object that exports
@@ -3934,14 +3933,17 @@ The experiment configuration lives in **its own file**, keyword `sim`:
 
 ```
 sim Demo {
-    root:     Vehicle { total_mass = 1500 (kg); };
-    step:     1 (ms);
-    solver:   rk4;
-    duration: 10 (s);
+    include "vehicle_heavy.se-sim";
 
-    settings: "vehicle_heavy.settings";
+    sim.root     = demo.Vehicle;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 10 (s);
 
-    record: {
+    total_mass      = 1500 (kg);
+    front.left.mass =  340 (kg);
+
+    record {
         file  = "run.csv";
         every = 10;
         plant.out.velocity;
@@ -3951,7 +3953,7 @@ sim Demo {
         sim.overrun_pct;
     }
 
-    log: {
+    log {
         file  = "run.log";
         level = info;
         levels { front.left = debug; }
@@ -3959,45 +3961,105 @@ sim Demo {
 }
 ```
 
+**A sim file says only what differs.** The model carries its own values, and a
+sim names the model, the clock, and whatever this run changes. What several runs
+share goes in a sim file of its own, which each of them includes (§13.2). There
+is one format, so a line or a section copies from any sim file to any other.
+
 **Why separate from the model:** one model gets run many ways — 1 ms on target
 versus 0.1 ms offline, a 10-second manoeuvre versus a 10-minute soak.
 If configuration lived in the node, swapping experiments would mean editing the
 model, and the model would stop being the thing under test.
 
-### 13.1 Entries
+### 13.1 The lines of a sim
 
-| Entry | Form | Default |
+| Line | Form | Default |
 |---|---|---|
-| `root:` | `qualified_name [ '{' bindings '}' ] ';'` | required |
-| `step:` | time expression | required |
-| `solver:` | `euler` · `rk2` · `rk4` | `rk4` |
-| `duration:` | time expression | required |
-| `settings:` | string — a `.settings` path | none |
-| `record:` | a record body, §13.5 | no recording |
-| `log:` | a log body, §13.7 | console only |
-| `inputs:` | an inputs body, §13.8 | the host drives every root input |
+| `include` | `include "path";`, before every other line | none |
+| `sim.root` | `sim.root = qualified_name;` | required to run |
+| `sim.step` | a time | required to run |
+| `sim.solver` | `euler` · `rk2` · `rk4` | `rk4` |
+| `sim.duration` | a time | none: whoever runs it says |
+| a setting or an initial value | `path = value;` (§13.3) | the model's own |
+| `record { }` | a record body, §13.5 | no recording |
+| `log { }` | a log body, §13.7 | console only |
+| `inputs { }` | an inputs body, §13.8 | the host drives every root input |
 
-Each entry may appear at most once (`SE0260`). Whether a run keeps pace with wall
-time is not an entry: it is the host's choice (§9.4), and the `mode`, `sync` and
-`window` entries of earlier versions are rejected as removed (`SE0265`).
-Block-valued entries (`record:`, `log:`, `inputs:`) take **no trailing
-semicolon**; scalar entries require one.
+`sim` is reserved (§3.4), so the run's own lines can collide with no model path.
+An unknown one is `SE0261`. **Every line sets one thing**, so within one file each
+may be given once (`SE0260`). Between files, giving it again is what layering
+*is* (§13.2). A section may appear more than once, and adds its edits in order.
+Lines end with a semicolon, and sections do not.
 
-**`record:`, `log:` and `inputs:` take exactly the body a settings source's
-`record`, `log` and `inputs` sections take** (§14), so a block copies between a
-`.sim` and a `.settings` file unchanged. The body of earlier versions — `file:` and
-`every:` with colons, the channels inside `signals { }`, `levels { p: debug; }`
-— is `SE0266`, and the help shows the new form. Each entry here is the bottom
-layer of its kind: `duration:` is what `sim.duration` overrides, `record:` is the
-selection a settings source's `record` section edits, `log:` is what a `log`
-section edits, and `inputs:` is the file an `inputs` section replaces and the
-holds it adds to (§13.3).
+`sim.root` is what makes a model runnable: it names the single top-level node to
+instantiate. A setting of that node is a line like any other,
+`total_mass = 1500 (kg);`.
 
-The `root` entry is what makes a model runnable: it names the single top-level
-node to instantiate, and may bind its settings exactly as an instance in a
-`structure` block does.
+**The duration may be left out.** Some runs have a natural length and some are
+as long as whoever runs them wants. `sim.duration` is a whole number of base
+steps, or `SE0267`. When the sim gives none:
 
-### 13.2 Path addressing
+- the generated application stops at once and asks for `--duration` (§14.1),
+  unless a table of inputs ends the run (§13.8) or another program does
+  (`--pipe`, `--debug`, `--monitor`);
+- `tick_count()` is `UINT64_MAX`, `get("sim.duration")` is infinite, and `done()`
+  stays false until something ends the run;
+- an FMU's description suggests no stop time (§14.5).
+
+Earlier versions wrote `key: value;` entries, put the root's settings in braces
+after its name, and kept overrides in a `.settings` file of their own. All of
+that is `SE0266`, reported once, and the help shows the new form. So are the
+`record` and `log` bodies with `file:`, `signals { }` and `levels { p: debug; }`.
+Whether a run keeps pace with wall time is the host's choice (§9.4), and
+`sim.mode`, `sim.sync` and `sim.window` are rejected as removed (`SE0265`).
+
+### 13.2 Includes
+
+```
+sim LongRun {
+    include "vehicle_heavy.se-sim";
+    include "outputs.se-sim";
+
+    sim.duration = 600 (s);
+}
+```
+
+**An include brings in everything the file says**: its root, step, solver and
+duration, its values, its recording, log and inputs. The path is relative to the
+file that names it. One that cannot be read is `SE0304`.
+
+**Last writer wins, and the page shows the order.** Includes come before a file's
+own lines (`SE0275`), so the order on the page is the order they apply in:
+
+1. A file's includes, first to last. A later one wins over an earlier one.
+2. The file's own lines, which win over all of them.
+
+This holds at every depth: an included file wins over what it includes itself.
+Sections layer by the same rule, one edit at a time, so what two files record
+adds up and a later `clear;` starts again (§13.5).
+
+**A file reached twice is read once**, where it is first met. Two files may both
+include a third, which is then beneath both. Reading it again would undo what the
+first of them changed. A file that includes itself, directly or by way of another,
+is `SE0276`.
+
+**A sim that ends up with no root or no step cannot run** (`SE0262`). It is not
+wrong to write one: it is a shared piece, a parameter set or a list of channels,
+for other sims to include.
+
+```
+// outputs.se-sim: the channels for this study
+sim Outputs {
+    record {
+        clear;
+        file = "heavy.csv";
+        plant.out.velocity;
+        front.left.out.force;
+    }
+}
+```
+
+### 13.3 Settings by path
 
 **Path addressing is the keystone** shared by setting overrides, initial
 conditions, and recording: a **dotted path from the root**, of
@@ -4013,16 +4075,13 @@ sim.overrun_pct              // an engine metric
 The separator is the same `.` used for port access, and namespaces are
 deliberately not visually distinguished — one addressing scheme, learned once.
 
-### 13.3 Settings inflow
-
 Resolution order, **last writer wins**:
 
 1. Definition default (§6.2)
 2. Flow-down expression at instantiation (§6.9.1)
-3. The sim file's `root` block
-4. The external `.settings` source (§14) presented to `sec`
-5. The external `.settings` source presented to the **compiled model** at
-   configuration (§6.2b)
+3. The files the sim includes, in order (§13.2)
+4. The sim file's own lines
+5. A source presented to the **compiled model** at configuration (§6.2b, §14)
 
 Sources 1–4 are seen by `sec` and decide the values the generated code starts
 with. Source 5 is the same grammar arriving later, at a carrier `sec` never sees
@@ -4051,8 +4110,8 @@ detach front.left.mass = 340 (kg);   // stops following total_mass
 ```
 
 A `detach` on a setting that is not linked is refused as well (`SE0463`): a
-literal default, a literal binding, a state whose default is a literal,
-`sim.duration`.
+literal default, a literal binding, a state whose default is a literal, or one of
+the `sim.` lines.
 Every `detach` in a source therefore cuts something, and every cut in a source
 says so. A reader, or a script, can find each place a configuration departs
 from the relationships the model's author drew by searching for one word.
@@ -4060,7 +4119,7 @@ from the relationships the model's author drew by searching for one word.
 Which of the two a line needs depends only on the model, never on the order of
 sources: a later source that sets a setting an earlier one detached still
 writes `detach`, because the setting is still linked in the model. The rule
-covers overrides only — the sim file's `root` block, a settings source, and the
+covers overrides only — a sim file's lines, wherever they arrive, and the
 host's calls (§14.1). A **binding** is the author configuring a child, and may
 set any setting; a `detach` written on one is refused (`SE0463`), as is one on
 a node test's preamble (§6.13).
@@ -4069,29 +4128,20 @@ a node test's preamble (§6.13).
 generated code keeps the link and starts the setting pinned at the override's
 value, rather than folding it to a literal. The binary still knows the setting
 is linked, so a configuration-time override of it needs `detach` as well, and a
-settings file that loads with `sec` loads with the binary.
+file that `sec` accepts loads with the binary.
 
 An override may target a **setting or a state**, never an **output** (outputs are
 computed). The resolver therefore only has to disambiguate setting-versus-state
 (`SE0460`).
 
-**The run itself layers the same way.** Four things about a run that are not
-model values ride the same sources, in the same order:
-
-| | bottom layer | edited by |
-|---|---|---|
-| the run's length | `duration:` | `sim.duration = 20 (s);` |
-| the recorded channels, file and rate | `record:` | a `record { }` section (§13.5) |
-| the log file and levels | `log:` | a `log { }` section (§13.7) |
-| the inputs file | `inputs:` | an `inputs { }` section (§13.8) |
-
-`sim` is reserved (§3.4), so `sim.duration` can collide with no model path. It
-is a whole number of base steps, or `SE0267`; `step` itself is not settable,
-because every rate in the model is an integer count of it (§9.2). Each source
-applies its lines in order, and sources apply in the order given — the `.sim`'s
-entries, its `settings:` file, then each source the compiled model is handed,
-left to right. A dump (§14.1) writes all four, so loading it reproduces the
-run.
+**The run itself layers the same way**, in the same order: its length by
+`sim.duration`, and the recording (§13.5), the log (§13.7) and the inputs file
+(§13.8) by their sections. `sim.step` and `sim.solver` are settled when the code
+is generated, because every rate in the model is an integer count of steps (§9.2)
+and the integrator is compiled in; `sim.root` is the model itself. A source
+handed to a compiled model may still say them, as any whole sim file does, and is
+refused if it says something else (§14). A dump (§14.1) writes all of it, so
+loading it reproduces the run.
 
 ### 13.4 Initial conditions
 
@@ -4134,18 +4184,20 @@ itself cuts the link, and is written `detach dly.z = 4 (m);`. On an array state
 the default still fills every element, and an override of one element is a cut
 of that element alone: `detach bw.w1[3] = 0 (-);`.
 
-**A record setting is addressed one leaf at a time** (§6.2c), and never as a
-whole (`SE0460`):
+**A record setting is addressed by leaf, or given whole** (§6.2c):
 
 ```
-cue.limit.z = 4.0 (m/s^2);       // ok
-cue.limit   = { … };             // SE0460 — a record has no single value
+cue.limit.z = 4.0 (m/s^2);                     // one leaf
+cue.limit   = { x = 5.0, y = 5.0, z = 4.0 };   // the record, as a binding would
 ```
 
-This is the same rule as the one below it, for the same reason: §7 has no
-aggregate value a running model could be handed, and §14.1's loader reads a
-number. The leaf paths are exactly the ones §15.6 lists, so a `.settings` file
-is checkable against the manifest without knowing that a record was involved.
+A brace list follows §6.2c's rules, as it does where a parent binds the setting.
+Of a line for a leaf and a line for its record, the later one wins for that leaf.
+
+**A compiled model takes leaves only.** §7 has no aggregate value a running model
+could be handed, and §14.1's loader reads a number. The leaf paths are exactly
+the ones §15.6 lists, so a file is checkable against the manifest without knowing
+that a record was involved, and a dump writes leaves.
 
 **An array state is addressed one element at a time.** There is no path naming
 the whole array, because §7 has no aggregate value to assign to it and the
@@ -4166,7 +4218,7 @@ Recording is **quantitative**: an aligned numeric time-series table, distinct fr
 logging in every respect.
 
 ```
-record: {
+record {
     file  = "run.csv";
     every = 10;                    // decimate: every 10th base tick
     plant.out.velocity;
@@ -4185,8 +4237,7 @@ record: {
 | `file = "…";` | where the table is written; `run.csv` if never set; may hold `{time}` |
 | `every = N;` | write every Nth base tick; 1 if never set |
 
-The same body is a `record` section in a settings source (§14), and the
-sections layer (§13.3): one file builds a baseline of channels, a later one
+Sections layer (§13.2): one file builds a baseline of channels, a later one
 removes a few, and one that starts with `clear;` starts from scratch. Removing
 an unselected channel is not an error, so a "turn these off" file layers on any
 baseline. Columns are in the order their channels were added; the header names
@@ -4286,7 +4337,7 @@ column is headed by its canonical path. The effect is exactly that of writing
 out the lines it matches:
 
 ```
-record: {
+record {
     wash.aout.*;          // wash.aout.x, wash.aout.y, wash.aout.z
     wash.**.state.*;      // every state of every leaf inside wash
     bw.state.w1[*];       // every element of one array state
@@ -4318,14 +4369,14 @@ record: {
   `-wash.**;` layers on any baseline. An array state whose extent settles at
   0 counts as matched and gives no columns.
 
-**Every path the `.sim` could record can be chosen at run time** (§14.1). The
+**Every path a sim could record can be chosen at run time** (§14.1). The
 compiled model carries a table of every recordable channel — each leaf's
 outputs, states and vars, each port at every level of nesting, the
 `sim.*` metrics — and resolves a path against it exactly as `sec` resolves one
 here: the same qualified and bare forms, the same ambiguity, the same
 patterns, and the same conversions on a port's chain. An undriven port is not in the table. An array
 state is one entry, its elements named by index at the extent configuration
-settles. The `.sim`'s `record:` is therefore only the selection a run starts
+settles. The sim's `record` is therefore only the selection a run starts
 with, and choosing another one needs no regeneration.
 
 ### 13.6 Real-time instrumentation
@@ -4367,7 +4418,7 @@ self-documenting in a CSV header, and `-` in the manifest either way:
 Logging is **qualitative**: asynchronous, unaligned text and events.
 
 ```
-log: {
+log {
     file  = "run.log";
     level = info;                    // global threshold
     levels { front.left = debug; }   // per-node-path overrides
@@ -4378,8 +4429,7 @@ Levels are `trace`, `debug`, `info`, `warn`, `error`. The console always receive
 `warn` and above regardless of the configured threshold. The file format is plain
 text; a structured alternative is an open question.
 
-The same body is a `log` section in a settings source (§14), and sections layer
-(§13.3): `file` and `level` are single values and the last writer wins; each
+Sections layer (§13.2): `file` and `level` are single values and the last writer wins; each
 `levels` line sets one path's threshold, and a later line for the same path
 replaces it. Per-node levels keep their own `levels { }` so that a node path
 can never be mistaken for `file` or `level`. A log file is opened when the run
@@ -4396,7 +4446,7 @@ for them to be kept in a queue instead (§14.1), and the file is not affected.
 A run's root inputs can come from a CSV table instead of from the host:
 
 ```
-inputs: {
+inputs {
     file = "drive.csv";
 }
 ```
@@ -4410,9 +4460,8 @@ inputs: {
 | `clear;` | end every `hold`; the file stays |
 
 A later section replaces the file, and `file = "";` means none: the host drives
-every root input, as it does with no section at all. The same body is an
-`inputs` section in a settings source (§14), and a generated application takes
-`--inputs FILE` as shorthand for one that names a file (§14.1). The file is
+every root input, as it does with no section at all. A generated application
+takes `--inputs FILE` as shorthand for a section that names a file (§14.1). The file is
 read, not written, so its name may not hold `{time}` (`SE0269`); any other
 brace is `SE0268`, as in every file name (§13.5).
 
@@ -4442,7 +4491,7 @@ time (s), axle_torque [N*m], ground_speed [km/h], gear [drive.Gear]
 - A root input with no column is still the host's to write.
 
 **A header's unit is converted.** A column's bracket is checked and
-converted, as a unit suffix in a settings source is (§14.1), so a
+converted, as a unit suffix on a setting is (§14.1), so a
 `ground_speed [km/h]` column drives an `m/s` input. An incompatible unit is
 refused. So is a missing one where the input has a dimension, because a bare
 number there could mean anything. A dimensionless input takes `[-]`, `[]` or
@@ -4484,7 +4533,7 @@ inputs {
   refuses it too. Naming an input that holds anyway, or one the file has no
   column for, changes nothing.
 - **A hold belongs to the input, not to the file.** A later `file` line keeps
-  it, so a `.sim` can say once which of its inputs step, and `--inputs` can
+  it, so a sim can say once which of its inputs step, and `--inputs` can
   then name any table. `clear;` ends every hold.
 - The `info` line that names the inputs a file drives marks the held ones.
 
@@ -4492,7 +4541,7 @@ inputs {
 - The first row must be at or before *t* = 0. A table that starts later is
   refused, since the values before its first row would be invented.
 - The run ends at whichever comes first: `sim.duration`, or the last tick at
-  or before the last row. Either way the reason is `completed` (§10.3). When it
+  or before the last row. With no duration it is always the file. Either way the reason is `completed` (§10.3). When it
   is the file that ends the run, one `info` line says so: `the run ended at 12
   s, where drive.csv ends`.
 - `tick_count()` reports the shorter length once `init()` has read the table.
@@ -4510,15 +4559,17 @@ sampled faster than the model is interpolated, never snapped to a nearby row.
 written over whatever the host wrote to those inputs. One `info` line at
 `init()` names the inputs the file drives and those it leaves to the host.
 
-**A relative name is relative to the settings file that gave it.**
-- A settings file loaded at run time through `load_settings_file` (§14.1),
-  which is how the generated application loads `--settings`, resolves a
-  relative name in its `inputs` section beside itself. A recipe directory can
-  then carry its own data.
+**A relative name is relative to the file that gave it, when the model reads that
+file.**
+- A sim file loaded at run time through `load_settings_file` (§14.1), which is how
+  the generated application loads `--settings`, resolves a relative name in its
+  `inputs` section beside itself, and so does each file it includes. A recipe
+  directory can then carry its own data.
 - Everything else resolves against the working directory: `--inputs`, text
-  passed to `load_settings`, the key-value call, and the `.sim`. The `.sim`
-  and the settings file it names are read when the model is generated, and
-  the application runs somewhere else, so their names are kept as written.
+  passed to `load_settings`, the key-value call, and the sim the model was
+  generated from. That one and what it includes are read when the model is
+  generated, and the application runs somewhere else, so their names are kept as
+  written.
 - An absolute name is never joined.
 - The dump writes the name as joined, so it reproduces the run from the same
   working directory. `inputs_file()` returns it the same way.
@@ -4539,7 +4590,7 @@ significant digits, and otherwise its nearest 9-digit neighbour.
 replay is only as good as the rules above for filling them in:
 - A `double` input comes back exactly, to those 9 digits, only where it was
   linear between rows. A step becomes a ramp one row spacing long, which starts
-  *before* the step: at `step: 1 (ms)` and `every = 10`, a step at 2 s is
+  *before* the step: at `sim.step = 1 (ms)` and `every = 10`, a step at 2 s is
   replayed as a rise from 1.99 s to 2 s.
 - An input that holds, such as an `int`, changes at the first row that shows the
   change, up to `every - 1` ticks late.
@@ -4553,76 +4604,60 @@ recorded row. A change between rows still arrives late, at the next row.
 
 ---
 
-## 14. The settings source
+## 14. Configuring a compiled model
 
-The external settings source is a flat list of path-addressed bindings:
+A compiled model takes the lines of a sim file while it is being configured
+(§6.2b), which is after `sec` is done with it. A **source** is what it is handed:
 
-```
-// vehicle_heavy.settings
-total_mass          = 1800 (kg);
-front.left.mass     =  340 (kg);
-front.left.velocity =    2 (m/s);   // a state's initial value
-rear.tc.slip_limit  = 0.08;
-tx.host             = "rig-pc";     // a string setting (§5.1b)
-```
+| Carrier | Holds |
+|---|---|
+| a file: `--settings`, `load_settings_file` | a whole sim file, `sim Name { … }`, with its includes |
+| text: `--set`, `load_settings` | the same, or only its lines |
 
 ```
-settings_source  := { binding | record_section | log_section | inputs_section }
-binding          := [ 'detach' ] path '=' expression ';'   // detach: §13.3
-path             := identifier { '.' identifier } [ '[' integer ']' ]
-record_section   := 'record' record_body          // §13.5
-log_section      := 'log' log_body                // §13.7
-inputs_section   := 'inputs' inputs_body          // §13.8
+sim Heavy {
+    include "outputs.se-sim";
+
+    total_mass          = 1800 (kg);
+    front.left.mass     =  340 (kg);
+    front.left.velocity =    2 (m/s);   // a state's initial value
+    rear.tc.slip_limit  = 0.08;
+    tx.host             = "rig-pc";     // a string setting (§5.1b)
+}
 ```
+
+There is no format of its own to learn: the file above is one that `sec` would
+read too, or another sim could include. Values, the run's length, the recording,
+the log and the inputs file may come in any mix, and a run may be assembled from
+several sources, each applied over the last (§13.3).
+
+**A source cannot change what the code was generated for.** `sim.root`,
+`sim.step` and `sim.solver` may be there, since a whole sim file has them, and
+must then agree with the model. One that says something else is refused, naming
+both values, rather than ignored: a run that quietly kept its old step would
+answer a question nobody asked.
 
 `detach` is contextual, as the section words are: a path that begins with a
 setting named `detach` goes on with `.`, `[` or `=`, never with another name.
+Every value is unit-checked against its target (§4.3), and a string is written as
+a literal with §3.6's escapes. There are no conditionals and no expressions
+(below): this is deliberately a flat surface that can configure a whole run,
+because it is the layer that scripts and sweeps generate.
 
-**File and string are one grammar, two carriers.** The same text may be passed
-inline — as a command-line flag or through an API call — with no separate syntax.
-Every value is unit-checked against its target (§4.3), and a string is written
-as a literal with §3.6's escapes.
+### 14.1 The operations
 
-A source holds model values, run configuration, or both, in any mix and any
-order: settings and initial conditions as bindings, the run's length as the
-binding `sim.duration`, and the recording, the log and the inputs file as
-sections whose bodies are the `.sim`'s own (§13.1). One file may carry all of them, or a run may be
-assembled from several, each applied in turn (§13.3):
-
-```
-// outputs.settings — the channels for this study, from scratch
-record {
-    clear;
-    file = "heavy.csv";
-    plant.out.velocity;
-    front.left.out.force;
-}
-
-// quiet.settings — layered after it: one channel fewer, less log
-record { -front.left.out.force; }
-log    { level = warn; }
-```
-
-Comments follow §3.2. There is no `package` and no conditionals, and the
-three sections are the only nesting: this is deliberately the flattest surface that
-can configure a whole run, because it is the layer that gets generated by
-scripts and sweeps.
-
-### 14.1 The third carrier: a compiled model
-
-The same grammar is accepted by a **compiled model** at configuration (§6.2b),
-which is the carrier `sec` never sees. A model exposes three operations:
+A model exposes these at configuration:
 
 | | |
 |---|---|
-| `load_settings` | apply a §14 source; each binding pins its target, and cuts a linked one only as `detach` (§13.3) |
+| `load_settings` | apply a source; each binding pins its target, and cuts a linked one only as `detach` (§13.3) |
 | `resolve_settings` | re-evaluate derived defaults and flow-down, skipping pinned |
-| `dump_settings` | emit a §14 source describing how the run is configured |
-| `list_signals` | emit a `record` section offering every channel the model has |
+| `dump_settings` | emit a sim file describing how the run is configured |
+| `list_signals` | emit a sim file offering every channel the model has |
 
-**The whole grammar, sections included.** A compiled model accepts the
-`record`, `log` and `inputs` sections and the `sim.duration` binding as `sec`
-does. A
+**The whole grammar, includes and sections too.** A compiled model accepts the
+`record`, `log` and `inputs` sections and `sim.duration` as `sec` does, and reads
+`include` by the rules of §13.2. A
 section's channel paths resolve against the model's channel table (§13.5), with
 `sec`'s qualified and bare forms and its wording for an ambiguous one; a
 channel's array index, like an override's (§13.4), is checked when
@@ -4695,8 +4730,10 @@ const char* list_signals();
 ```
 
 `load_settings_file` reads the file and loads it as `load_settings` would,
-with the path as its origin. It differs in one way: a relative name in its
-`inputs` section resolves beside the file (§13.8). A file that can't be read
+with the path as its origin. It differs in two ways: the file must be a whole
+`sim Name { … }`, and a relative name in it, of an include or of the inputs file,
+is looked for beside it (§13.8). In text an include is relative to the working
+directory. A file that can't be read
 is refused, with `cannot read PATH`, and like any refused source the refusal
 stands.
 
@@ -4757,7 +4794,7 @@ settled what it can, so array rows appear at the extent the current settings
 give. `record_file()` and `log_file()` return the name as configured, a
 `{time}` pattern included (§13.5). Once `init()` has opened the file, they
 return the name it actually opened. `inputs_file()` returns the name as it
-will be opened, joined to a settings file's directory where §13.8 says so.
+will be opened, joined to its sim file's directory where §13.8 says so.
 
 Two more pairs serve a host that watches a run rather than configures one.
 Unlike everything above, they are **not configuration**: they work before and
@@ -4846,7 +4883,7 @@ const char* reason() const;       // running, completed, stopped, aborted, error
   checked against its target before any is applied; if one fails, none is.
   `load_settings` returns false and `error()` names the origin, the line, the
   path and the reason, worded as `sec` words the same fault:
-  `heavy.settings:3: front.left.mass: incompatible units: (m) where (kg) is
+  `heavy.se-sim:5: front.left.mass: incompatible units: (m) where (kg) is
   declared`.
 - **A failed load stops the run.** The failure is a configuration failure
   (§6.2b): it stands until the model is destroyed, and `init()` refuses to
@@ -4861,7 +4898,7 @@ const char* reason() const;       // running, completed, stopped, aborted, error
 - **What a load may bind** is what §13.3 and §13.4 say an override may target —
   a setting at any depth, one leaf of a record setting, a scalar state's initial
   value, or one element of an array state — plus `sim.duration` and the three
-  sections (§13.3), and nothing else. An output, a whole record, a whole array,
+  sections, and nothing else. An output, a whole record, a whole array,
   and a path the model does not have are each rejected by name.
 - **A bound value is converted, not only checked.** A suffix compatible with
   the target (§4.2, with §4.5's angle rule) is converted to the target's
@@ -4883,9 +4920,10 @@ const char* reason() const;       // running, completed, stopped, aborted, error
     on text return NaN or refuse, and the error names the call to use.
 
 `dump_settings` returns text owned by the model, valid until the next call. It
-is **the recipe for the run**: the settings, in configuration order; the initial
+is **the recipe for the run**, a whole sim file that `sec` reads as readily as the
+model does: the root, the step and the solver; the settings, in configuration order; the initial
 conditions — every scalar state's, and each array-state element that a source
-bound; `sim.duration`; a `record` section that starts with `clear;` and then
+bound; `sim.duration`, if the run has one; a `record` section that starts with `clear;` and then
 names the file, the rate and the selected channels in column order; a `log`
 section; and an `inputs` section that clears first and names each held input,
 with `file = "";` when there is no file. Numbers are written to round-trip
@@ -4894,8 +4932,8 @@ strings are written as literals, escaped as §3.6 says. Because the record and
 inputs sections clear first, loading a dump on top of any configuration
 reproduces the selection exactly, column order included, and the holds.
 
-`list_signals` is **the menu**: a `record` section that starts with `clear;` and
-lists every channel in the table, in tree order, each with its unit as a
+`list_signals` is **the menu**: a sim file whose `record` section starts with
+`clear;` and lists every channel in the table, in tree order, each with its unit as a
 comment — the selected ones as lines, the rest commented out. It is meant to be
 saved, edited by uncommenting or deleting lines, and loaded back as a run's
 channel file. It names channels only — no file and no rate — so it layers
@@ -4906,8 +4944,8 @@ text from its command line:
 
 | | |
 |---|---|
-| `--settings FILE [FILE …]` | load §14 files in order, each through `load_settings_file`; the list may be comma-separated, and the flag repeated |
-| `--set PATH=VALUE` | load one binding, `PATH = VALUE;`; repeatable, in order |
+| `--settings FILE [FILE …]` | load sim files in order, each through `load_settings_file`; the list may be comma-separated, and the flag repeated |
+| `--set PATH=VALUE` | load one line, `PATH = VALUE;`; repeatable, in order |
 | `--duration TIME` | shorthand for `--set sim.duration=TIME` |
 | `--inputs FILE` | shorthand for an `inputs` section naming `FILE` (§13.8), relative to the working directory |
 | `--dump-settings` | after any loads, print `dump_settings()` and exit without running |
@@ -4923,7 +4961,7 @@ Everything a run can be configured with therefore arrives through one list,
 applied left to right:
 
 ```
-mysim.exe --settings default.settings, thisrun.settings, initialcond.settings, outputs.settings
+mysim.exe --settings default.se-sim, thisrun.se-sim, initialcond.se-sim, outputs.se-sim
 ```
 
 ### 14.2 The C interface
@@ -5321,8 +5359,8 @@ repeats.
 
 | Command | Fields | |
 |---|---|---|
-| `set` | `path`, `value`, `detach` | one setting, initial condition or `sim.duration`. A number is in the setting's own unit; a string is what a settings file would say, `"340 (kg)"`. `detach` as in §13.3 |
-| `load` | `text`, `origin` | a settings source (§14), all or nothing. It reaches the recording, the log and the inputs file too |
+| `set` | `path`, `value`, `detach` | one setting, initial condition or `sim.duration`. A number is in the setting's own unit; a string is what a sim file would say, `"340 (kg)"`. `detach` as in §13.3 |
+| `load` | `text`, `origin` | a source (§14), all or nothing. It reaches the recording, the log and the inputs file too |
 | `settings`, `channels`, `dump` | | the settings with their values; everything that can be watched or recorded; `text`, the recipe of §14.1 |
 | `watch` | `channels` | paths or patterns (§13.5), in place of those watched before. Their values come with every step from then on. At any time |
 | `start` | | `init()`. Its reply has `done`, and `next` |
@@ -5401,8 +5439,8 @@ library exports the functions of FMI and nothing else. They are written over the
 C interface of §14.2, in `se_fmi.hpp`.
 
 The host is in charge. It sets the parameters, gives the inputs and keeps the
-time, so an FMU reads and writes no files: the `.sim`'s recording, log file and
-inputs file are left out of it. Its `duration` is only the stop time that the
+time, so an FMU reads and writes no files: the sim's recording, log file and
+inputs file are left out of it. Its `sim.duration` is only the stop time that the
 description suggests; a host may go on past it.
 
 #### Variables
@@ -5411,7 +5449,7 @@ description suggests; a host may go on past it.
 |---|---|
 | a root input | an input; a record's fields each on their own, `ws.speed` |
 | a root output | an output |
-| a setting or an initial value (§14.1) | a parameter, starting at what the `.sim` and its settings file give it |
+| a setting or an initial value (§14.1) | a parameter, starting at what the sim gives it |
 | a structural setting (§6.2) | a constant |
 | any other recordable channel (§13.5) | a local, by the path a recording has it under |
 
@@ -5419,7 +5457,7 @@ description suggests; a host may go on past it.
   SI's. An angle is in rad. A finite type becomes an enumeration, with the
   enumerators' own values. A `///` comment becomes the variable's description.
 - An array state is a variable for each element, `state.x[2]`, as many as the
-  `.sim` gives it.
+  sim gives it.
 - An initial value goes by its settings path, `whl.omega`, beside the live
   state, `whl.state.omega`. Its description says `Initial value`. When a root
   that is a leaf has a state and an output of one name, the initial value is
@@ -5468,8 +5506,8 @@ replaced. `--static-crt` and `--c-prefix` change nothing in an FMU.
 ## 15. Lowering to C++
 
 Normative to the extent stated. A worked, hand-verified example lives in
-[`examples/drivetrain/`](examples/drivetrain/) — four `.se` sources, a `.sim`
-file, the generated C++, the unit manifest, and the runtime header. It compiles
+[`examples/drivetrain/`](examples/drivetrain/) — four `.se` sources, two sim
+files, the generated C++, the unit manifest, and the runtime header. It compiles
 with `cl /std:c++20 /EHsc`, with no third-party packages and no include path
 outside the repository.
 
@@ -5910,7 +5948,7 @@ at the slot's offset without knowing N.
           rx.data               -           buffer(1500)
 ```
 
-Paths are **root-relative** (§13.2): the `root:` entry names a definition, not an
+Paths are **root-relative** (§13.3): `sim.root` names a definition, not an
 instance, so there is no prefix for the root itself.
 
 **Byte offsets are not in the manifest, deliberately.** Padding is decided by the
@@ -5957,7 +5995,7 @@ a static table exactly like the other two.
 **A record setting appears as one row per leaf** (§6.2c), addressed by the
 dotted path — which is what `[signals]` above already does for a record port,
 so this block gains rows and not a new shape. There is no row naming the record
-itself, because there is no value a §14 source could bind to one (§13.4).
+itself, because there is no value a source of §14 could bind to one (§13.4).
 
 **`[settings]` is the configuration schema** (§14.1), not a record of what was
 baked. It names every path a §14 source may bind, the unit that source is checked
@@ -6030,7 +6068,7 @@ five things §6.2b can reject happen in a shipped binary with no source in reach
 and three of them — a non-integer extent, an out-of-range element path, a
 mis-sized host buffer — are not detectable at compile time in principle. They
 are reported against a *path* by the mechanism §14 defines for a rejected
-settings source. Extending the `SE` range to cover them was considered and
+source. Extending the `SE` range to cover them was considered and
 rejected: a code whose diagnostic cannot carry a source span is a different kind
 of thing wearing the same name.
 
@@ -6078,14 +6116,14 @@ of thing wearing the same name.
 | `SE0243` | 2 | A brace list mixes positional and named fields |
 | `SE0250` | 2 | Unknown platform atom in `when` |
 | `SE0251` | 2 | Unknown build primitive |
-| `SE0260` | 2 | Duplicate entry in `sim` |
-| `SE0261` | 2 | Unknown entry in `sim` |
-| `SE0262` | 2 | Missing required `sim` entry |
+| `SE0260` | 2 | A line given twice in one sim file (§13.1) |
+| `SE0261` | 2 | An unknown `sim.` line, or an unknown key in a section (§13.1) |
+| `SE0262` | 4 | A sim to run has no `sim.root` or no `sim.step` (§13.2) |
 | `SE0263` | — | *Retired.* `sync` or `window` requires `mode: realtime` — the entries were removed with §9.4's host pacing. The number stays burned; codes are stable. |
-| `SE0264` | 4 | Bad value for a `sim` entry (solver, log level) |
-| `SE0265` | 2 | A removed `sim` entry (`mode`, `sync`, `window`): pacing is the host's (§9.4) |
-| `SE0266` | 2 | An old-style `record:` or `log:` body (`file:`, `signals { }`, `levels { p: l; }`): the body is now a settings section's (§13.1) |
-| `SE0267` | 4 | `sim.duration` that is not a whole number of base steps, or an unknown `sim.` binding (§13.3) |
+| `SE0264` | 4 | Bad value for a line of the run (solver, step, log level) |
+| `SE0265` | 2 | A removed `sim.` line (`mode`, `sync`, `window`): pacing is the host's (§9.4) |
+| `SE0266` | 2 | An old-style sim: a `key: value;` entry, settings in braces after the root, or an old `record` or `log` body (§13.1) |
+| `SE0267` | 4 | `sim.duration` that is not a whole number of base steps (§13.1) |
 | `SE0268` | 2 | A file name with a placeholder other than `{time}`, or a brace standing alone (§13.5) |
 | `SE0269` | 2 | `{time}` in an inputs file's name: the file is read, not written (§13.8) |
 | `SE0270` | 2 | Duplicate entry in `tests` |
@@ -6093,6 +6131,8 @@ of thing wearing the same name.
 | `SE0272` | 2 | `~=` with no `within`, or `=` with one |
 | `SE0273` | 2 | Row arity does not match the set header |
 | `SE0274` | 2 | Row has no label |
+| `SE0275` | 2 | An `include` after other lines (§13.2) |
+| `SE0276` | 4 | A sim file that includes itself (§13.2) |
 | `SE0280` | 2 | Unknown annotation name |
 | `SE0281` | 2 | Unknown `@diagram` key |
 | `SE0282` | 2 | An annotation key is not allowed on this declaration |
@@ -6388,19 +6428,16 @@ agg_named       = IDENT "=" expression { "," IDENT "=" expression } ;
 
 (* ─── sim file ───────────────────────────────────────────────────────── *)
 
-sim_file        = "sim" IDENT "{" { sim_item } "}" EOF ;
+sim_file        = "sim" IDENT "{" { include } { run_line | override | section } "}" EOF ;
 
-sim_item        = root_entry | scalar_entry | record_entry | log_entry | inputs_entry ;
+include         = "include" STRING ";" ;                             (* §13.2 *)
+run_line        = "sim" "." IDENT "=" ( expression | qualified_name ) ";" ;   (* §13.1 *)
+override        = [ "detach" ] signal_path "=" ( expression | aggregate ) ";" ;   (* §13.3 *)
+section         = "record" record_body
+                | "log" log_body
+                | "inputs" inputs_body ;
 
-root_entry      = "root" ":" qualified_name
-                  [ "{" { [ "detach" ] setting_binding } "}" ] ";" ;   (* §13.3 *)
-scalar_entry    = IDENT ":" ( expression | IDENT | STRING ) ";" ;
-
-record_entry    = "record" ":" record_body ;
-log_entry       = "log" ":" log_body ;
-inputs_entry    = "inputs" ":" inputs_body ;
-
-(* §13.5, §13.7, §13.8 — one body, shared with the settings source's sections. *)
+(* §13.5, §13.7, §13.8 *)
 record_body     = "{" { record_item } "}" ;
 record_item     = "clear" ";"
                 | [ "-" ] signal_path ";"
@@ -6416,18 +6453,13 @@ inputs_item     = "clear" ";"
                 | "file" "=" STRING ";" ;
 signal_path     = IDENT { "." IDENT } [ "[" NUMBER "]" ] ;
 
-(* ─── settings source ────────────────────────────────────────────────── *)
-
-settings_file   = { override_binding | record_section | log_section | inputs_section } EOF ;
-override_binding= [ "detach" ] signal_path "=" expression ";" ;   (* §13.3 *)
-record_section  = "record" record_body ;
-log_section     = "log" log_body ;
-inputs_section  = "inputs" inputs_body ;
+(* What a compiled model takes as text (§14): the same, or its lines alone. *)
+source          = sim_file | { include } { run_line | override | section } EOF ;
 ```
 
 Two places where the grammar is deliberately looser than the semantics, so that a
 future decision is not a grammar change: `endpoint` accepts a multi-segment path
-(§5.3), and `scalar_entry` accepts any key, so an unknown sim-file key becomes a
+(§5.3), and `run_line` accepts any key, so an unknown one becomes a
 good semantic diagnostic rather than a parse failure.
 
 `endpoint` is also looser in the other direction, though not for that reason:

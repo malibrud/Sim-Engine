@@ -66,7 +66,7 @@
 // is rotated by R(qCmd) into the inertial frame before the global high pass. So
 // `aout`, `vout` and `pout` are the platform's motion in the fixed frame it
 // moves in, and a leaning platform moves along axes nothing drove -- surge
-// puts heave into Z (LongitudinalAccel.sim records it).
+// puts heave into Z (LongitudinalAccel.se-sim records it).
 //
 // ONE DELIBERATE DIVERGENCE from the C++: `transScale` scales and limits the
 // gravity-free acceleration alone, before `sf`, and the attitude's share of
@@ -105,7 +105,7 @@
 // comes from a differentiator rolled off at `wdcRoll`, as the C++'s body-rate
 // derivative does, and `aout` agrees with the derivative of `vout` only below
 // that corner. Behind a sharp edge in the commanded rate it lags by about
-// 1/wdcRoll (LongitudinalAccelHead.sim has the numbers).
+// 1/wdcRoll (LongitudinalAccelHead.se-sim has the numbers).
 //
 // The input side has no such problem: the vehicle knows its own angular
 // acceleration, so `wdin` is a boundary input and the transport is exact. The
@@ -330,7 +330,7 @@ node Classical {
             // `LeakyIntegrator3` at 0.2 rad/s -- the global high pass's own
             // pole, applied a second time -- which left `aout` alone and put
             // `pout` up to 7.5 cm from what the C++ integrates out of the same
-            // `aout` (VerticalAccel.sim has the comparison).
+            // `aout` (VerticalAccel.se-sim has the comparison).
             node transGlobalVel: sig.ct.Integrator3 (m/s^2);
 
             node transGlobalPos: sig.ct.Integrator3 (m/s);

@@ -1,0 +1,3 @@
+sim RingA {
+    include "ring_b.se-sim";
+}

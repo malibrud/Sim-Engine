@@ -2,7 +2,7 @@
 
     import simengine
 
-    car = simengine.load("Drivetrain.sim")        # or an exported DLL
+    car = simengine.load("Drivetrain.se-sim")        # or an exported DLL
     a = car.run(settings={"whl.radius": 0.33}, inputs={"axle_torque": 300})
     a.time, a["whl.state.omega"], a.units["whl.state.omega"]
 
@@ -27,20 +27,20 @@ __all__ = ["load", "build", "Model", "Simulation", "Run", "Table", "Setting", "P
 
 
 def load(path, *, roots=(), sec=None):
-    """The model in `path`: an exported DLL or shared library, or a .sim file.
+    """The model in `path`: an exported DLL or shared library, or a .se-sim file.
 
-    A .sim is generated and built first, unless that was done before and the
+    A .se-sim is generated and built first, unless that was done before and the
     generated code is still the same. That takes `sec` and a C++ compiler; see
     `build`, which `roots` and `sec` go to.
     """
     path = _os.path.abspath(_os.fspath(path))
     kind = _os.path.splitext(path)[1].lower()
-    if kind == ".sim":
+    if kind == ".se-sim":
         return Model(build(path, roots=roots, sec=sec))
-    if kind in (".se", ".settings"):
-        raise ModelError("%s: load the .sim that runs it" % path)
+    if kind == ".se":
+        raise ModelError("%s: load the .se-sim that runs it" % path)
     if kind in (".exe", ".fmu", ".lib", ".a"):
-        raise ModelError("%s: load the DLL or shared library, or the .sim" % path)
+        raise ModelError("%s: load the DLL or shared library, or the .se-sim" % path)
     if not _os.path.isfile(path):
         raise ModelError("there is no file %s" % path)
     return Model(path)

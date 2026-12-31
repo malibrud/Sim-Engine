@@ -97,7 +97,7 @@ def _short(path):
 
 
 def resolve(name, paths, what):
-    """`name` among `paths`: as it is, or as a .sim may shorten it, without `state` or `out`."""
+    """`name` among `paths`: as it is, or as a sim may shorten it, without `state` or `out`."""
     if name in paths:
         return name
     found = [p for p in paths if _short(p) == name]
@@ -516,6 +516,8 @@ class Simulation:
                                                self.time, self.error), self.recorded)
 
     def _to_end(self, check):
+        if self._lib.tick_count(self._s) == 2 ** 64 - 1:
+            raise ModelError("%s: how long to run? The sim gives no sim.duration: pass duration=, in seconds" % self.model.name)
         while not self._finished:
             self._advance(1 << 20)
         if check and self.reason in ("aborted", "error"):

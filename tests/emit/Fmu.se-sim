@@ -1,0 +1,10 @@
+// §14.5 — see lib/fmu/Fmu.se; tests/emit/fmu_test.py runs it as an FMU.
+sim Fmu {
+    sim.root     = fmu.Fmu;
+    sim.step     = 10 (ms);
+    sim.duration = 1 (s);
+
+    gain = 3;
+
+    record { file = "fmu.csv"; out.x; out.ticks; }
+}

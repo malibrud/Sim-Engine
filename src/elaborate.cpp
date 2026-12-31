@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <iomanip>
 #include <limits>
@@ -73,8 +74,15 @@ int path_distance(const std::string& a, const std::string& b) {
     return prev[b.size()];
 }
 
+// One spelling for one file, so that reaching it by two routes is noticed.
+std::string file_key(const std::string& path) {
+    std::error_code ec;
+    const std::filesystem::path p = std::filesystem::weakly_canonical(path, ec);
+    return (ec ? std::filesystem::path(path).lexically_normal() : p).generic_string();
+}
+
 std::string join_file(const std::string& dir, const std::string& rel) {
-    if (dir.empty()) return rel;
+    if (dir.empty() || dir == ".") return rel;
     if (!rel.empty() && (rel[0] == '/' || rel[0] == '\\')) return rel;
     if (rel.size() > 1 && rel[1] == ':') return rel;   // absolute on Windows
     return dir + "/" + rel;
@@ -959,15 +967,15 @@ bool Elaborator::time_value(const ast::Expr* e, const Source& src, const char* k
     lookup_unit_symbol("s", seconds);
     if (v.bare) {
         diag_.error("SE0410", src, e->loc,
-                    std::string("`") + key + ":` needs a unit",
+                    std::string("`") + key + "` needs a unit",
                     "no unit given",
-                    {help(std::string("write `") + key + ": 1 (ms);` — there is no "
+                    {help(std::string("write `") + key + " = 1 (ms);` — there is no "
                           "implicit time unit")});
         return false;
     }
     if (!compatible(v.unit, seconds)) {
         diag_.error("SE0410", src, e->loc,
-                    std::string("`") + key + ":` must be a time",
+                    std::string("`") + key + "` must be a time",
                     "`(" + v.unit.str() + ")` is " + v.unit.dim_str());
         return false;
     }
@@ -975,71 +983,122 @@ bool Elaborator::time_value(const ast::Expr* e, const Source& src, const char* k
     return true;
 }
 
-bool Elaborator::load_settings_file(const std::string& path, const Source& from, Loc loc,
-                                    Model& m) {
-    auto src = std::make_unique<Source>();
-    std::string error;
-    if (!resolver_.load_source(path, *src, error)) {
-        diag_.error("SE0304", from, loc, "cannot read settings source `" + path + "`",
-                    error);
-        return false;
-    }
-    Parser parser(*src, diag_);
-    auto ast = parser.parse_settings_file();
-    for (const ast::Override& o : ast->overrides) {
-        // §13.3 — the run's own bindings land on the model, not a node.
-        if (!o.path.segs.empty() && o.path.segs[0] == "sim") {
-            if (o.detach)
-                no_link(*src, o.loc, o.path.str(),
-                        "the run's own settings are not linked to anything");
-            sim_binding(o, *src, m);
-            continue;
-        }
+void Elaborator::add_layer(const ast::SimFile& sim, const Source& src, const std::string& dir) {
+    for (const ast::Include& in : sim.includes) include_file(in, src, dir);
+    layers_.push_back({&sim, &src});
+    if (no_values_) return;
+    for (const ast::Override& o : sim.overrides) {
         OverrideEntry e;
         e.path = o.path.str();
         e.value = o.value.get();
-        e.src = src.get();
+        e.src = &src;
         e.loc = o.loc;
         e.detach = o.detach;
         overrides_.push_back(e);
     }
-    settings_srcs_.push_back(std::move(src));
-    settings_asts_.push_back(std::move(ast));
-    return true;
 }
 
-bool Elaborator::read_sim_entries(const ast::SimFile& sim, const Source& src, Model& m) {
-    bool have_step = false, have_duration = false, have_root = false;
+void Elaborator::include_file(const ast::Include& in, const Source& from, const std::string& dir) {
+    const std::string path = join_file(dir, in.file);
+    const std::string key = file_key(path);
+    if (std::find(layer_chain_.begin(), layer_chain_.end(), key) != layer_chain_.end()) {
+        std::string chain;
+        for (const std::string& f : layer_chain_)
+            chain += "`" + f.substr(f.find_last_of('/') + 1) + "` includes ";
+        diag_.error("SE0276", from, in.loc, "`" + in.file + "` includes itself",
+                    "already being read",
+                    {note(chain + "`" + key.substr(key.find_last_of('/') + 1) + "`")});
+        failed_ = true;
+        return;
+    }
+    if (!layer_files_.insert(key).second) return;   // a shared piece, already beneath both
 
-    for (const ast::SimEntry& e : sim.entries) {
-        if (e.key == "step") have_step = time_value(e.value.get(), src, "step", m.step);
-        else if (e.key == "duration")
-            have_duration = time_value(e.value.get(), src, "duration", m.duration);
-        else if (e.key == "root")
-            have_root = true;
-        else if (e.key == "solver") {
-            m.solver = e.word;
-            if (!one_of(e.word, kSolvers, 3))
-                diag_.error("SE0264", src, e.loc, "unknown solver `" + e.word + "`",
-                            "not a solver",
-                            {note("the solver is global, not per-node: `euler`, `rk2` "
-                                  "or `rk4` (§9.5)")});
+    auto src = std::make_unique<Source>();
+    std::string error;
+    if (!resolver_.load_source(path, *src, error)) {
+        diag_.error("SE0304", from, in.loc, "cannot read `" + path + "`", error,
+                    {note("an include is looked for beside the file that names it "
+                          "(\xc2\xa7""13.2)")});
+        failed_ = true;
+        return;
+    }
+    const int before = diag_.error_count();
+    Parser parser(*src, diag_);
+    std::unique_ptr<ast::SimFile> file = parser.parse_sim_file();
+    if (diag_.error_count() != before) failed_ = true;
+    const Source& s = *src;
+    const ast::SimFile& f = *file;
+    include_srcs_.push_back(std::move(src));
+    include_asts_.push_back(std::move(file));
+    const std::size_t slash = path.find_last_of("/\\");
+    layer_chain_.push_back(key);
+    add_layer(f, s, slash == std::string::npos ? std::string(".") : path.substr(0, slash));
+    layer_chain_.pop_back();
+}
+
+const ast::SimLine* Elaborator::sim_line(const char* key, const Source*& src) const {
+    for (std::size_t i = layers_.size(); i-- > 0;)
+        if (const ast::SimLine* l = layers_[i].sim->line(key)) {
+            src = layers_[i].src;
+            return l;
         }
+    return nullptr;
+}
+
+// §13.1 — what the sim says about the run, each line from the last file that
+// has it.
+bool Elaborator::read_sim_lines(Model& m) {
+    const Layer& top = layers_.back();
+    const Source* src = nullptr;
+    const ast::SimLine* root = sim_line("root", src);
+    if (!root)
+        diag_.error("SE0262", *top.src, top.sim->loc,
+                    "`" + top.sim->name + "` has no `sim.root`, so there is nothing to run",
+                    "names no model",
+                    {note("a sim without a root is a shared piece: other sims include it, and "
+                          "it cannot run by itself (\xc2\xa7""13.2)"),
+                     help("write `sim.root = package.Node;`, or run a sim that includes this one")});
+
+    bool have_step = false;
+    if (const ast::SimLine* l = sim_line("step", src)) {
+        have_step = time_value(l->value.get(), *src, "sim.step", m.step);
+        if (have_step && !(m.step > 0.0)) {
+            diag_.error("SE0264", *src, l->value_loc, "`sim.step` must be more than zero", "");
+            have_step = false;
+        }
+    } else if (root) {
+        diag_.error("SE0262", *top.src, top.sim->loc,
+                    "`" + top.sim->name + "` has no `sim.step`", "required here",
+                    {note("one global fixed base step (§9.1)"), help("write `sim.step = 1 (ms);`")});
     }
 
-    if (!have_root)
-        diag_.error("SE0262", src, sim.loc, "`sim` has no `root:` entry", "required here",
-                    {note("the `root` entry is what makes a model runnable (§13.1)")});
-    if (!have_step)
-        diag_.error("SE0262", src, sim.loc, "`sim` has no `step:` entry", "required here",
-                    {note("one global fixed base step (§9.1)")});
-    if (!have_duration)
-        diag_.error("SE0262", src, sim.loc, "`sim` has no `duration:` entry",
-                    "required here");
+    if (const ast::SimLine* l = sim_line("solver", src)) {
+        m.solver = l->word;
+        if (!one_of(l->word, kSolvers, 3))
+            diag_.error("SE0264", *src, l->value_loc, "unknown solver `" + l->word + "`",
+                        "not a solver",
+                        {note("the solver is global, not per-node: `euler`, `rk2` "
+                              "or `rk4` (§9.5)")});
+    }
+
+    // §13.1 — optional: the command line or the host may give it.
+    double d = 0.0;
+    if (const ast::SimLine* l = sim_line("duration", src);
+        l && time_value(l->value.get(), *src, "sim.duration", d) && have_step) {
+        const double n = std::floor(d / m.step + 0.5);
+        if (n < 0.0 || std::fabs(n * m.step - d) > 1e-9 * d)
+            diag_.error("SE0267", *src, l->value_loc,
+                        "`sim.duration` is not a whole number of base steps",
+                        "not a multiple of the step",
+                        {note("the step is " + cpp_number(m.step) + " s, and a run is a whole "
+                              "number of ticks (§13.1)")});
+        else
+            m.duration = d;
+    }
 
     // §10.4 — what every node's `sample_rate` reads.
     base_rate_ = m.step > 0.0 ? 1.0 / m.step : 0.0;
-    return have_root && have_step && have_duration;
+    return root && have_step;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1072,8 +1131,8 @@ void Elaborator::detach_in_binding(const Source& src, const ast::Binding& b) {
     diag_.error("SE0463", src, b.loc, "`detach` on the binding of `" + b.name + "`",
                 "a binding cuts nothing",
                 {note("a binding is the author configuring a node, and it may set any "
-                      "setting; `detach` marks an override, in a settings source or a "
-                      "sim file's root block, that cuts a linked setting (\xc2\xa7""13.3)"),
+                      "setting; `detach` marks an override, a line of a sim, "
+                      "that cuts a linked setting (\xc2\xa7""13.3)"),
                  help("remove `detach`")});
     failed_ = true;
 }
@@ -1081,16 +1140,22 @@ void Elaborator::detach_in_binding(const Source& src, const ast::Binding& b) {
 void Elaborator::apply_overrides(const NodeInfo* def, const std::string& path,
                                  std::map<std::string, Pin>& pinned) {
     for (const auto& si : def->settings) {
-        // §6.2c — the leaves this setting carries. A record is addressed one
-        // leaf at a time and never as a whole, which is the rule §13.4 already
-        // states for an array state and for the same reason: §7 has no
-        // aggregate value, and §14.1's runtime loader reads a number.
+        // §6.2c — the leaves this setting carries. A line names one of them, or
+        // gives the record a brace list, which is a line for each field in it.
         std::vector<Leafling> leaves;
         destructure(bound_type(si.type), nullptr, si.name, si.loc, *def->file->src,
                     "setting `" + si.name + "`", leaves);
 
-        if (si.type.is_record) {
-            if (OverrideEntry* whole = find_override(sub(path, si.name))) {
+        OverrideEntry* whole = si.type.is_record ? find_override(sub(path, si.name)) : nullptr;
+        std::vector<Leafling> given;
+        if (whole) {
+            if (whole->value->kind == ast::Expr::Kind::Aggregate) {
+                if (!destructure(bound_type(si.type), whole->value, si.name, whole->loc,
+                                 *whole->src, "setting `" + whole->path + "`", given)) {
+                    failed_ = true;
+                    given.clear();
+                }
+            } else {
                 std::string one;
                 for (const Leafling& lf : leaves) {
                     if (!one.empty()) one += ", ";
@@ -1100,17 +1165,25 @@ void Elaborator::apply_overrides(const NodeInfo* def, const std::string& path,
                             "override `" + whole->path + "` names a record, not a value",
                             "a record has no single value",
                             {note("address one field at a time: " + one),
-                             note("the same rule an array state follows (\xc2\xa7""13.4)")});
+                             note("or give the fields a brace list, `{ x = 1.0, y = 2.0 }` "
+                                  "(\xc2\xa7""6.2c)")});
                 failed_ = true;
             }
         }
 
-        for (const Leafling& lf : leaves) {
+        for (std::size_t k = 0; k < leaves.size(); ++k) {
+            const Leafling& lf = leaves[k];
             OverrideEntry* o = find_override(sub(path, lf.key));
+            const ast::Expr* value = o ? o->value : nullptr;
+            // Of the field's own line and the record's, the later one.
+            if (k < given.size() && given[k].expr && (!o || whole > o)) {
+                o = whole;
+                value = given[k].expr;
+            }
             if (!o) continue;
             Value v;
             double d = 0.0;
-            if (eval_at(o->value, lf.type, *o->src, Env{}, v) &&
+            if (eval_at(value, lf.type, *o->src, Env{}, v) &&
                 coerce(v, lf.type, *o->src, o->loc,
                        ("setting `" + o->path + "`").c_str(), d)) {
                 // §13.3 — an override detaches from the flow-down, so it emits
@@ -3388,7 +3461,7 @@ void Elaborator::build_channels(const Source& src, Model& m) {
         taken.insert(bare);
     }
 
-    // The .sim's selection, as rows.
+    // The sim's selection, as rows.
     select_record(m);
 }
 
@@ -3481,41 +3554,6 @@ void Elaborator::resolve_inputs_file(const std::vector<InputsLayer>& layers, Mod
     }
 }
 
-// §13.3 — a settings source's `sim.` binding. `sim` is reserved, so nothing in
-// the model can be called this; `sim.duration` is the run's length, a whole
-// number of base steps, and `step` itself is not settable.
-void Elaborator::sim_binding(const ast::Override& o, const Source& src, Model& m) {
-    const std::string path = o.path.str();
-    if (path != "sim.duration") {
-        diag_.error("SE0267", src, o.path.loc, "unknown `sim` binding `" + path + "`",
-                    "not a run setting",
-                    {note("`sim.duration` is the one `sim.` binding a settings source takes; "
-                          "the step is fixed, because every rate is a count of it (§13.3)")});
-        return;
-    }
-    Value v;
-    if (!eval(o.value.get(), src, Env{}, v)) return;
-    Unit seconds;
-    lookup_unit_symbol("s", seconds);
-    if (v.bare || !compatible(v.unit, seconds)) {
-        diag_.error("SE0410", src, o.value->loc, "`sim.duration` must be a time",
-                    v.bare ? "no unit given" : "`(" + v.unit.str() + ")` is " + v.unit.dim_str(),
-                    {help("write `sim.duration = 20 (s);`")});
-        return;
-    }
-    const double d = to_si(v.v, v.unit);
-    const double n = m.step > 0.0 ? std::floor(d / m.step + 0.5) : 0.0;
-    if (n < 1.0 || std::fabs(n * m.step - d) > 1e-9 * d) {
-        diag_.error("SE0267", src, o.value->loc,
-                    "`sim.duration` is not a whole number of base steps",
-                    "not a multiple of the step",
-                    {note("the step is " + cpp_number(m.step) + " s, and a run is a whole "
-                          "number of ticks (§13.3)")});
-        return;
-    }
-    m.duration = d;
-}
-
 // ═════════════════════════════════════════════════════════════════════════════
 //  Driver
 // ═════════════════════════════════════════════════════════════════════════════
@@ -3557,33 +3595,30 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
     m.name = sim.name;
 
     const int before = diag_.error_count();
-    read_sim_entries(sim, sim_src, m);
-
-    const ast::SimEntry* root_entry = nullptr;
-    const ast::SimEntry* record_entry = nullptr;
-    const ast::SimEntry* log_entry = nullptr;
-    const ast::SimEntry* inputs_entry = nullptr;
-    for (const ast::SimEntry& e : sim.entries) {
-        if (e.key == "root") root_entry = &e;
-        else if (e.key == "record") record_entry = &e;
-        else if (e.key == "log") log_entry = &e;
-        else if (e.key == "inputs") inputs_entry = &e;
-        else if (e.key == "settings")
-            load_settings_file(join_file(sim_dir, e.text), sim_src, e.loc, m);
+    if (!sim_src.path().empty()) {
+        const std::string key = file_key(sim_src.path());
+        layer_files_.insert(key);
+        layer_chain_.push_back(key);
     }
-    if (!root_entry) return false;
+    add_layer(sim, sim_src, sim_dir);
+    layer_chain_.clear();
+    read_sim_lines(m);
 
-    m.root = resolver_.resolve_root(root_entry->root.str(), sim_src, root_entry->loc);
+    const Source* root_src = nullptr;
+    const ast::SimLine* root_line = sim_line("root", root_src);
+    if (!root_line) return false;
+
+    m.root = resolver_.resolve_root(root_line->root.str(), *root_src, root_line->value_loc);
     if (!m.root) return false;
     m.program = &resolver_.program();
     m.root_namespace = m.root->file->package;
 
-    // §13.3 — the sim file's root block is the third writer; the `.settings`
-    // source is the fourth, and is applied inside instantiate().
+    // §6.13 — a node test's preamble binds the node as a parent would. A sim's
+    // own lines are overrides, applied inside instantiate().
     std::map<std::string, Pin> pinned;
     std::set<std::string> bound;
-    for (const ast::Binding& b : root_entry->bindings) {
-        if (b.detach && root_block_binding_) detach_in_binding(sim_src, b);
+    for (const ast::Binding& b : root_bindings_) {
+        if (b.detach) detach_in_binding(sim_src, b);
         const NodeInfo::SettingInfo* target = m.root->setting(b.name);
         if (!target) {
             diag_.error("SE0441", sim_src, b.loc,
@@ -3596,9 +3631,8 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
                         "setting `" + b.name + "` is bound twice", "already bound");
             continue;
         }
-        // §6.2c — the root block binds a record the same way a `structure`
-        // binding does. A sim file's root has no unit arguments to substitute;
-        // a node under test (§6.13) may, and they are bound here the same way.
+        // §6.2c — a record is bound the same way a `structure` binding does it,
+        // and the node's units are the preamble's.
         const Type ttype = bind_type(target->type, root_units_);
         std::vector<Leafling> bl;
         if (!destructure(ttype, b.value.get(), b.name, b.loc, sim_src,
@@ -3618,14 +3652,9 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
             if (eval_at(lf.expr, lf.type, sim_src, Env{}, v) &&
                 coerce(v, lf.type, sim_src, lf.loc, ("setting `" + lf.key + "`").c_str(),
                        d, &code)) {
-                // The root block is evaluated in an empty environment — there is
-                // no enclosing node whose settings it could read — so it always
-                // folds. It is an override (§13.3's third writer), not a
-                // binding: the root has no parent, so what it may cut is a
-                // derived default, and settings_of() decides.
+                // Evaluated in an empty environment — there is no enclosing node
+                // whose settings it could read — so it always folds.
                 Pin p{d, std::move(code), v.constant, v.text};
-                p.overridden = !root_block_binding_;
-                p.detach = b.detach;
                 p.src = &sim_src;
                 p.loc = b.loc;
                 pinned[lf.key] = std::move(p);
@@ -3637,9 +3666,9 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
         }
     }
 
-    instantiate(m.root, "", pinned, sim_src, root_entry->loc, 0, m, root_units_);
+    instantiate(m.root, "", pinned, *root_src, root_line->value_loc, 0, m, root_units_);
     if (m.leaves.empty()) {
-        diag_.error("SE0511", sim_src, root_entry->loc,
+        diag_.error("SE0511", *root_src, root_line->value_loc,
                     "the model has no leaf nodes", "nothing to run",
                     {note("a composite leaves no runtime trace at all (§15.2)")});
         return false;
@@ -3715,23 +3744,15 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
         m.n_states = 0;   // not known until §6.2b step 4
     }
 
-    // §13.3 — the `.sim`'s entries are the bottom layer; the settings source's
-    // sections edit them, in order.
+    // §13.2 — each file's sections edit what the files beneath it left.
     std::vector<RecordLayer> record_layers;
     std::vector<LogLayer> log_layers;
-    if (record_entry) record_layers.push_back({&record_entry->record, &sim_src});
-    if (log_entry) log_layers.push_back({&log_entry->log, &sim_src});
-    for (std::size_t i = 0; i < settings_asts_.size(); ++i) {
-        for (const ast::RecordBlock& b : settings_asts_[i]->records)
-            record_layers.push_back({&b, settings_srcs_[i].get()});
-        for (const ast::LogBlock& b : settings_asts_[i]->logs)
-            log_layers.push_back({&b, settings_srcs_[i].get()});
-    }
     std::vector<InputsLayer> inputs_layers;
-    if (inputs_entry) inputs_layers.push_back({&inputs_entry->inputs, &sim_src});
-    for (std::size_t i = 0; i < settings_asts_.size(); ++i)
-        for (const ast::InputsBlock& b : settings_asts_[i]->inputs)
-            inputs_layers.push_back({&b, settings_srcs_[i].get()});
+    for (const Layer& l : layers_) {
+        for (const ast::RecordBlock& b : l.sim->records) record_layers.push_back({&b, l.src});
+        for (const ast::LogBlock& b : l.sim->logs) log_layers.push_back({&b, l.src});
+        for (const ast::InputsBlock& b : l.sim->inputs) inputs_layers.push_back({&b, l.src});
+    }
     resolve_record(record_layers, m);
     resolve_log(log_layers, m);
     resolve_inputs_file(inputs_layers, m);
@@ -3776,6 +3797,8 @@ bool Elaborator::run(const ast::SimFile& sim, const Source& sim_src,
         if (!best.empty()) att.push_back(help("did you mean `" + best + "`?"));
         att.push_back(note("overrides address a setting or a state by a dotted path from "
                            "the root (§13.2, §13.4)"));
+        for (const char* key : {"root", "step", "solver", "duration"})
+            if (o.path == key) att.push_back(help("the run's own line is `sim." + o.path + "`"));
         diag_.error("SE0460", *o.src, o.loc, "override `" + o.path + "` matches nothing",
                     "no such setting or state", std::move(att));
         failed_ = true;

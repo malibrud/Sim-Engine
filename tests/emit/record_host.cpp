@@ -5,9 +5,9 @@
 //  What a host can rely on when it chooses, at run time, what a run records
 //  and where it logs:
 //
-//    1. Every path the .sim could record is a channel: composite ports, leaf
+//    1. Every path the sim could record is a channel: composite ports, leaf
 //       inputs, outputs, states and vars, and the engine's metrics, in tree
-//       order, with the .sim's own selection marked.
+//       order, with the sim's own selection marked.
 //    2. The channel calls are the `record` section's lines: record() adds and
 //       keeps a channel's place, unrecord() removes one by either spelling,
 //       record_clear() empties the selection, and the file and the rate move.
@@ -104,7 +104,7 @@ int main() {
         check(port && !port->selected && port->unit == "-", "a composite port's field is a channel");
         check(input && input->unit == "N*m", "a leaf input is a channel");
         check(state && state->selected && state->unit == "rad/s",
-              "a state is a channel, and the .sim selected it");
+              "a state is a channel, and the sim selected it");
         check(var != nullptr, "a var is a channel");
         check(metric && metric->selected && metric->unit == "%", "an engine metric is a channel");
         check(!cs.empty() && cs.front().path == "axle_torque", "the root's ports come first");
@@ -112,7 +112,7 @@ int main() {
         check(!find(cs, "whl.radius"), "a setting is not a channel");
         std::size_t on = 0;
         for (const Sim::ChannelInfo& c : cs) on += c.selected ? 1 : 0;
-        check(on == 6, "the .sim's six channels are the selection");
+        check(on == 6, "the sim's six channels are the selection");
     }
 
     // ── 2. the calls are the section's lines ─────────────────────────────────
@@ -179,19 +179,19 @@ int main() {
                               "a"),
               "the source to dump");
         const std::string d1 = a.dump_settings();
-        check(has(d1, "record {\n    clear;\n    file  = \"x.csv\";\n    every = 2;\n"
-                      "    whl.omega;\n    ws.slip;\n}\n"),
+        check(has(d1, "    record {\n        clear;\n        file  = \"x.csv\";\n        every = 2;\n"
+                      "        whl.omega;\n        ws.slip;\n    }\n"),
               "the dump's record section clears, then names the selection as written");
-        check(has(d1, "    level = warn;\n    levels {\n        tc  = debug;\n        whl = debug;\n"),
-              "the dump's log section keeps the .sim's levels and adds the new one");
+        check(has(d1, "        level = warn;\n        levels {\n            tc  = debug;\n            whl = debug;\n"),
+              "the dump's log section keeps the sim's levels and adds the new one");
         check(b.load_settings(d1.c_str(), "dump"), "a dump loads");
         check(std::string(b.dump_settings()) == d1, "and dumps back to the same text");
 
         Sim c, d;
         const std::string menu = c.list_signals();
-        check(has(menu, "record {\n    clear;\n"), "the menu starts from scratch");
-        check(has(menu, "\n    whl.state.omega;"), "a selected channel is a line");
-        check(has(menu, "\n    // whl.drive_torque;"), "an unselected one is commented out");
+        check(has(menu, "    record {\n        clear;\n"), "the menu starts from scratch");
+        check(has(menu, "\n        whl.state.omega;"), "a selected channel is a line");
+        check(has(menu, "\n        // whl.drive_torque;"), "an unselected one is commented out");
         check(d.load_settings(menu.c_str(), "menu"), "the menu loads");
         const std::vector<Sim::ChannelInfo> cs = c.channels_list(), ds = d.channels_list();
         bool same = cs.size() == ds.size();

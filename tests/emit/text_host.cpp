@@ -82,7 +82,7 @@ int main() {
     // ── 1: settings, flow-down, raw text, the dump ───────────────────────────
     {
         Sim sim;
-        check(str(sim.get_text("label")) == "from the sim", "the .sim's root block sets the label");
+        check(str(sim.get_text("label")) == "from the sim", "the sim's root block sets the label");
         check(str(sim.get_text("mid.label")) == "from the sim", "it flows into the composite");
         check(str(sim.get_text("mid.tag.label")) == "from the sim", "and on into the leaf");
 

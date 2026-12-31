@@ -1,7 +1,7 @@
 #pragma once
 #include "app.cpp"
 
-// composer [file.se | file.sim]
+// composer [file.se | file.se-sim]
 //
 // The rest are for looking at the program from a script, with no visible window:
 //   --shot out.bmp   draw one settled frame to a file and exit

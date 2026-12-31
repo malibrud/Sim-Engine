@@ -1,0 +1,5 @@
+sim ParBad {
+    sim.root     = parbad.ParBad;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (s);
+}

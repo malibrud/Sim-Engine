@@ -93,7 +93,7 @@ struct Pin {
     std::string text;      // §5.1b — a string setting's value
 
     // §13.3 — set when an override put the value here rather than a binding:
-    // the sim file's root block or a settings source. Whether it cuts a link
+    // a sim. Whether it cuts a link
     // is only known once the node's own defaults are in scope, so settings_of()
     // decides, from these.
     bool overridden = false;
@@ -107,8 +107,8 @@ struct Pin {
     bool link_constant = true;
 };
 
-// One path-addressed override from the sim file's root block or a `.settings`
-// source (§13.3, §14). Last writer wins, and these are the last writer.
+// One path-addressed value from a sim or a file it includes (§13.3), in the
+// order the files apply. Last writer wins, and these are the last writer.
 struct OverrideEntry {
     std::string path;              // root-relative, "" for a bare root setting
     const ast::Expr* value = nullptr;
@@ -122,8 +122,8 @@ class Elaborator {
 public:
     Elaborator(Diagnostics& diag, Resolver& resolver);
 
-    // `sim_dir` is the directory the sim file lives in; a `settings:` entry is
-    // resolved relative to it. Returns false if any error was reported.
+    // `sim_dir` is the directory the sim lives in, where its includes are looked
+    // for. Returns false if any error was reported.
     bool run(const ast::SimFile& sim, const Source& sim_src, const std::string& sim_dir,
              Model& out);
 
@@ -132,10 +132,11 @@ public:
     // unlike a sim file's root it may be parametric: the `tests { units {} }`
     // preamble binds its units exactly as an instantiation's arguments would.
     void set_root_units(std::vector<Unit> u) { root_units_ = std::move(u); }
-    // A synthesised root block is the test's author configuring the node under
-    // test, as an instantiation's bindings are, so it cuts nothing that needs a
-    // `detach` (§13.3).
-    void root_block_is_binding() { root_block_binding_ = true; }
+    // The preamble's settings: the test's author configuring the node under test
+    // as an instantiation does, so they are bindings and not overrides (§13.3).
+    void set_root_bindings(std::vector<ast::Binding> b) { root_bindings_ = std::move(b); }
+    // The model as it is: none of the values that the sim and its includes give.
+    void leave_out_values() { no_values_ = true; }
     // True once any expression evaluated `sample_rate` or `time_step` — how
     // `sec --test` knows a set reached a rate-derived setting (SE0470).
     bool rate_reached() const { return rate_reached_; }
@@ -160,11 +161,24 @@ public:
 private:
     std::vector<Unit> root_units_;
     bool rate_reached_ = false;
-    bool root_block_binding_ = false;
+    std::vector<ast::Binding> root_bindings_;
+    bool no_values_ = false;
 
     // ─── The sim file ────────────────────────────────────────────────────────
-    bool read_sim_entries(const ast::SimFile& sim, const Source& src, Model& m);
-    bool load_settings_file(const std::string& path, const Source& from, Loc loc, Model& m);
+    // §13.2 — the sim and what it includes, in the order they apply: a file
+    // after everything it includes, and one reached twice where it came first.
+    struct Layer {
+        const ast::SimFile* sim;
+        const Source* src;
+    };
+    std::vector<Layer> layers_;
+    std::set<std::string> layer_files_;      // read, or being read
+    std::vector<std::string> layer_chain_;   // being read, outermost first
+    void add_layer(const ast::SimFile& sim, const Source& src, const std::string& dir);
+    void include_file(const ast::Include& in, const Source& from, const std::string& dir);
+    // The last file to write `sim.<key>`, or null.
+    const ast::SimLine* sim_line(const char* key, const Source*& src) const;
+    bool read_sim_lines(Model& m);
     bool time_value(const ast::Expr* e, const Source& src, const char* key, double& out);
 
     // ─── The §7 evaluator ────────────────────────────────────────────────────
@@ -315,8 +329,8 @@ private:
     // §13.5 — one recordable path, resolved as a column; false, with the
     // diagnostic reported, when it names none.
     bool resolve_signal(const ast::Path& p, const Source& src, Model& m, RecordedSignal& out);
-    // §13.3 — the bodies in layering order: the `.sim`'s entry, then each
-    // settings-source section. Each applies its edits in turn.
+    // §13.2 — the bodies in layering order: an included file's before those of
+    // the file that includes it. Each applies its edits in turn.
     struct RecordLayer {
         const ast::RecordBlock* block;
         const Source* src;
@@ -348,16 +362,14 @@ private:
     void resolve_inputs_file(const std::vector<InputsLayer>& layers, Model& m);
     // §14.1 — every recordable channel, and the selection as rows of them.
     void build_channels(const Source& src, Model& m);
-    // §13.3 — `sim.duration` and its kin, from a settings source.
-    void sim_binding(const ast::Override& o, const Source& src, Model& m);
 
     Diagnostics& diag_;
     Resolver& resolver_;
 
     std::vector<OverrideEntry> overrides_;
-    // The settings sources keep their Source and AST alive for diagnostics.
-    std::vector<std::unique_ptr<Source>> settings_srcs_;
-    std::vector<std::unique_ptr<ast::SettingsFile>> settings_asts_;
+    // The included files, whose Source and AST the layers point into.
+    std::vector<std::unique_ptr<Source>> include_srcs_;
+    std::vector<std::unique_ptr<ast::SimFile>> include_asts_;
 
     std::map<std::string, Hop> producers_;              // dest path -> hop
     std::map<std::string, std::pair<std::size_t, std::string>> leaf_outputs_;

@@ -14,7 +14,7 @@ Linux, and installs NumPy with it. It is not on PyPI.
 import simengine
 
 car = simengine.load("Drivetrain.dll")      # exported, or built with `build.ps1 dynamic`
-car = simengine.load("Drivetrain.sim")      # or the source, built when it has changed
+car = simengine.load("Drivetrain.se-sim")      # or the source, built when it has changed
 
 a = car.run(settings={"whl.radius": 0.33}, inputs={"axle_torque": 300})
 a.time, a["whl.state.omega"], a.units["whl.state.omega"]
@@ -29,7 +29,7 @@ same answer again, unless the model itself reads a clock, a device or a socket.
 
 ## A whole run
 
-`car.run()` runs the model as its `.sim` says, and writes no files. All of its
+`car.run()` runs the model as its `.se-sim` says, and writes no files. All of its
 arguments may be left out:
 
 | | |
@@ -38,9 +38,9 @@ arguments may be left out:
 | `inputs` | `{name: value}`, each one of the three below |
 | `detach` | `{path: value}` for settings that follow another one, and in this run don't |
 | `duration` | in seconds, or text with a unit |
-| `record` | which signals come back: a path, a pattern such as `"whl.**"`, or a list of them; `"**"` is every one. Without it, those that the `.sim` records, or the outputs if it records none |
-| `every` | steps from one row to the next. Without it, what the `.sim` says |
-| `settings_file`, `inputs_file` | files, as the program takes with `--settings` and `--inputs`. An `inputs_file` of `""` drops the one that the `.sim` names |
+| `record` | which signals come back: a path, a pattern such as `"whl.**"`, or a list of them; `"**"` is every one. Without it, those that the `.se-sim` records, or the outputs if it records none |
+| `every` | steps from one row to the next. Without it, what the `.se-sim` says |
+| `settings_file`, `inputs_file` | files, as the program takes with `--settings` and `--inputs`. An `inputs_file` of `""` drops the one that the `.se-sim` names |
 | `log_level` | `"trace"`, `"debug"`, `"info"`, `"warn"` or `"error"` |
 
 An input is
@@ -54,7 +54,7 @@ An input is
 
 What comes back is a mapping from path to array, so `dict(a)` and
 `pandas.DataFrame(dict(a), index=a.time)` work. A path may be written as in a
-`.sim`, without `state` or `out`: `a["whl.omega"]`. `a.reason` says how the run
+`.se-sim`, without `state` or `out`: `a["whl.omega"]`. `a.reason` says how the run
 ended and `a.log` has what the model logged. Every number is a `float64`; a
 finite type is the number of its value.
 
@@ -100,7 +100,7 @@ if __name__ == "__main__":
         speeds = pool.map(top_speed, [0.30, 0.31, 0.32, 0.33])
 ```
 
-## Loading a .sim
+## Loading a .se-sim
 
 That takes `sec`, the sim-engine compiler, and a C++ compiler. `sec` is looked for
 where `sec=` says, in the variable `SIMENGINE_SEC`, on `PATH`, and in this

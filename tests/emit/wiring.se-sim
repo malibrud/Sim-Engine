@@ -1,0 +1,5 @@
+sim Wiring {
+    sim.root     = wiring.Wiring;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (s);
+}

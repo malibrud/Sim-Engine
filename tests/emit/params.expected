@@ -1,18 +1,18 @@
-﻿error[SE0410]: incompatible units in `+`
- --> tests/emit/params.sim:3:51
+﻿error[SE0410]: incompatible units for setting `total_mass`
+ --> tests/emit/shared/params.se-sim:7:5
   |
-3 |     root:     params.Params { root_need = 1.0 (m) + 2.0 (s); };
-  |                                                   ^ `(m)` and `(s)`
-  = note: left is m
-  = note: right is s
-
-error[SE0410]: incompatible units for setting `total_mass`
- --> tests/emit/params.settings:6:1
-  |
-6 | total_mass  = 12 (m);
-  | ^^^^^^^^^^ `(m)` where `(kg)` is declared
+7 |     total_mass  = 12 (m);
+  |     ^^^^^^^^^^ `(m)` where `(kg)` is declared
   = note: value is m
   = note: target is kg
+
+error[SE0410]: incompatible units in `+`
+ --> tests/emit/params.se-sim:9:25
+  |
+9 |     root_need = 1.0 (m) + 2.0 (s);
+  |                         ^ `(m)` and `(s)`
+  = note: left is m
+  = note: right is s
 
 error[SE0420]: required setting `mass` is not bound
   --> tests/emit/lib/params/Params.se:17:14
@@ -22,12 +22,12 @@ error[SE0420]: required setting `mass` is not bound
    = note: declared with no default, so every instantiation must bind it (§6.2)  [tests/emit/lib/params/Params.se:26]
 
 error[SE0410]: incompatible units for setting `overridden.mass`
- --> tests/emit/params.settings:9:1
-  |
-9 | overridden.mass = 3 (m);
-  | ^^^^^^^^^^ `(m)` where `(kg)` is declared
-  = note: value is m
-  = note: target is kg
+  --> tests/emit/shared/params.se-sim:10:5
+   |
+10 |     overridden.mass = 3 (m);
+   |     ^^^^^^^^^^ `(m)` where `(kg)` is declared
+   = note: value is m
+   = note: target is kg
 
 error[SE0421]: cycle among derived settings of `Ring`
   --> tests/emit/lib/params/Params.se:33:9
@@ -38,10 +38,10 @@ error[SE0421]: cycle among derived settings of `Ring`
    = note: settings are a dependency graph requiring a topological sort, so a cycle has no value (§6.2)
 
 error[SE0460]: override `needy.masss` matches nothing
- --> tests/emit/params.settings:3:1
+ --> tests/emit/shared/params.se-sim:4:5
   |
-3 | needy.masss = 400 (kg);
-  | ^^^^^ no such setting or state
+4 |     needy.masss = 400 (kg);
+  |     ^^^^^ no such setting or state
   = help: did you mean `needy.mass`?
   = note: overrides address a setting or a state by a dotted path from the root (§13.2, §13.4)
 

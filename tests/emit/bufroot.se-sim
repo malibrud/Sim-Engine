@@ -1,0 +1,5 @@
+sim BufRoot {
+    sim.root     = bufroot.BufRoot;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (ms);
+}

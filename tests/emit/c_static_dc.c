@@ -30,7 +30,7 @@ int run_decay(void) {
         se_tick(s);
         value = se_get_output(s, 0);
     }
-    /* k = 2 /s from Decay.sim; the last tick sampled t = 1 s. RK4 at 1 ms is
+    /* k = 2 /s from Decay.se-sim; the last tick sampled t = 1 s. RK4 at 1 ms is
        far inside this tolerance. */
     if (t != 1.0 || fabs(value - exp(-2.0)) > 1e-9) {
         fprintf(stderr, "c_static: FAIL Decay at t = %g: %.12g, want %.12g\n", t, value, exp(-2.0));

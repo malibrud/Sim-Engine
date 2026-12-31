@@ -1,0 +1,8 @@
+sim IncRight {
+    include "inc_base.se-sim";
+
+    record {
+        file = "right.csv";
+        out.remaining;
+    }
+}

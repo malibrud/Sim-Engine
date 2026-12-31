@@ -1,0 +1,17 @@
+// A zero divisor through se.math's Divide, Abs, Min and Max. The suite moves
+// `num` and `den` from the command line; see lib/divzero/DivZero.se.
+sim DivZero {
+    sim.root     = divzero.DivZero;
+    sim.step     = 1 (ms);
+    sim.duration = 0 (ms);
+
+    record {
+        file = "divzero.csv";
+        div.y;
+        size.y;
+        min_a.y;
+        min_b.y;
+        max_a.y;
+        max_b.y;
+    }
+}

@@ -69,7 +69,7 @@ because trim and batch runs build on it.
 ## Authoring and tooling
 
 9. **Editor support.** The first half is built: a VS Code grammar for
-   `.se`/`.sim`/`.settings` in [editors/vscode](../editors/vscode/README.md),
+   `.se`/`.se-sim` in [editors/vscode](../editors/vscode/README.md),
    with C++ highlighting in verbatim regions. Still open: a small language
    server that runs `sec` for diagnostics, hover (the `///` doc comments) and
    go-to-definition across roots.

@@ -1,0 +1,29 @@
+// ─────────────────────────────────────────────────────────────────────────────
+//  The test rig's corner: values that every run on that rig shares.
+//  SPECIFICATION.md §13.2.
+//
+//  It names no root, so it is a piece for other sims to include and does not
+//  run by itself. A sim that includes it gets everything in it, and may write
+//  over any line.
+// ─────────────────────────────────────────────────────────────────────────────
+
+sim Rig {
+    // A root setting. whl.inertia follows it, until it is detached below.
+    wheel_inertia = 0.9 (kg*m^2);
+
+    // A deep override. Note the documented cost (§13.3): this DETACHES
+    // whl.inertia, so the wheel no longer tracks wheel_inertia, and because it
+    // does, it is written `detach`. Without it, sec refuses the line.
+    detach whl.inertia = 1.05 (kg*m^2);
+
+    // Unit conversion at a declarative site: declared (m), written in millimetres.
+    whl.radius    = 315 (mm);
+
+    // Dimensionless, so no unit is needed.
+    tc.slip_limit = 0.08;
+
+    // A state's initial value rides the SAME channel — there is no `initial:`
+    // section anywhere in the language.
+    whl.omega     = 5.0 (rad/s);
+    tc.cut        = 0 (N*m);
+}

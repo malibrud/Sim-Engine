@@ -167,8 +167,14 @@ def _():
     refused(ModelError, "nope", m.run, record="nope")
     refused(ValueError, "every", m.run, every=0.5)
     refused(KeyError, "no signal", lambda: a["whl.omga"])
-    a = model("InDrive").run(duration=0.02)                 # its .sim records nothing
+    a = model("InDrive").run(duration=0.02)                 # its sim records nothing
     check([n[4:] for n in a] == ["u_out", "n_out", "on_out", "gear_out", "w_out.speed", "w_out.heading", "h_out"], list(a))
+    m = model("Inc")                                        # its sim gives no duration
+    check(m.duration is None, m.duration)
+    refused(ModelError, "how long to run", m.run)
+    a = m.run(duration=0.2)
+    check(list(a) == ["out.value", "out.remaining", "state.x"] and len(a.time) == 3 and abs(a["x"][-1] - np.exp(-1.4)) < 1e-9, a)
+    check(len(m.run(duration=0).time) == 1, "the start alone")
     check(not [f for f in os.listdir(".") if f.endswith((".csv", ".log")) and f != "drive.csv"], os.listdir("."))
 
 
@@ -212,9 +218,9 @@ def _():
     refused(ModelError, "incompatible units", model("Drivetrain").run, settings={"whl.radius": "3 (kg)"})
     refused(ModelError, "takes a number", m.run, settings={"gain": None})
     refused(ModelError, "", m.run, settings={"label": "far too long to be kept in it"})
-    with open("own.settings", "w") as f:
-        f.write("gain = 5;\nrecord { clear; out.direct; }\n")
-    a = m.run(settings_file="own.settings", inputs={"push": 1})
+    with open("own.se-sim", "w") as f:
+        f.write("sim Own {\n    gain = 5;\n    record { clear; out.direct; }\n}\n")
+    a = m.run(settings_file="own.se-sim", inputs={"push": 1})
     check(list(a) == ["out.direct"] and a["direct"][0] == 5, a)
 
 
@@ -345,17 +351,17 @@ node C {
     output() { out.z = from_two(); }
 }
 """)
-    write("app/App.sim", "sim App { root: two.B {}; step: 10 (ms); duration: 0.1 (s); }\n")
+    write("app/App.se-sim", "sim App { sim.root = two.B; sim.step = 10 (ms); sim.duration = 0.1 (s); }\n")
     write("app/se.roots", ".\n../lib one\n")
-    a = simengine.load("app/App.sim")
+    a = simengine.load("app/App.se-sim")
     b = a.run(record="**")
     check((b["a.y"][0], b["c.z"][0]) == (5, 2), dict(b))
-    check(simengine.load("app/App.sim").path == a.path, "not built again")
+    check(simengine.load("app/App.se-sim").path == a.path, "not built again")
     library(6)
-    check(simengine.load("app/App.sim").run(record="**")["a.y"][0] == 6, "a new library")
+    check(simengine.load("app/App.se-sim").run(record="**")["a.y"][0] == 6, "a new library")
 
     # The scripts name them from their own folder, so all of it can be moved.
-    subprocess.run([sec, "--quiet", "--no-topology", "--emit", "App.sim", "-o", "made here"], cwd="app", check=True)
+    subprocess.run([sec, "--quiet", "--no-topology", "--emit", "App.se-sim", "-o", "made here"], cwd="app", check=True)
     said = open("app/made here/build.sh", encoding="utf-8").read()
     check("-I../inc " in said and "'-I../../lib one/inc'" in said and "'../../lib one/deep/libfoo.a'" in said, "build.sh")
     said = open("app/made here/build.ps1", encoding="utf-8-sig").read()
@@ -368,7 +374,7 @@ node C {
     check(p.returncode == 0, p.stdout[-400:])
 
 
-@group("a .sim is built when its code is new, and says what is wrong with it")
+@group("a .se-sim is built when its code is new, and says what is wrong with it")
 def _():
     os.makedirs("proj/pk")
     os.makedirs("proj/my own")
@@ -381,29 +387,29 @@ def _():
     write("my own/g.hpp", "inline double gain_of() { return 2.0; }\n")
     write("pk/package.se", "package pk;\ndeclarations {\n    #include \"g.hpp\"\n}\n")
     write("pk/Ext.se", node % (own, "gain_of()"))
-    write("Ext.sim", "sim Ext { root: pk.Ext {}; step: 10 (ms); duration: 0.1 (s); }\n")
+    write("Ext.se-sim", "sim Ext { sim.root = pk.Ext; sim.step = 10 (ms); sim.duration = 0.1 (s); }\n")
     builds = lambda: sorted(f for f in os.listdir("cache") if f.startswith("Ext-"))
-    a = simengine.load("proj/Ext.sim")
+    a = simengine.load("proj/Ext.se-sim")
     check(a.run()["y"][0] == 2 and len(builds()) == 1, builds())
     began = time.time()
-    check(simengine.load("proj/Ext.sim").path == a.path and time.time() - began < 2, "not built again")
+    check(simengine.load("proj/Ext.se-sim").path == a.path and time.time() - began < 2, "not built again")
     write("pk/Ext.se", node % (own, "gain_of() + 1"))
-    b = simengine.load("proj/Ext.sim")
+    b = simengine.load("proj/Ext.se-sim")
     check(b.run()["y"][0] == 3 and a.run()["y"][0] == 2, "an edited node, beside the old one")
     write("my own/g.hpp", "inline double gain_of() { return 20.0; }\n")
-    check(simengine.load("proj/Ext.sim").run()["y"][0] == 21 and len(builds()) == 3, "an edited header: %s" % builds())
-    e = refused(simengine.BuildError, "SE0", lambda: (write("pk/Ext.se", node % (own, "1") + "nonsense"), simengine.load("proj/Ext.sim")))
+    check(simengine.load("proj/Ext.se-sim").run()["y"][0] == 21 and len(builds()) == 3, "an edited header: %s" % builds())
+    e = refused(simengine.BuildError, "SE0", lambda: (write("pk/Ext.se", node % (own, "1") + "nonsense"), simengine.load("proj/Ext.se-sim")))
     check(e and "Ext.se:4" in str(e), e)
     write("pk/Ext.se", node % (own, "nothing_here()"))
-    refused(simengine.BuildError, "nothing_here", simengine.load, "proj/Ext.sim")
+    refused(simengine.BuildError, "nothing_here", simengine.load, "proj/Ext.se-sim")
     check(len(builds()) == 3, "what failed left nothing: %s" % builds())
-    refused(simengine.BuildError, "there is no file", simengine.load, "proj/None.sim")
-    refused(ModelError, "load the .sim", simengine.load, "proj/pk/Ext.se")
+    refused(simengine.BuildError, "there is no file", simengine.load, "proj/None.se-sim")
+    refused(ModelError, "load the .se-sim", simengine.load, "proj/pk/Ext.se")
     refused(ModelError, "there is no file", simengine.load, "proj/none.dll")
     write("not.dll", "not one")
     refused(ModelError, "can't load", simengine.load, "proj/not.dll")
-    refused(simengine.BuildError, "no sec at", simengine.load, "proj/Ext.sim", sec="nowhere/sec")
-    check(simengine.load(os.path.join(repo, "examples/drivetrain/Drivetrain.sim"), roots=os.path.join(repo, "examples")).name == "Drivetrain", "roots")
+    refused(simengine.BuildError, "no sec at", simengine.load, "proj/Ext.se-sim", sec="nowhere/sec")
+    check(simengine.load(os.path.join(repo, "examples/drivetrain/Drivetrain.se-sim"), roots=os.path.join(repo, "examples")).name == "Drivetrain", "roots")
 
 
 os.chdir(repo)

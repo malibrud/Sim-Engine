@@ -71,13 +71,12 @@ const std::vector<const char*>& platform_atoms() {
 }
 
 const std::vector<const char*>& sim_keys() {
-    static const std::vector<const char*> v = {"root",     "step",   "solver", "duration",
-                                               "settings", "record", "log",    "inputs"};
+    static const std::vector<const char*> v = {"root", "step", "solver", "duration"};
     return v;
 }
 
-// §9.4 — entries earlier versions had. Pacing is the host's now, and an old
-// `.sim` is told so rather than offered a did-you-mean.
+// §9.4 — lines earlier versions had. Pacing is the host's now, and an old sim is
+// told so rather than offered a did-you-mean.
 const std::vector<const char*>& removed_sim_keys() {
     static const std::vector<const char*> v = {"mode", "sync", "window"};
     return v;
@@ -874,9 +873,8 @@ bool Parser::parse_bindings(std::vector<ast::Binding>& out) {
         ast::Binding b;
 
         // §13.3 — contextual: `detach` followed by a name marks a cut. A
-        // setting that is itself named `detach` is followed by `=`. Accepted in
-        // every binding list; stage 4 refuses it anywhere but a sim file's root
-        // block, where it can say why.
+        // setting that is itself named `detach` is followed by `=`. Accepted here
+        // so that stage 4 can refuse it and say why.
         if (at(Tok::Ident) && tok_.text == "detach" && peek().kind == Tok::Ident) {
             b.detach = true;
             advance();
@@ -1034,7 +1032,7 @@ std::unique_ptr<ast::ModelFile> Parser::parse_model_file() {
             att.push_back(note("a `.se` file contains `node`, `type` and `finite` "
                                "declarations (\xc2\xa7""2.3)"));
             if (at(Tok::KwSim))
-                att.push_back(help("a `sim` declaration belongs in its own `.sim` file "
+                att.push_back(help("a `sim` declaration belongs in its own `.se-sim` file "
                                    "(\xc2\xa7""13)"));
             err("SE0204", tok_.loc,
                 std::string("expected a definition (`node`, `type` or `finite`), found ") +
@@ -2729,10 +2727,13 @@ std::unique_ptr<ast::SimFile> Parser::parse_sim_file() {
     auto file = std::make_unique<ast::SimFile>();
     advance();
 
-    if (!at(Tok::KwSim)) {
-        err("SE0201", tok_.loc, std::string("expected `sim`, found ") + describe(tok_.kind),
+    if (!at(Tok::KwSim) || !peek().is_word()) {
+        err("SE0201", tok_.loc,
+            at(Tok::KwSim) ? "expected `sim Name {`"
+                           : std::string("expected `sim`, found ") + describe(tok_.kind),
             "expected `sim`",
-            {note("a `.sim` file contains exactly one `sim` declaration (\xc2\xa7""13)")});
+            {note("a `.se-sim` file is one `sim Name { … }`, and every line is inside it "
+                  "(\xc2\xa7""13)")});
         return file;
     }
     file->loc = tok_.loc;
@@ -2751,113 +2752,164 @@ std::unique_ptr<ast::SimFile> Parser::parse_sim_file() {
 
     while (!at(Tok::RBrace) && !at_end() && !give_up()) {
         const std::uint32_t before = tok_.loc.offset;
-        if (!parse_sim_entry(*file)) recover_in_list(Tok::RBrace);
+        // §13.1 — the `key: value;` body of earlier versions, once: read on,
+        // every line of it would be the same mistake.
+        if (tok_.is_word() && peek().kind == Tok::Colon) {
+            const std::string key = tok_.text;
+            const bool section = key == "record" || key == "log" || key == "inputs";
+            err("SE0266", tok_.loc, "an old-style `sim` body: `" + key + ":`",
+                section            ? "write `" + key + " { … }`"
+                : key == "settings" ? "write `include \"….se-sim\";`"
+                : contains(sim_keys(), key) ? "write `sim." + key + " = …;`"
+                                            : "no such line",
+                {note("the run's own lines are `sim.root`, `sim.step`, `sim.solver` and "
+                      "`sim.duration`, each `= …;`, and a setting of the model is a line of "
+                      "its own, `front.left.mass = 340 (kg);` (\xc2\xa7""13.1)")});
+            return file;
+        }
+        if (!parse_sim_item(*file)) recover_in_list(Tok::RBrace);
         if (tok_.loc.offset == before && !at(Tok::RBrace) && !at_end()) advance();
     }
     expect(Tok::RBrace, "SE0201", "to close the sim body");
 
     if (!at_end()) {
         err("SE0201", tok_.loc, "unexpected content after the `sim` declaration", "",
-            {note("a `.sim` file contains exactly one `sim` declaration (\xc2\xa7""13)")});
+            {note("a `.se-sim` file contains exactly one `sim` declaration (\xc2\xa7""13)")});
     }
     return file;
 }
 
-bool Parser::parse_sim_entry(ast::SimFile& out) {
-    if (!tok_.is_word()) {
-        err("SE0201", tok_.loc, std::string("expected an entry key, found ") + describe(tok_.kind),
-            "expected a key");
-        return false;
+// One line of the body, or a section. `include`, `detach`, `record`, `log` and
+// `inputs` are contextual: `include` only before a string, `detach` only before
+// a name, a section only before `{`. A model may still have a setting or a node
+// by any of those names.
+bool Parser::parse_sim_item(ast::SimFile& out) {
+    if (tok_.is_word() && tok_.text == "include" && peek().kind == Tok::String) {
+        ast::Include in;
+        in.loc = tok_.loc;
+        advance();
+        in.file = tok_.text;
+        if (!out.lines.empty() || !out.overrides.empty() || !out.records.empty() ||
+            !out.logs.empty() || !out.inputs.empty())
+            err("SE0275", in.loc, "an `include` after other lines", "move this to the top",
+                {note("a file's own lines win over what it includes, so the includes come "
+                      "first and the order on the page is the order they apply in "
+                      "(\xc2\xa7""13.2)")});
+        advance();
+        if (!expect(Tok::Semi, "SE0208", "after the file name")) return false;
+        out.includes.push_back(std::move(in));
+        return true;
     }
 
-    ast::SimEntry e;
-    e.key = tok_.text;
-    e.key_loc = tok_.loc;
-    e.loc = tok_.loc;
-    advance();
+    if (tok_.is_word() && peek().kind == Tok::LBrace &&
+        (tok_.text == "record" || tok_.text == "log" || tok_.text == "inputs")) {
+        const std::string which = tok_.text;
+        const Loc start = tok_.loc;
+        advance();
+        bool ok;
+        if (which == "record") {
+            ast::RecordBlock b;
+            b.loc = start;
+            if ((ok = parse_record_block(b))) out.records.push_back(std::move(b));
+        } else if (which == "log") {
+            ast::LogBlock b;
+            b.loc = start;
+            if ((ok = parse_log_block(b))) out.logs.push_back(std::move(b));
+        } else {
+            ast::InputsBlock b;
+            b.loc = start;
+            if ((ok = parse_inputs_block(b))) out.inputs.push_back(std::move(b));
+        }
+        if (!ok) return false;
+        if (at(Tok::Semi)) {
+            warn("SE0201", tok_.loc, "no `;` is needed after a section", "remove this `;`",
+                 {note("`record { }`, `log { }` and `inputs { }` take no semicolon after "
+                       "them (\xc2\xa7""13.1)")});
+            advance();
+        }
+        return true;
+    }
 
-    // Duplicate check (§13.1, SE0260).
-    for (const ast::SimEntry& prev : out.entries) {
-        if (prev.key == e.key) {
-            err("SE0260", e.key_loc, "duplicate `" + e.key + "` entry", "already set",
-                {note("`" + e.key + "` first appears on line " +
-                      std::to_string(prev.key_loc.line)),
-                 note("each `sim` entry may appear at most once (\xc2\xa7""13.1)")});
+    ast::Override o;
+    o.loc = tok_.loc;
+    const Loc start = tok_.loc;
+    // §13.3 — `detach path = …;`. A path that starts with a setting named
+    // `detach` goes on with `.`, `[` or `=`, never with another name.
+    if (tok_.is_word() && tok_.text == "detach" && peek().is_word()) {
+        o.detach = true;
+        advance();
+    }
+    if (!parse_path(o.path, true, true)) return false;
+    if (!expect(Tok::Equal, "SE0201", "after the path")) return false;
+
+    if (o.path.segs[0] == "sim") {
+        if (o.detach)
+            err("SE0463", start, "`detach` on `" + o.path.str() + "`, which has no link to cut",
+                "nothing to detach",
+                {note("the run's own lines are not linked to anything (\xc2\xa7""13.3)")});
+        return parse_sim_line(out, start, std::move(o.path));
+    }
+
+    // Twice in one file is a slip; the same path in two files is layering.
+    for (const ast::Override& prev : out.overrides)
+        if (prev.path.str() == o.path.str()) {
+            err("SE0260", o.path.loc, "`" + o.path.str() + "` is given twice in this file",
+                "already given",
+                {note("first given on line " + std::to_string(prev.loc.line))});
             break;
         }
-    }
+    if (!(o.value = parse_expr())) return false;
+    if (!expect(Tok::Semi, "SE0208", "after the value")) return false;
+    out.overrides.push_back(std::move(o));
+    return true;
+}
 
-    // Unknown and removed keys still parse (§17), so the diagnostic can be a
-    // good one.
-    if (contains(removed_sim_keys(), e.key)) {
-        err("SE0265", e.key_loc, "the `" + e.key + "` entry was removed", "not a `sim` entry",
-            {note("real-time pacing is the host's, not the sim file's: `tick()` never "
+// `sim.root = vehicle.Quarter;` and its kin, from the value on.
+bool Parser::parse_sim_line(ast::SimFile& out, Loc start, ast::Path path) {
+    ast::SimLine l;
+    l.loc = path.loc;
+    if (path.segs.size() == 2) l.key = path.segs[1];
+    if (contains(removed_sim_keys(), l.key)) {
+        err("SE0265", path.loc, "`sim." + l.key + "` was removed", "not a line of a sim",
+            {note("real-time pacing is the host's, not the sim's: `tick()` never "
                   "waits, and a host keeps pace by calling `sync_realtime()` "
                   "(\xc2\xa7""9.4)"),
              help("delete it; the generated exe takes `--realtime SYNC`, as "
                   "`--realtime \"10 (ms)\"`")});
-    } else if (!contains(sim_keys(), e.key)) {
+    } else if (!contains(sim_keys(), l.key)) {
         std::vector<Attachment> att;
-        const std::string did = closest(e.key, sim_keys());
-        if (!did.empty()) att.push_back(help("did you mean `" + did + "`?"));
-        att.push_back(note("the entries are root, step, solver, duration, settings, "
-                           "record, log, inputs (\xc2\xa7""13.1)"));
-        err("SE0261", e.key_loc, "unknown `sim` entry `" + e.key + "`", "", std::move(att));
+        const std::string did = closest(l.key, sim_keys());
+        if (!did.empty()) att.push_back(help("did you mean `sim." + did + "`?"));
+        att.push_back(note("the run's own lines are `sim.root`, `sim.step`, `sim.solver` and "
+                           "`sim.duration` (\xc2\xa7""13.1)"));
+        err("SE0261", path.loc, "unknown line `" + path.str() + "`", "", std::move(att));
+    } else if (const ast::SimLine* prev = out.line(l.key.c_str())) {
+        err("SE0260", start, "`sim." + l.key + "` is given twice in this file", "already given",
+            {note("first given on line " + std::to_string(prev->loc.line))});
     }
 
-    if (!expect(Tok::Colon, "SE0201", "after the entry key")) return false;
-
-    if (e.key == "root") {
-        e.kind = ast::SimEntry::Kind::Root;
-        if (!parse_qualified_name(e.root)) return false;
-        if (at(Tok::LBrace) && !parse_bindings(e.bindings)) return false;
-        if (!expect(Tok::Semi, "SE0208", "after the root declaration")) return false;
-        out.entries.push_back(std::move(e));
-        return true;
-    }
-
-    if (e.key == "record" || e.key == "log" || e.key == "inputs") {
-        bool ok;
-        if (e.key == "record") {
-            e.kind = ast::SimEntry::Kind::Record;
-            e.record.loc = tok_.loc;
-            ok = parse_record_block(e.record);
-        } else if (e.key == "log") {
-            e.kind = ast::SimEntry::Kind::Log;
-            e.log.loc = tok_.loc;
-            ok = parse_log_block(e.log);
-        } else {
-            e.kind = ast::SimEntry::Kind::Inputs;
-            e.inputs.loc = tok_.loc;
-            ok = parse_inputs_block(e.inputs);
+    l.value_loc = tok_.loc;
+    if (l.key == "root") {
+        if (!parse_qualified_name(l.root)) return false;
+        if (at(Tok::LBrace)) {
+            err("SE0266", tok_.loc, "settings in braces after the root", "give each its own line",
+                {note("a root setting is a line of the sim like any other, "
+                      "`total_mass = 1500 (kg);` (\xc2\xa7""13.1)")});
+            return false;
         }
-        if (!ok) return false;
-        if (at(Tok::Semi)) {
-            warn("SE0201", tok_.loc, "no `;` is needed after a block entry", "remove this `;`",
-                 {note("block-valued entries (`record:`, `log:`, `inputs:`) take no trailing "
-                       "semicolon (\xc2\xa7""13.1)")});
-            advance();
+    } else if (l.key == "solver") {
+        if (!tok_.is_word()) {
+            err("SE0201", tok_.loc, std::string("expected a solver, found ") + describe(tok_.kind),
+                "expected euler, rk2 or rk4");
+            return false;
         }
-        out.entries.push_back(std::move(e));
-        return true;
-    }
-
-    if (at(Tok::String)) {
-        e.kind = ast::SimEntry::Kind::Text;
-        e.text = tok_.text;
+        l.word = tok_.text;
         advance();
-    } else if (tok_.is_word() && peek().kind == Tok::Semi) {
-        // A bare word value: `solver: rk4;`.
-        e.kind = ast::SimEntry::Kind::Word;
-        e.word = tok_.text;
-        advance();
-    } else {
-        e.kind = ast::SimEntry::Kind::Value;
-        e.value = parse_expr();
-        if (!e.value) return false;
+    } else if (!(l.value = parse_expr())) {
+        return false;
     }
-    if (!expect(Tok::Semi, "SE0208", "after the entry")) return false;
-    out.entries.push_back(std::move(e));
+    if (!expect(Tok::Semi, "SE0208", "after the value")) return false;
+    out.lines.push_back(std::move(l));
     return true;
 }
 
@@ -2877,8 +2929,7 @@ static std::string file_name_fault(const std::string& name) {
 }
 
 // §13.5 — a record body: edits to a selection, applied in order. The same body
-// is a `.sim` entry and a settings-source section (§14), so a block copies
-// between the two unchanged. `file` and `every` are keys only when `=` follows
+// is a section of a sim and of the text a compiled model loads (§14). `file` and `every` are keys only when `=` follows
 // them, and `clear` only when `;` does, so a node or port of that name is still
 // a channel.
 void Parser::file_name_check(const std::string& name, Loc at, bool read) {
@@ -2905,9 +2956,7 @@ bool Parser::parse_record_block(ast::RecordBlock& out) {
         if (said) return;
         said = true;
         err("SE0266", at, "old-style `record` body", "write `key = value;`",
-            {note("a `record` body is a settings section's now, so a block copies between "
-                  "a .sim and a .settings file (\xc2\xa7""13.1)"),
-             help("write `file = \"run.csv\";` and `every = 10;`, and each channel as a line "
+            {help("write `file = \"run.csv\";` and `every = 10;`, and each channel as a line "
                   "of its own, `plant.out.velocity;`, with no `signals { }` around them")});
     };
     auto channel = [&](ast::RecordItem::Kind kind, Loc start) {
@@ -3010,7 +3059,7 @@ bool Parser::parse_record_block(ast::RecordBlock& out) {
     return expect(Tok::RBrace, "SE0201", "to close the `record` body");
 }
 
-// §13.7 — a log body, shared with the settings source's `log` section.
+// §13.7 — a log body.
 bool Parser::parse_log_block(ast::LogBlock& out) {
     if (!expect(Tok::LBrace, "SE0201", "to open the `log` body")) return false;
 
@@ -3021,9 +3070,7 @@ bool Parser::parse_log_block(ast::LogBlock& out) {
         if (said) return;
         said = true;
         err("SE0266", at, "old-style `log` body", "write `key = value;`",
-            {note("a `log` body is a settings section's now, so a block copies between a .sim "
-                  "and a .settings file (\xc2\xa7""13.1)"),
-             help("write `file = \"run.log\";`, `level = info;` and "
+            {help("write `file = \"run.log\";`, `level = info;` and "
                   "`levels { front.left = debug; }`")});
     };
     auto level_word = [&](std::string& outl) {
@@ -3116,8 +3163,7 @@ bool Parser::parse_log_block(ast::LogBlock& out) {
     return expect(Tok::RBrace, "SE0201", "to close the `log` body");
 }
 
-// §13.8 — an inputs body, shared with the settings source's `inputs` section:
-// `file = "...";`, `hold input;` and `clear;`. The file is read, so `{time}`,
+// §13.8 — an inputs body: `file = "...";`, `hold input;` and `clear;`. The file is read, so `{time}`,
 // which makes a written name unique, is refused here.
 bool Parser::parse_inputs_block(ast::InputsBlock& out) {
     if (!expect(Tok::LBrace, "SE0201", "to open the `inputs` body")) return false;
@@ -3186,71 +3232,6 @@ bool Parser::parse_inputs_block(ast::InputsBlock& out) {
         if (tok_.loc.offset == before && !at(Tok::RBrace)) advance();
     }
     return expect(Tok::RBrace, "SE0201", "to close the `inputs` body");
-}
-
-// ─── The settings source (§14) ───────────────────────────────────────────────
-
-// Bindings, and the run's own sections. `record`, `log` and `inputs` are
-// contextual: a section only when `{` follows, so `record.x = 1;` is still a
-// binding.
-std::unique_ptr<ast::SettingsFile> Parser::parse_settings_file() {
-    auto file = std::make_unique<ast::SettingsFile>();
-    advance();
-
-    while (!at_end() && !give_up()) {
-        const std::uint32_t before = tok_.loc.offset;
-
-        if (tok_.is_word() &&
-            (tok_.text == "record" || tok_.text == "log" || tok_.text == "inputs") &&
-            peek().kind == Tok::LBrace) {
-            const bool is_record = tok_.text == "record";
-            const bool is_inputs = tok_.text == "inputs";
-            const Loc at_kw = tok_.loc;
-            advance();
-            if (is_record) {
-                ast::RecordBlock b;
-                b.loc = at_kw;
-                if (parse_record_block(b)) file->records.push_back(std::move(b));
-                else recover_in_list(Tok::End);
-            } else if (is_inputs) {
-                ast::InputsBlock b;
-                b.loc = at_kw;
-                if (parse_inputs_block(b)) file->inputs.push_back(std::move(b));
-                else recover_in_list(Tok::End);
-            } else {
-                ast::LogBlock b;
-                b.loc = at_kw;
-                if (parse_log_block(b)) file->logs.push_back(std::move(b));
-                else recover_in_list(Tok::End);
-            }
-            if (tok_.loc.offset == before && !at_end()) advance();
-            continue;
-        }
-
-        ast::Override o;
-        o.loc = tok_.loc;
-        // §13.3 — `detach path = …;`. Contextual, as the section words are: a
-        // path that starts with a setting named `detach` is followed by `.` or
-        // `=`, never by another name.
-        if (tok_.is_word() && tok_.text == "detach" && peek().is_word()) {
-            o.detach = true;
-            advance();
-        }
-        if (!parse_path(o.path, true, true)) {
-            recover_in_list(Tok::End);
-        } else if (!expect(Tok::Equal, "SE0201", "after the path")) {
-            recover_in_list(Tok::End);
-        } else if ((o.value = parse_expr()) == nullptr) {
-            recover_in_list(Tok::End);
-        } else if (!expect(Tok::Semi, "SE0208", "after the override")) {
-            recover_in_list(Tok::End);
-        } else {
-            file->overrides.push_back(std::move(o));
-        }
-
-        if (tok_.loc.offset == before && !at_end()) advance();
-    }
-    return file;
 }
 
 }  // namespace se

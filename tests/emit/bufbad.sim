@@ -1,5 +1,0 @@
-sim BufBad {
-    root:     bufbad.BufBad;
-    step:     1 (ms);
-    duration: 1 (ms);
-}

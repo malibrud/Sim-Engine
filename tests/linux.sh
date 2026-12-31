@@ -295,7 +295,7 @@ for cxx in $compilers; do
         [ "$(echo "$out" | grep -c '^ok   \|^FAIL ')" = 10 ] || echo "FAIL linux $cxx : tests/emit/fmu_test.py did not report all 10"
     fi
 
-    # The Python package (python/), against six models. It needs NumPy: the
+    # The Python package (python/), against seven models. It needs NumPy: the
     # python3 on PATH, or the one of the FMU's test.
     py=
     for p in python3 "$fmpy"; do
@@ -305,7 +305,7 @@ for cxx in $compilers; do
         echo "skip linux $cxx : tests/emit/python_test.py, no python3 with NumPy"
     else
         args=()
-        for p in Fmu=Fmu drivetrain=Drivetrain InDrive=InDrive Text=Text ArrSt=ArrSt IcLink=IcLink; do
+        for p in Fmu=Fmu drivetrain=Drivetrain InDrive=InDrive Text=Text ArrSt=ArrSt IcLink=IcLink Inc=Inc; do
             args+=("${p#*=}=$(find_model "${p%=*}")")
         done
         out=$(CXX=$cxx "$py" -B "$root/tests/emit/python_test.py" "linux $cxx : tests/emit/python_test.py" "$work/$cxx/sec" "${args[@]}" 2>&1)
@@ -360,24 +360,24 @@ for cxx in $compilers; do
         fi
     fi
 
-    # examples/user_input through evdev, with the two settings files run.ps1
+    # examples/user_input through evdev, with the two sim files run.ps1
     # explains: joystick 15 is not there on any machine, which reads as zeros
     # and does not end the run, and a bad key name does end it, at init().
     t=$(find_model userinput)
     if [ -z "$t" ]; then
         bad "$cxx" "userinput was not among the compiled models"
     else
-        printf '%s\n' 'sim.duration = 2 (s);' 'driver.source = JOYSTICK;' 'driver.joystick.device = 15;' \
-            'record { file = "nostick.csv"; }' >"$t/nostick.settings"
-        printf 'driver.steer_keys.neg = "NOPE";\n' >"$t/badkey.settings"
-        out=$(cd "$t" && rm -f nostick.csv && ./build/release/bin/Drive --settings nostick.settings 2>&1)
+        printf '%s\n' 'sim NoStick {' 'sim.duration = 2 (s);' 'driver.source = JOYSTICK;' 'driver.joystick.device = 15;' \
+            'record { file = "nostick.csv"; }' '}' >"$t/nostick.se-sim"
+        printf 'sim BadKey { driver.steer_keys.neg = "NOPE"; }\n' >"$t/badkey.se-sim"
+        out=$(cd "$t" && rm -f nostick.csv && ./build/release/bin/Drive --settings nostick.se-sim 2>&1)
         rc=$?
         # connected, active, select.x, select.y, speed and heading; the mouse
         # and key columns are the machine's own.
         rows=$( [ -f "$t/nostick.csv" ] && awk -F, 'NR > 1 && NF {
                     n++; if ($2 != 0 || $7 != 1 || $8 != 0 || $9 != 0 || $10 != 0 || $11 != 0) off++ }
                 END { print n + 0, off + 0 }' "$t/nostick.csv" || echo none)
-        bout=$(cd "$t" && ./build/release/bin/Drive --settings badkey.settings 2>&1)
+        bout=$(cd "$t" && ./build/release/bin/Drive --settings badkey.se-sim 2>&1)
         brc=$?
         if [ $rc = 0 ] && [ "$rows" = "41 0" ] && [ $brc = 1 ] &&
            echo "$bout" | grep -q "there is no key named 'NOPE'"; then
@@ -412,8 +412,8 @@ for cxx in $compilers; do
         said=''; ran=no; same=no
         if [ $built = yes ] && [ "$exports" -gt 0 ]; then
             said=$(cd "$t" && rm -f c_host.csv && ./c_host "$so" 2>&1) && ran=yes
-            printf 'record { file = "c_ref.csv"; }\n' >"$t/c_ref.settings"
-            (cd "$t" && rm -f c_ref.csv && ./build/release/bin/Drivetrain --settings c_ref.settings >/dev/null 2>&1)
+            printf 'sim CRef { record { file = "c_ref.csv"; } }\n' >"$t/c_ref.se-sim"
+            (cd "$t" && rm -f c_ref.csv && ./build/release/bin/Drivetrain --settings c_ref.se-sim >/dev/null 2>&1)
             [ $ran = yes ] && cmp -s "$t/c_ref.csv" "$t/c_host.csv" && same=yes
         fi
         if [ "$exports" = "$declared" ] && [ "$declared" -gt 60 ] && [ "$others" = 0 ] &&

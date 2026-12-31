@@ -1,0 +1,5 @@
+// SE0262: a shared piece names no root, so it cannot run by itself. §13.2
+sim NoRoot {
+    sim.step = 1 (ms);
+    k = 2.0;
+}

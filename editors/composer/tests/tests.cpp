@@ -2350,8 +2350,8 @@ static void test_roots()
     CHECK( settled( []( const Doc *d ) { return !d->roots_wrong.n; } ), "and gone when it is put right" );
 
     // A simulation finds them in the same places.
-    snprintf( path, sizeof path, "%s/app/Bar.sim", at );
-    write_text( path, "sim Bar {\n    root: car.Bar;\n    step: 10 (ms);\n    solver: rk4;\n    duration: 1 (s);\n}\n" );
+    snprintf( path, sizeof path, "%s/app/Bar.se-sim", at );
+    write_text( path, "sim Bar {\n    sim.root = car.Bar;\n    sim.step = 10 (ms);\n    sim.duration = 1 (s);\n}\n" );
     CHECK( !strcmp( sim_root_file( ui_arena(), path, str( "car.Bar" ), a->stdlib, {} ).p, bar ), "%s", sim_root_file( ui_arena(), path, str( "car.Bar" ), a->stdlib, {} ).p );
 
     // While the text does not read, a list that changes is looked at once and not for ever.
@@ -2413,8 +2413,8 @@ static void test_freeze()
     wait_doc();
     CHECK( !a->doc->errors, "%s", a->doc->log.p );
     // Its simulation is of the copies too, and one is put together with them.
-    snprintf( path, sizeof path, "%s/app/Bar.sim", at );
-    write_text( path, "sim Bar {\n    root: car.Bar;\n    step: 10 (ms);\n    solver: rk4;\n    duration: 1 (s);\n}\n" );
+    snprintf( path, sizeof path, "%s/app/Bar.se-sim", at );
+    write_text( path, "sim Bar {\n    sim.root = car.Bar;\n    sim.step = 10 (ms);\n    sim.duration = 1 (s);\n}\n" );
     study::string of;
     const std::vector<study::string> dirs = study::roots( path, "car.Bar", a->stdlib, study::Copies{}, &of );
     CHECK( dirs.size() == 3 && !strcmp( of.c_str(), bar ) && std::none_of( dirs.begin(), dirs.end(), [&]( const study::string& d ) { return same_dir( d, a->stdlib ); } ), "%d", (int)dirs.size() );
@@ -4077,7 +4077,7 @@ static const char *own_copy( const char *example, const char *file )
     for ( const auto& f : std::filesystem::directory_iterator( dir ) )
     {
         const std::string ext = f.path().extension().string();
-        if ( ext == ".se" || ext == ".sim" || ext == ".settings" ) std::filesystem::copy_file( f.path(), std::filesystem::path( to ) / f.path().filename(), std::filesystem::copy_options::overwrite_existing, ec );
+        if ( ext == ".se" || ext == ".se-sim" ) std::filesystem::copy_file( f.path(), std::filesystem::path( to ) / f.path().filename(), std::filesystem::copy_options::overwrite_existing, ec );
     }
     char *s = out[next++ % 8];
     snprintf( s, sizeof out[0], "%s/%s", to, file );
@@ -4096,48 +4096,71 @@ static void test_sim_edits()
 {
     Arena a = {};
     Str ditch, rn85, drive, wheel, out, again;
-    CHECK( os_read_file( &a, own_copy( "washout", "Ditch.sim" ), &ditch ) && os_read_file( &a, own_copy( "washout", "RN85.settings" ), &rn85 ), "read" );
-    CHECK( os_read_file( &a, own_copy( "drivetrain", "Drivetrain.sim" ), &drive ) && os_read_file( &a, own_copy( "drivetrain", "drivetrain.settings" ), &wheel ), "read" );
+    CHECK( os_read_file( &a, own_copy( "washout", "Ditch.se-sim" ), &ditch ) && os_read_file( &a, own_copy( "washout", "RN85.se-sim" ), &rn85 ), "read" );
+    CHECK( os_read_file( &a, own_copy( "drivetrain", "Drivetrain.se-sim" ), &drive ) && os_read_file( &a, own_copy( "drivetrain", "rig.se-sim" ), &wheel ), "read" );
+    // With what it includes, by name, and by itself.
+    using Files = std::map<std::string, Str>;
+    const auto with = [&]( Str text, const Files& files )
+    {
+        return sim_view( &a, "dir/Top.se-sim", text, [&]( const std::string& path, std::string& to )
+        {
+            const auto at = files.find( path );
+            if ( at != files.end() ) to.assign( at->second.p, at->second.n );
+            return at != files.end();
+        } );
+    };
+    const auto alone = [&]( Str text ) { return with( text, {} ); };
 
-    SimView v = sim_view( &a, ditch, &rn85 );
+    SimView v = with( ditch, { { "dir/RN85.se-sim", rn85 } } );
     CHECK( v.ok && !v.why.n && str_eq( v.name, str( "Ditch" ) ) && str_eq( v.root, str( "washout.Ditch" ) ), "%s", v.why.n ? v.why.p : v.root.p );
-    CHECK( str_eq( v.duration, str( "20 (s)" ) ) && str_eq( v.step, str( "1 (ms)" ) ) && str_eq( v.solver, str( "rk4" ) ) && str_eq( v.settings, str( "RN85.settings" ) ), "%s", v.duration.p );
-    CHECK( v.values.count == 1 && str_eq( v.values[0].path, str( "wash.grav.z" ) ) && str_eq( v.values[0].value, str( "9.81 (m/s^2)" ) ) && v.picks.count == 18, "%d values, %d picks", v.values.count, v.picks.count );
-    v = sim_view( &a, drive, &wheel );
-    CHECK( v.ok && v.values.count == 7 && v.values[0].in_root && v.values[2].detach && !v.values[3].detach && str_eq( v.values[3].value, str( "315 (mm)" ) ), "%d values", v.values.count );
-    CHECK( !sim_view( &a, str( "sim X { root: ; }" ), nullptr ).ok, "a broken one says so" );
+    CHECK( str_eq( v.duration, str( "20 (s)" ) ) && str_eq( v.step, str( "1 (ms)" ) ) && str_eq( v.solver, str( "rk4" ) ) && v.files.count == 2 && str_eq( v.files[1], str( "dir/RN85.se-sim" ) ), "%s, %d files", v.duration.p, v.files.count );
+    CHECK( v.values.count == 1 && str_eq( v.values[0].path, str( "wash.grav.z" ) ) && str_eq( v.values[0].value, str( "9.81 (m/s^2)" ) ) && v.values[0].file == 1 && v.values[0].counts && v.picks.count == 18 && v.picks[0].file == 1 && v.picks[17].file == 0, "%d values, %d picks", v.values.count, v.picks.count );
+    v = with( drive, { { "dir/rig.se-sim", wheel } } );
+    CHECK( v.ok && v.values.count == 7 && !v.values[0].file && v.values[0].counts && v.values[1].file == 1 && !v.values[1].counts && v.values[2].detach && !v.values[3].detach && str_eq( v.values[3].value, str( "315 (mm)" ) ), "%d values", v.values.count );
+    CHECK( !alone( str( "sim X { sim.root = ; }" ) ).ok, "a broken one says so" );
+    v = alone( ditch );
+    CHECK( v.ok && !strcmp( v.why.p, "RN85.se-sim, which Top.se-sim includes, can't be read." ) && !v.step.n, "%s", v.why.n ? v.why.p : "nothing said" );
+    // Two that include a third, which is beneath both; a record in one line, and a part of it in another; `-` and `clear`.
+    v = with( str( "sim T { include \"a.se-sim\"; include \"sub/b.se-sim\"; sim.root = p.N; r = { x = 1 }; record { -a.y; t; } }" ),
+              { { "dir/a.se-sim", str( "sim A { include \"c.se-sim\"; k = 7; record { a.y; a.z; } }" ) }, { "dir/sub/b.se-sim", str( "sim B { include \"../c.se-sim\"; sim.step = 2 (ms); r.x = 3; }" ) }, { "dir/c.se-sim", str( "sim C { sim.step = 1 (ms); k = 5; record { c.y; clear; c.z; } }" ) } } );
+    CHECK( v.ok && !v.why.n && v.files.count == 4 && str_eq( v.files[1], str( "dir/sub/b.se-sim" ) ) && str_eq( v.files[3], str( "dir/c.se-sim" ) ) && str_eq( v.step, str( "2 (ms)" ) ), "%d files, step %s", v.files.count, v.step.p );
+    CHECK( v.values.count == 4 && v.values[0].counts && !v.values[1].counts && v.values[2].counts && str_eq( v.values[2].value, str( "7" ) ) && !v.values[3].counts, "%d values", v.values.count );
+    CHECK( v.picks.count == 3 && str_eq( v.picks[0].path, str( "c.z" ) ) && str_eq( v.picks[1].path, str( "a.z" ) ) && str_eq( v.picks[2].path, str( "t" ) ), "%d picks", v.picks.count );
 
-    // Entries: one that is there, one that is not, and out again.
-    CHECK( edit_sim_entry( &a, ditch, "duration", str( "30 (s)" ), &out ) && out.n == ditch.n && str_eq( sim_view( &a, out, nullptr ).duration, str( "30 (s)" ) ), "duration" );
+    // The run's own lines: one that is there, one that is not, and out again.
+    CHECK( edit_sim_entry( &a, ditch, "duration", str( "30 (s)" ), &out ) && out.n == ditch.n && str_eq( alone( out ).duration, str( "30 (s)" ) ), "duration" );
     CHECK( edit_sim_entry( &a, out, "duration", str( "20 (s)" ), &again ) && str_eq( again, ditch ), "and back, to the byte" );
-    CHECK( edit_sim_entry( &a, ditch, "solver", str( "euler" ), &out ) && str_eq( sim_view( &a, out, nullptr ).solver, str( "euler" ) ), "solver" );
-    CHECK( edit_sim_entry( &a, ditch, "settings", {}, &out ) && !sim_view( &a, out, nullptr ).settings.n && sim_view( &a, out, nullptr ).picks.count == 18, "settings out" );
-    CHECK( edit_sim_entry( &a, out, "settings", str( "\"Mine.settings\"" ), &again ) && str_eq( sim_view( &a, again, nullptr ).settings, str( "Mine.settings" ) ), "settings in" );
-    for ( const char *bad : { "", "20 (s); step: 2 (s)", "20 (s)\n", "(", "20 (s) }", "20 (s) // no" } )
+    CHECK( edit_sim_entry( &a, ditch, "solver", str( "euler" ), &out ) && str_eq( alone( out ).solver, str( "euler" ) ) && strstr( out.p, "\n    sim.duration = 20 (s);\n    sim.solver   = euler;\n" ), "solver: %s", out.p );
+    CHECK( edit_sim_entry( &a, out, "solver", {}, &again ) && str_eq( again, ditch ), "and out" );
+    for ( const char *bad : { "", "20 (s); sim.step = 2 (s)", "20 (s)\n", "(", "20 (s) }", "20 (s) // no" } )
         CHECK( ( !*bad ) == edit_sim_entry( &a, ditch, "duration", str( bad ), &out ), "duration `%s`", bad );
-    CHECK( edit_sim_root( &a, ditch, str( "other.Trench" ), &out ) && str_eq( sim_view( &a, out, nullptr ).root, str( "other.Trench" ) ), "root" );
-    CHECK( edit_sim_name( &a, ditch, str( "Trench" ), &out ) && str_eq( sim_view( &a, out, nullptr ).name, str( "Trench" ) ) && !edit_sim_name( &a, ditch, str( "a b" ), &out ), "name" );
+    CHECK( edit_sim_root( &a, ditch, str( "other.Trench" ), &out ) && str_eq( alone( out ).root, str( "other.Trench" ) ), "root" );
+    CHECK( edit_sim_name( &a, ditch, str( "Trench" ), &out ) && str_eq( alone( out ).name, str( "Trench" ) ) && !edit_sim_name( &a, ditch, str( "a b" ), &out ), "name" );
 
     // Values: another, one more, with and without `detach`, and one less.
-    CHECK( edit_run_value( &a, rn85, false, str( "wash.grav.z" ), str( "1.62 (m/s^2)" ), false, &out ) && edit_run_value( &a, out, false, str( "wash.grav.z" ), str( "9.81 (m/s^2)" ), false, &again ) && str_eq( again, rn85 ), "a value" );
-    CHECK( edit_run_value( &a, rn85, false, str( "heave" ), str( "2 (m/s^2)" ), false, &out ) && sim_view( &a, ditch, &out ).values.count == 2 && !memcmp( out.p, rn85.p, rn85.n ), "one more, below the rest" );
-    CHECK( edit_run_value( &a, out, false, str( "heave" ), {}, false, &again ) && str_eq( again, rn85 ), "and out again" );
-    CHECK( edit_run_value( &a, wheel, false, str( "whl.inertia" ), str( "2 (kg*m^2)" ), true, &out ) && sim_view( &a, drive, &out ).values[2].detach, "stays cut off" );
-    CHECK( edit_run_value( &a, wheel, false, str( "whl.inertia" ), str( "2 (kg*m^2)" ), false, &out ) && !sim_view( &a, drive, &out ).values[2].detach, "`detach` goes" );
-    CHECK( edit_run_value( &a, out, false, str( "whl.inertia" ), str( "2 (kg*m^2)" ), true, &again ) && sim_view( &a, drive, &again ).values[2].detach, "and comes" );
-    CHECK( edit_run_value( &a, wheel, false, str( "whl.inertia" ), {}, true, &out ) && only_line_gone( wheel, out, "detach whl.inertia =" ), "taken out with its `detach`" );
-    CHECK( edit_run_value( &a, drive, true, str( "wheel_inertia" ), str( "1.1 (kg*m^2)" ), false, &out ) && str_eq( sim_view( &a, out, nullptr ).values[0].value, str( "1.1 (kg*m^2)" ) ), "one in the root's braces" );
-    CHECK( edit_run_value( &a, str( "" ), false, str( "a.b" ), str( "1" ), false, &out ) && str_eq( out, str( "a.b = 1;\n" ) ), "into an empty file" );
-    CHECK( edit_run_value( &a, str( "a = 1; // no line end" ), false, str( "b" ), str( "2" ), false, &out ) && str_eq( out, str( "a = 1; // no line end\nb = 2;\n" ) ), "after a last line without an end: %s", out.p );
-    CHECK( edit_run_value( &a, str( "a = 1;\r\n" ), false, str( "b" ), str( "2" ), false, &out ) && str_eq( out, str( "a = 1;\r\nb = 2;\r\n" ) ), "with the file's own line ends" );
-    for ( const char *bad : { "1; b = 2", "(", "1 }", "1 // no" } ) CHECK( !edit_run_value( &a, rn85, false, str( "wash.grav.z" ), str( bad ), false, &out ), "value `%s`", bad );
+    CHECK( edit_run_value( &a, rn85, str( "wash.grav.z" ), str( "1.62 (m/s^2)" ), false, &out ) && edit_run_value( &a, out, str( "wash.grav.z" ), str( "9.81 (m/s^2)" ), false, &again ) && str_eq( again, rn85 ), "a value" );
+    CHECK( edit_run_value( &a, rn85, str( "heave" ), str( "2 (m/s^2)" ), false, &out ) && alone( out ).values.count == 2 && strstr( out.p, "    wash.grav.z = 9.81 (m/s^2);\n    heave       = 2 (m/s^2);\n" ), "one more, below the rest" );
+    CHECK( edit_run_value( &a, out, str( "heave" ), {}, false, &again ) && str_eq( again, rn85 ), "and out again" );
+    CHECK( edit_run_value( &a, ditch, str( "heave" ), str( "2 (m/s^2)" ), false, &out ) && strstr( out.p, "    sim.duration = 20 (s);\n\n    heave = 2 (m/s^2);\n\n    record {" ), "the first one, set apart: %s", out.p );
+    const auto cut_off = [&]( Str text ) { const SimView r = alone( text ); for ( int i = 0; i < r.values.count; ++i ) if ( str_eq( r.values[i].path, str( "whl.inertia" ) ) ) return r.values[i].detach; return false; };
+    CHECK( edit_run_value( &a, wheel, str( "whl.inertia" ), str( "2 (kg*m^2)" ), true, &out ) && cut_off( out ), "stays cut off" );
+    CHECK( edit_run_value( &a, wheel, str( "whl.inertia" ), str( "2 (kg*m^2)" ), false, &out ) && !cut_off( out ), "`detach` goes" );
+    CHECK( edit_run_value( &a, out, str( "whl.inertia" ), str( "2 (kg*m^2)" ), true, &again ) && cut_off( again ), "and comes" );
+    CHECK( edit_run_value( &a, wheel, str( "whl.inertia" ), {}, true, &out ) && only_line_gone( wheel, out, "detach whl.inertia =" ), "taken out with its `detach`" );
+    CHECK( edit_run_value( &a, str( "sim A {\n}\n" ), str( "a.b" ), str( "1" ), false, &out ) && str_eq( out, str( "sim A {\n    a.b = 1;\n}\n" ) ), "into an empty one: %s", out.p );
+    CHECK( edit_run_value( &a, str( "sim A { sim.root = b.C; }" ), str( "b" ), str( "2" ), false, &out ) && str_eq( out, str( "sim A { sim.root = b.C; b = 2; }" ) ), "on its one line: %s", out.p );
+    CHECK( edit_run_value( &a, str( "sim A {}" ), str( "b" ), str( "2" ), false, &out ) && str_eq( out, str( "sim A { b = 2; }" ) ), "and on an empty one: %s", out.p );
+    CHECK( edit_run_value( &a, str( "sim A {\r\n    a = 1;   // why\r\n}\r\n" ), str( "b" ), str( "2" ), false, &out ) && str_eq( out, str( "sim A {\r\n    a = 1;   // why\r\n    b = 2;\r\n}\r\n" ) ), "with the file's own line ends" );
+    for ( const char *bad : { "1; b = 2", "(", "1 }", "1 // no" } ) CHECK( !edit_run_value( &a, rn85, str( "wash.grav.z" ), str( bad ), false, &out ), "value `%s`", bad );
 
     // Channels.
-    CHECK( edit_pick( &a, ditch, str( "az2.y" ), true, &out ) && sim_view( &a, out, nullptr ).picks.count == 19 && edit_pick( &a, out, str( "az2.y" ), false, &again ) && str_eq( again, ditch ), "a channel in, and out" );
+    CHECK( edit_pick( &a, ditch, str( "az2.y" ), true, &out ) && alone( out ).picks.count == 4 && edit_pick( &a, out, str( "az2.y" ), false, &again ) && str_eq( again, ditch ), "a channel in, and out" );
     CHECK( edit_pick( &a, ditch, str( "az.y" ), false, &out ) && only_line_gone( ditch, out, "        az.y;" ), "one from the middle" );
-    CHECK( !edit_pick( &a, ditch, str( "az.y" ), true, &out ) && !edit_pick( &a, ditch, str( "az2.y" ), false, &out ), "there already, and not there" );
-    CHECK( edit_pick( &a, str( "sim A {\n    root: B {};\n    step: 1 (ms);\n}\n" ), str( "x.y" ), true, &out ) && sim_view( &a, out, nullptr ).picks.count == 1, "a list where there was none" );
-    CHECK( edit_pick( &a, str( "sim A { root: B {}; record: { x.y; } }" ), str( "x.z" ), true, &out ) && sim_view( &a, out, nullptr ).picks.count == 2, "a list on one line: %s", out.p );
+    CHECK( !edit_pick( &a, ditch, str( "az.y" ), true, &out ), "there already" );
+    CHECK( edit_pick( &a, ditch, str( "wash.aout.x" ), false, &out ) && with( out, { { "dir/RN85.se-sim", rn85 } } ).picks.count == 17 && strstr( out.p, "        -wash.aout.x;\n" ), "one that is recorded by a file it includes" );
+    CHECK( edit_pick( &a, out, str( "wash.aout.x" ), true, &again ) && str_eq( again, ditch ), "and again" );
+    CHECK( edit_pick( &a, str( "sim A {\n    sim.root = b.B;\n    sim.step = 1 (ms);\n}\n" ), str( "x.y" ), true, &out ) && alone( out ).picks.count == 1, "a list where there was none" );
+    CHECK( edit_pick( &a, str( "sim A { sim.root = b.B; record { x.y; } }" ), str( "x.z" ), true, &out ) && alone( out ).picks.count == 2, "a list on one line: %s", out.p );
     arena_free( &a );
 }
 
@@ -4169,19 +4192,19 @@ static bool heave_of( Arena *a, Str text, Str *out )
 static void test_sim_check()
 {
     Arena a = {};
-    const char *sim = own_copy( "washout", "Ditch.sim" );
+    const char *sim = own_copy( "washout", "Ditch.se-sim" );
     char settings[1200], model[1200], classical[1200];
-    snprintf( settings, sizeof settings, "%s/washout/RN85.settings", g_tmp );
+    snprintf( settings, sizeof settings, "%s/washout/RN85.se-sim", g_tmp );
     snprintf( model, sizeof model, "%s/washout/Ditch.se", g_tmp );
     snprintf( classical, sizeof classical, "%s/washout/Classical.se", g_tmp );
     SimCheck *c = check_with( sim, nullptr, {} );
     CHECK( c->ok && !c->problems.count, "%s", c->problems.count ? c->problems[0].p : "no problem said" );
-    CHECK( os_same_path( c->root_path.p, model ) && c->picked.count == 18 && c->shared_by == 13, "%s, %d curves, shared by %d", c->root_path.p, c->picked.count, c->shared_by );
+    CHECK( os_same_path( c->root_path.p, model ) && c->picked.count == 18 && c->used_by.count == 2 && c->used_by[0] == 1 && c->used_by[1] == 14, "%s, %d curves, shared by %d", c->root_path.p, c->picked.count, c->used_by.count > 1 ? c->used_by[1] : -1 );
     const SimSlot *grav = nullptr, *g = nullptr;
     for ( int i = 0; i < c->slots.count; ++i ) { if ( str_eq( c->slots[i].path, str( "wash.grav.z" ) ) ) grav = &c->slots[i]; g = c->slots[i].follows.n ? &c->slots[i] : g; }
     CHECK( grav && str_eq( grav->value, str( "9.81" ) ) && str_eq( grav->model, str( "9.80665" ) ) && str_eq( grav->unit, str( "m/s^2" ) ), "%s, the model %s", grav ? grav->value.p : "-", grav ? grav->model.p : "-" );
     CHECK( g && g->linked, "some follow others" );
-    CHECK( grav && !strcmp( file_part( grav->given_in.p ), "RN85.settings" ) && !strcmp( file_part( grav->model_in.p ), "Classical.se" ) && !strcmp( file_part( grav->placed_in.p ), "Ditch.se" ), "from %s, in place of %s's, in %s", grav ? grav->given_in.p : "-", grav ? grav->model_in.p : "-", grav ? grav->placed_in.p : "-" );
+    CHECK( grav && !strcmp( file_part( grav->given_in.p ), "RN85.se-sim" ) && !strcmp( file_part( grav->model_in.p ), "Classical.se" ) && !strcmp( file_part( grav->placed_in.p ), "Ditch.se" ), "from %s, in place of %s's, in %s", grav ? grav->given_in.p : "-", grav ? grav->model_in.p : "-", grav ? grav->placed_in.p : "-" );
     // Each setting has one row, below the one it follows, and what a row has below it is its own.
     int seen = 0, free_ones = 0;
     for ( int r = 0; r < c->rows.count; ++r )
@@ -4207,8 +4230,8 @@ static void test_sim_check()
         { sim,       "        az.y;\n",              "",                              false, true },
         { model,     "half",                         "half",                          false, false },
         { model,     "// ",                          "// and ",                       false, false },
-        { sim,       "1 (ms)",                       "2 (ms)",                        true,  true },
-        { sim,       "rk4",                          "euler",                         true,  true },
+        { settings,  "1 (ms)",                       "2 (ms)",                        true,  true },
+        { settings,  "rk4",                          "euler",                         true,  true },
     };
     for ( const auto& t : tries )
     {
@@ -4235,7 +4258,7 @@ static void test_sim_check()
     check_free( n );
     CHECK( os_read_file( &a, settings, &text ), "read" );
     n = check_with( sim, settings, swapped( &a, text, "wash.grav.z", "wash.gravy" ) );
-    CHECK( !n->ok && n->problems.count && strstr( n->problems[0].p, "(RN85.settings:" ), "with the line: %s", n->problems.count ? n->problems[0].p : "-" );
+    CHECK( !n->ok && n->problems.count && strstr( n->problems[0].p, "(RN85.se-sim:" ), "with the line: %s", n->problems.count ? n->problems[0].p : "-" );
     check_free( n );
     check_free( c );
     arena_free( &a );
@@ -4301,11 +4324,11 @@ static void test_project()
     press( "project buttons", "Create" );
     wait_doc();
     CHECK( !p->open && a->doc && str_eq( a->doc->name, str( "Cart" ) ) && !a->doc->errors && !a->doc->roots_wrong.n && can_edit(), "%s %s %s", p->why, a->doc->log.p, a->doc->roots_wrong.p );
-    CHECK( has( "work/Cart/se.roots", "\n.\n../../nodes\n" ) && has( "work/Cart/Cart.sim", "root: cart.Cart;" ) && has( "work/Cart/Cart.settings", "// " ) && has( "work/Cart/cart/Cart.se", "package cart;" ), "its files" );
+    CHECK( has( "work/Cart/se.roots", "\n.\n../../nodes\n" ) && has( "work/Cart/Cart.se-sim", "sim.root     = cart.Cart;" ) && has( "work/Cart/cart/Cart.se", "package cart;" ), "its files" );
     bool trim = false;
     for ( int i = 0; i < a->doc->catalog.count; ++i ) trim |= !strcmp( a->doc->catalog[i].name.p, "Trim" );
     CHECK( trim, "the library's nodes are there" );
-    CHECK( !any_dirty() && g_sim.file && g_sim.settings, "all of it saved, and its simulation open" );
+    CHECK( !any_dirty() && g_sim.file && g_sim.view.ok, "all of it saved, and its simulation open" );
     press_with( MOD_CTRL, 'R' );
     wait_run();
     CHECK( g_sim.data && g_sim.data->done && !g_sim.data->failed.n && g_sim.data->rows > 1000, "%s", g_sim.data && g_sim.data->failed.n ? g_sim.data->failed.p : "no data" );
@@ -4359,9 +4382,9 @@ static void test_project()
 static void test_simulate()
 {
     App *a = &g_app;
-    const char *sim = own_copy( "washout", "Ditch.sim" );
+    const char *sim = own_copy( "washout", "Ditch.se-sim" );
     char settings[1200];
-    snprintf( settings, sizeof settings, "%s/washout/RN85.settings", g_tmp );
+    snprintf( settings, sizeof settings, "%s/washout/RN85.se-sim", g_tmp );
     // A folder's worth of simulations, so that the panel's lists are what a person would see.
     doc_open( sim, true );
     wait_doc();
@@ -4379,18 +4402,18 @@ static void test_simulate()
     const RunData *d = g_sim.data;
     CHECK( d && d->done && !d->failed.n && d->rows == 2001 && d->paths.count == 18, "%s, %d rows", d && d->failed.n ? d->failed.p : "no data", d ? d->rows : 0 );
     if ( !d || !d->rows ) return;
-    // The figures that Ditch.sim's own comments give.
+    // The figures that Ditch.se-sim's own comments give.
     CHECK( fabs( value_of( "wash.aout.z", 3 ) + 1.95 ) < 0.1 && fabs( value_of( "wash.pout.x", 20 ) - 0.229 ) < 0.002, "aout.z %g, pout.x %g", value_of( "wash.aout.z", 3 ), value_of( "wash.pout.x", 20 ) );
     CHECK( !g_run.stale && !d->log.count && !d->stopped.n && d->build_took > 0, "clean" );
     picture( "simulate" );
 
-    // Another value: no compiler, a run by itself, and the settings file's text has it.
+    // Another value: no compiler, a run by itself, and the simulation's text has it.
     const double before = value_of( "wash.pout.x", 20 );
     CHECK( sim_set( str( "heave" ), "2 m/s^2" ), "a value for the run" );
     wait_run();
     d = g_sim.data;
     CHECK( d->build_took == 0 && !g_run.stale && fabs( value_of( "wash.pout.x", 20 ) - before ) > 0.01, "again by itself: %g and %g, build %g", before, value_of( "wash.pout.x", 20 ), d->build_took );
-    CHECK( file_dirty( g_sim.settings ) && !file_dirty( g_sim.file ) && any_dirty() && g_sim.view.values.count == 2, "only the settings file has changed" );
+    CHECK( file_dirty( g_sim.file ) && !file_dirty( g_sim.files[1] ) && any_dirty() && g_sim.view.values.count == 2, "only the simulation has changed, and not what it shares" );
     press_with( MOD_CTRL, 'Z' );
     wait_run();
     CHECK( !any_dirty() && fabs( value_of( "wash.pout.x", 20 ) - before ) < 1e-6, "undone, and run again" );
@@ -4404,7 +4427,7 @@ static void test_simulate()
     doc_request( a->path );
     wait_doc();
     wait_run();
-    CHECK( g_sim.data->build_took == 0 && !g_run.stale && fabs( value_of( "wash.pout.x", 20 ) - before ) > 0.01 && !file_dirty( g_sim.settings ), "a value in the model runs again too" );
+    CHECK( g_sim.data->build_took == 0 && !g_run.stale && fabs( value_of( "wash.pout.x", 20 ) - before ) > 0.01 && !file_dirty( g_sim.file ), "a value in the model runs again too" );
     // Undo goes back over both files in the order things were done.
     CHECK( sim_set_entry( "duration", "5 s" ), "a shorter one" );
     wait_run();
@@ -4550,17 +4573,51 @@ static void test_simulate()
     CHECK( !g_sim.file && !g_sim.data, "closed" );
 
     // One with a file of values that cut settings off, millimetres, an own clock and text.
-    doc_open( own_copy( "drivetrain", "Drivetrain.sim" ), true );
+    doc_open( own_copy( "drivetrain", "Drivetrain.se-sim" ), true );
     wait_doc();
     press_with( MOD_CTRL, 'R' );
     wait_run();
     d = g_sim.data;
     CHECK( d && d->done && !d->failed.n && d->rows == 501 && fabs( value_of( "whl.state.omega", 0 ) - 5 ) < 1e-6, "Drivetrain: %s, %d rows", d && d->failed.n ? d->failed.p : "-", d ? d->rows : 0 );
+    CHECK( sim_set( str( "whl.inertia" ), "2 (kg*m^2)" ) && strstr( g_sim.file->text.p, "    detach whl.inertia = 2 (kg*m^2);" ), "one that is cut off, over what the rig says: %s", g_sim.file->text.p );
+    wait_run();
+    CHECK( g_sim.data && g_sim.data->build_took == 0 && !g_sim.data->failed.n && !file_dirty( g_sim.files[1] ), "%s", g_sim.data->failed.n ? g_sim.data->failed.p : "-" );
+    CHECK( sim_slot( str( "whl.inertia" ) ) && str_eq( sim_slot( str( "whl.inertia" ) )->value, str( "2" ) ), "it is 2" );
     CHECK( sim_set( str( "whl.inertia" ), "" ), "one less, with its `detach`" );
     wait_run();
-    CHECK( g_sim.data && g_sim.data->build_took == 0 && !g_sim.data->failed.n && !g_run.stale, "and it follows again, with no compiler: %s", g_sim.data->failed.n ? g_sim.data->failed.p : "-" );
-    CHECK( g_sim.settings && g_sim.settings->undo.count == 1, "one step" );
+    CHECK( g_sim.data && g_sim.data->build_took == 0 && !g_sim.data->failed.n && !g_run.stale, "and the rig's counts again, with no compiler: %s", g_sim.data->failed.n ? g_sim.data->failed.p : "-" );
+    CHECK( !file_dirty( g_sim.file ) && g_sim.file->undo.count == 2, "two steps, and as it was" );
     sim_close();
+
+    // A piece that others include runs nothing, and says so. A simulation without a duration waits for one.
+    char rig[1200], open[1200];
+    snprintf( rig, sizeof rig, "%s/drivetrain/rig.se-sim", g_tmp );
+    snprintf( open, sizeof open, "%s/drivetrain/Open.se-sim", g_tmp );
+    a->notice[0] = 0;
+    doc_open( rig, true );
+    wait_doc();
+    CHECK( strstr( a->notice, "names no model" ), "`%s`", a->notice );
+    press_with( MOD_CTRL, 'R' );
+    wait_run();
+    CHECK( g_sim.file && !g_sim.data && !g_run.busy, "and Run runs nothing" );
+    picture( "simulate-piece" );
+    sim_close();
+    write_text( open, "sim Open {\n    include \"rig.se-sim\";\n    sim.root = drivetrain.Corner;\n    sim.step = 1 (ms);\n    record { whl.omega; }\n}\n" );
+    doc_open( open, true );
+    wait_doc();
+    press_with( MOD_CTRL, 'R' );
+    wait_run();
+    CHECK( g_sim.check && !g_sim.check->ok && g_sim.check->problems.count == 1 && strstr( g_sim.check->problems[0].p, "how long it runs" ), "%s", g_sim.check && g_sim.check->problems.count ? g_sim.check->problems[0].p : "nothing said" );
+    CHECK( g_sim.check->rows.count, "its settings are listed all the same" );
+    picture( "simulate-no-end" );
+    CHECK( sim_set_entry( "duration", "2 s" ), "given one" );
+    wait_run();
+    press_with( MOD_CTRL, 'R' );
+    wait_run();
+    CHECK( g_sim.data && !g_sim.data->failed.n && g_sim.data->rows == 2001, "%d rows", g_sim.data ? g_sim.data->rows : -1 );
+    sim_close();
+    CHECK( !a->notice[0], "`%s`", a->notice );
+    remove( open );
     for ( WorkFile *f = g_files; f; f = f->next ) f->saved = f->text;
 }
 // Models that go wrong, and a simulation made here.
@@ -4568,7 +4625,7 @@ static void test_simulate()
 static void test_sim_settings()
 {
     App *a = &g_app;
-    const char *sim = own_copy( "washout", "Ditch.sim" );
+    const char *sim = own_copy( "washout", "Ditch.se-sim" );
     doc_open( sim, true );
     wait_doc();
     wait_run();
@@ -4583,7 +4640,7 @@ static void test_sim_settings()
     copy_text( g_sim.find, "tltGain" );
     settle();
     CHECK( on_screen( of( "show", "wash.tltGain" ) ) && !on_screen( of( "show", "wash.grav.z" ) ), "found by a part of its name" );
-    // Enter on what is there is no new value, and another one goes to the settings file.
+    // Enter on what is there is no new value, and another one goes to the simulation.
     click( box_at( ui_key( "wash.tltGain", ui_key( "all of" ) ) ) );
     press_key( KEY_ENTER );
     wait_run();
@@ -4593,7 +4650,7 @@ static void test_sim_settings()
     press_key( KEY_ENTER );
     wait_run();
     const SimSlot *slot = sim_slot( str( "wash.tltGain" ) );
-    CHECK( file_dirty( g_sim.settings ) && !file_dirty( g_sim.file ) && !file_dirty( a->file ) && slot && str_eq( slot->value, str( "0.5" ) ) && !strcmp( file_part( slot->given_in.p ), "RN85.settings" ), "it is %s, from %s", slot ? slot->value.p : "-", slot ? slot->given_in.p : "-" );
+    CHECK( file_dirty( g_sim.file ) && !file_dirty( g_sim.files[1] ) && !file_dirty( a->file ) && slot && str_eq( slot->value, str( "0.5" ) ) && !strcmp( file_part( slot->given_in.p ), "Ditch.se-sim" ), "it is %s, from %s", slot ? slot->value.p : "-", slot ? slot->given_in.p : "-" );
     click( box_at( of( "off", "wash.tltGain" ) ) );
     wait_run();
     slot = sim_slot( str( "wash.tltGain" ) );
@@ -4640,8 +4697,8 @@ static void test_simulate_new()
     os_make_dir( dir );
     snprintf( leaf, sizeof leaf, "%s/Bad.se", dir );
     snprintf( top, sizeof top, "%s/Top.se", dir );
-    snprintf( saved, sizeof saved, "%s/Mine.sim", dir );
-    for ( const char *name : { "Mine.sim", "Mine.settings", "Top.settings", "Top.sim" } ) { char p[1200]; snprintf( p, sizeof p, "%s/%s", dir, name ); remove( p ); }
+    snprintf( saved, sizeof saved, "%s/Mine.se-sim", dir );
+    for ( const char *name : { "Mine.se-sim", "Top.se-sim" } ) { char p[1200]; snprintf( p, sizeof p, "%s/%s", dir, name ); remove( p ); }
     // With a library of the system's, a name for its own compiler line, and a folder of headers, which is found from the root.
     char package[1200], headers[1200], header[1300];
     snprintf( headers, sizeof headers, "%s/own headers", g_tmp );
@@ -4664,9 +4721,9 @@ static void test_simulate_new()
     CHECK( !unsaved(), "one that was only made to run is not asked about" );
     picture( "simulate-new" );
 
-    CHECK( sim_set( str( "b.gain" ), "2" ), "a value, in a settings file of its own" );
+    CHECK( sim_set( str( "b.gain" ), "2" ), "a value" );
     wait_run();
-    CHECK( g_sim.settings && g_sim.view.values.count == 1 && fabs( highest( g_sim.data->paths[0].p ) - 20 ) < 0.01, "highest %g", highest( g_sim.data->paths[0].p ) );
+    CHECK( g_sim.view.values.count == 1 && fabs( highest( g_sim.data->paths[0].p ) - 20 ) < 0.01, "highest %g", highest( g_sim.data->paths[0].p ) );
 
     // A header of its own is edited, which no file of the model shows. The same Run again builds nothing.
     const int builds = g_run.number;
@@ -4696,11 +4753,11 @@ static void test_simulate_new()
     wait_run();
     CHECK( !g_run.busy && g_sim.data && !g_sim.data->failed.n && !g_sim.data->stopped.n && g_sim.data->rows == 10001, "and that one runs: %s", g_sim.data->failed.n ? g_sim.data->failed.p : g_sim.data->stopped.n ? g_sim.data->stopped.p : "-" );
 
-    // Saved under a name, with its settings beside it.
+    // Saved under a name.
     snprintf( g_os.fake_save, sizeof g_os.fake_save, "%s", saved );
     CHECK( save( g_sim.file ) && !g_sim.file->untitled, "%s", a->notice );
     save_all();
-    CHECK( !any_dirty() && strstr( text_on_disk( saved ).p, "sim Mine" ) && strstr( text_on_disk( saved ).p, "\"Mine.settings\"" ) && os_file_stamp( g_sim.settings->path.p ), "on the disk: %s", a->notice );
+    CHECK( !any_dirty() && strstr( text_on_disk( saved ).p, "sim Mine" ) && strstr( text_on_disk( saved ).p, "b.gain = 2;" ), "on the disk: %s", a->notice );
     sim_close();
     doc_open( saved, true );
     wait_doc();
@@ -4709,7 +4766,7 @@ static void test_simulate_new()
     sim_close();
 
     // A leaf by itself, and one whose methods are still to be written.
-    remove( str_fmt( ui_arena(), "%s/Bad.sim", dir ).p );
+    remove( str_fmt( ui_arena(), "%s/Bad.se-sim", dir ).p );
     doc_open( leaf, false );
     wait_doc();
     press_with( MOD_CTRL, 'R' );
@@ -4805,7 +4862,7 @@ static void test_dialogs()
     asked();
     snprintf( path, sizeof path, "parent x11:%lx\n", g_os.window );
     CHECK( !strncmp( said, "open\n", 5 ) && has( path ) && has( "title Open\n" ), "%s", said );
-    CHECK( has( "Models and simulations (*.se, *.sim) = 0:*.se 0:*.sim; All files = 0:*\n" ), "%s", said );
+    CHECK( has( "Models and simulations (*.se, *.se-sim) = 0:*.se 0:*.se-sim; All files = 0:*\n" ), "%s", said );
     CHECK( os_open_dialog( picked, sizeof picked ) && !strcmp( picked, "/x.se" ), "an answer that is early: %s", picked );
     CHECK( !os_open_dialog( picked, sizeof picked ) && !os_dialog_missing(), "cancelled" );
     CHECK( !os_open_dialog( picked, sizeof picked ) && !os_dialog_missing(), "its window closed" );
@@ -4815,7 +4872,7 @@ static void test_dialogs()
 
     // Save: where, under what name, and a name written without its ending.
     char answers[4000];
-    snprintf( answers, sizeof answers, "0 file://%s/new\n0 file://%s/there\n0 file://%s/there.se\n0 file://%s/there\nlater 1\n0 file:///r.sim\n0 file:///odd.se\n", g_tmp, g_tmp, g_tmp, g_tmp );
+    snprintf( answers, sizeof answers, "0 file://%s/new\n0 file://%s/there\n0 file://%s/there.se\n0 file://%s/there\nlater 1\n0 file:///r.se-sim\n0 file:///odd.se\n", g_tmp, g_tmp, g_tmp, g_tmp );
     write( "answer", answers );
     write( "there.se", "x" );
     CHECK( os_save_dialog( g_tmp, "Untitled", picked, sizeof picked ) && !strcmp( picked, file( "new.se" ) ), "%s", picked );
@@ -4827,9 +4884,9 @@ static void test_dialogs()
     CHECK( has( "title there.se is there already: Save to replace it\n" ) && has( "current_name there.se\n" ), "asked again: %s", said );
     CHECK( !os_save_dialog( g_tmp, "Untitled", picked, sizeof picked ) && !os_dialog_missing(), "and not replaced" );
     asked();
-    CHECK( os_save_dialog( g_tmp, "run", picked, sizeof picked, true ) && !strcmp( picked, "/r.sim" ), "%s", picked );
+    CHECK( os_save_dialog( g_tmp, "run", picked, sizeof picked, true ) && !strcmp( picked, "/r.se-sim" ), "%s", picked );
     asked();
-    CHECK( has( "current_name run.sim\n" ) && has( "0:*.sim\n" ), "%s", said );
+    CHECK( has( "current_name run.se-sim\n" ) && has( "0:*.se-sim\n" ), "%s", said );
     CHECK( os_save_dialog( "", "\xff", picked, sizeof picked ) && !strcmp( picked, "/odd.se" ), "a name that is not UTF-8: %s", picked );
     asked();
     CHECK( !has( "current_name" ) && !has( "current_folder" ), "%s", said );

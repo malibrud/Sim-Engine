@@ -1,5 +1,5 @@
 #pragma once
-// Simulations: reading and changing `.sim` and `.settings` files, and putting the whole model
+// Simulations: reading and changing `.se-sim` files, and putting the whole model
 // together with sec's elaborator and code generator. Like edit.cpp, every change is a small one to
 // the text, is read again before it is handed over, and is refused when it says more than was asked.
 #include "edit.cpp"
@@ -10,8 +10,7 @@ namespace study
 using std::string;
 namespace fs = std::filesystem;
 
-struct Sim      { std::unique_ptr<se::ast::SimFile> file; bool ok; string log; };
-struct Settings { std::unique_ptr<se::ast::SettingsFile> file; bool ok; string log; };
+struct Sim { std::unique_ptr<se::ast::SimFile> file; bool ok; string log; };
 static Sim parse_sim( const string& path, const string& text )
 {
     std::ostringstream log;
@@ -22,22 +21,7 @@ static Sim parse_sim( const string& path, const string& text )
     out.log = log.str();
     return out;
 }
-static Settings parse_settings( const string& path, const string& text )
-{
-    std::ostringstream log;
-    se::Diagnostics diag( log, false );
-    se::Source src( path, text );
-    Settings out = { se::Parser( src, diag ).parse_settings_file(), false, {} };
-    out.ok = !diag.error_count() && out.file;
-    out.log = log.str();
-    return out;
-}
-static const se::ast::SimEntry *entry( const se::ast::SimFile& f, const char *key )
-{
-    for ( const se::ast::SimEntry& e : f.entries ) if ( e.key == key ) return &e;
-    return nullptr;
-}
-// The first line of what the compiler said, without its code: "no such setting (Ditch.sim:9)".
+// The first line of what the compiler said, without its code: "no such setting (Ditch.se-sim:9)".
 static std::vector<string> problems_of( const string& log )
 {
     std::vector<string> out;
@@ -88,22 +72,12 @@ static void say_record( const se::ast::RecordBlock& b, std::vector<string> *out 
 static std::vector<string> facts( const se::ast::SimFile& f )
 {
     std::vector<string> out = { "name " + f.name };
-    for ( const se::ast::SimEntry& e : f.entries )
-    {
-        using Kind = se::ast::SimEntry::Kind;
-        if ( e.kind == Kind::Record ) { say_record( e.record, &out ); continue; }
-        if ( e.kind == Kind::Log || e.kind == Kind::Inputs ) { out.push_back( e.key + " " + std::to_string( e.log.items.size() + e.inputs.items.size() ) ); continue; }
-        out.push_back( e.key + " " + ( e.kind == Kind::Root ? e.root.str() : e.kind == Kind::Value ? se::expr_to_string( e.value.get() ) : e.kind == Kind::Word ? e.word : e.text ) );
-        for ( const se::ast::Binding& b : e.bindings ) out.push_back( "set " + b.name + " = " + ( b.detach ? "detach " : "" ) + se::expr_to_string( b.value.get() ) );
-    }
-    return out;
-}
-static std::vector<string> facts( const se::ast::SettingsFile& f )
-{
-    std::vector<string> out;
+    for ( const se::ast::Include& i : f.includes ) out.push_back( "include " + i.file );
+    for ( const se::ast::SimLine& l : f.lines ) out.push_back( "sim." + l.key + " " + ( l.key == "root" ? l.root.str() : l.value ? se::expr_to_string( l.value.get() ) : l.word ) );
     for ( const se::ast::Override& o : f.overrides ) out.push_back( "set " + o.path.str() + " = " + ( o.detach ? "detach " : "" ) + se::expr_to_string( o.value.get() ) );
     for ( const se::ast::RecordBlock& b : f.records ) say_record( b, &out );
-    out.push_back( "others " + std::to_string( f.logs.size() ) + " " + std::to_string( f.inputs.size() ) );
+    for ( const se::ast::LogBlock& b : f.logs ) out.push_back( "log " + std::to_string( b.items.size() ) );
+    for ( const se::ast::InputsBlock& b : f.inputs ) out.push_back( "inputs " + std::to_string( b.items.size() ) );
     return out;
 }
 // Whether the two differ in nothing but what begins with `mine`, of which there are now `count`.
@@ -117,75 +91,145 @@ static bool only_differs( std::vector<string> a, std::vector<string> b, const st
 }
 
 static Str put( Arena *a, const string& s ) { return str_copy( a, s.data(), (int)s.size() ); }
+static string dir_of( const string& path ) { const size_t slash = path.find_last_of( "/\\" ); return slash == string::npos ? "." : path.substr( 0, slash ); }
+static string beside( const string& path, const string& name ) { return fs::u8path( name ).is_absolute() ? name : fs::u8path( dir_of( path ) + "/" + name ).lexically_normal().generic_u8string(); }
+
+// A simulation and what it includes, the file that wins first: the order that they apply in, from
+// the end. As the compiler does it (SPEC 13.2): a file after all that it includes, and once.
+struct Level { string path, text; Sim sim; };
+using TextOf = std::function<bool( const string&, string& )>;
+static void add_levels( const string& path, const string& text, const TextOf& get, std::vector<string>& seen, std::vector<Level>& out, string *why )
+{
+    seen.push_back( path );
+    Sim s = parse_sim( path, text );
+    if ( s.file )
+        for ( const se::ast::Include& i : s.file->includes )
+        {
+            const string to = beside( path, i.file );
+            if ( std::any_of( seen.begin(), seen.end(), [&]( const string& f ) { return os_same_path( f.c_str(), to.c_str() ); } ) ) continue;
+            string t;
+            if ( get( to, t ) ) add_levels( to, t, get, seen, out, why );
+            else if ( why->empty() ) *why = i.file + ", which " + fs::u8path( path ).filename().u8string() + " includes, can't be read.";
+        }
+    out.push_back( { path, text, std::move( s ) } );
+}
+static std::vector<Level> levels( const string& path, const string& text, const TextOf& get, string *why )
+{
+    std::vector<string> seen;
+    std::vector<Level> out;
+    add_levels( path, text, get, seen, out, why );
+    std::reverse( out.begin(), out.end() );
+    return out;
+}
+// The line `sim.<key>` that counts, and the level it is in.
+static const se::ast::SimLine *line_of( const std::vector<Level>& all, const char *key, const Level **in = nullptr )
+{
+    for ( const Level& l : all )
+        if ( const se::ast::SimLine *e = l.sim.file ? l.sim.file->line( key ) : nullptr ) { if ( in ) *in = &l; return e; }
+    return nullptr;
+}
+static string root_of( const std::vector<Level>& all ) { const se::ast::SimLine *e = line_of( all, "root" ); return e ? e->root.str() : ""; }
+// Whether a line for `a` also says what `b` is: the same path, or a record that `b` is a part of.
+static bool covers( const string& a, const string& b ) { return !b.compare( 0, a.size(), a ) && ( b.size() == a.size() || b[a.size()] == '.' ); }
 }  // namespace study
 
-// `settings`: the text of its settings file, or null when it has none or none can be read.
-static SimView sim_view( Arena *a, Str text, const Str *settings )
+// `get`: the text of a file that it includes, as it is now.
+static SimView sim_view( Arena *a, const char *path, Str text, const study::TextOf& get )
 {
     using namespace study;
     SimView out = {};
-    const string t = edit::text_of( text );
-    const Sim s = parse_sim( "simulation", t );
-    auto first = [&]( const string& log ) { const std::vector<string> p = problems_of( log ); return p.empty() ? string( "It does not read." ) : p[0]; };
-    if ( !s.ok ) { out.why = put( a, first( s.log ) ); return out; }
+    string why;
+    const std::vector<Level> all = levels( path, edit::text_of( text ), get, &why );
+    for ( const Level& l : all )
+    {
+        push( a, &out.files, put( a, l.path ) );
+        if ( l.sim.ok ) continue;
+        const std::vector<string> p = problems_of( l.sim.log );
+        why = p.empty() ? string( "It does not read." ) : p[0];
+    }
+    out.why = put( a, why );
+    if ( !all[0].sim.ok ) return out;
     out.ok = true;
-    out.name = put( a, s.file->name );
-    auto picks = [&]( const se::ast::RecordBlock& b, bool in_settings )
+    out.name = put( a, all[0].sim.file->name );
+    out.root = put( a, root_of( all ) );
+    for ( auto [key, to] : { std::pair<const char *, Str *>{ "step", &out.step }, { "solver", &out.solver }, { "duration", &out.duration } } )
     {
-        for ( const se::ast::RecordItem& i : b.items )
-            if ( i.kind == se::ast::RecordItem::Kind::Clear ) out.picks = {};
-            else if ( i.kind == se::ast::RecordItem::Kind::Add || i.kind == se::ast::RecordItem::Kind::Remove )
-                push( a, &out.picks, SimPick{ put( a, i.path.str() ), i.kind == se::ast::RecordItem::Kind::Remove, in_settings } );
-    };
-    for ( const se::ast::SimEntry& e : s.file->entries )
-    {
-        if ( e.key == "root" )
-        {
-            out.root = put( a, e.root.str() );
-            for ( const se::ast::Binding& b : e.bindings ) push( a, &out.values, SimValue{ put( a, b.name ), put( a, value_at( t, b.loc.offset, '=' ) ), true, b.detach, (int)b.loc.line } );
-        }
-        if ( e.key == "step" )     out.step = put( a, value_at( t, e.key_loc.offset, ':' ) );
-        if ( e.key == "duration" ) out.duration = put( a, value_at( t, e.key_loc.offset, ':' ) );
-        if ( e.key == "solver" )   out.solver = put( a, e.word );
-        if ( e.key == "settings" ) out.settings = put( a, e.text );
-        if ( e.key == "record" )   picks( e.record, false );
+        const Level *in = nullptr;
+        if ( const se::ast::SimLine *l = line_of( all, key, &in ) ) *to = put( a, value_at( in->text, l->loc.offset, '=' ) );
     }
     if ( !out.solver.n ) out.solver = str( "rk4" );
-    if ( !settings ) return out;
-    const string st = edit::text_of( *settings );
-    const Settings f = parse_settings( "settings", st );
-    if ( !f.ok ) { out.why = put( a, first( f.log ) ); return out; }
-    for ( const se::ast::Override& o : f.file->overrides ) push( a, &out.values, SimValue{ put( a, o.path.str() ), put( a, value_at( st, o.path.loc.offset, '=' ) ), false, o.detach, (int)o.path.loc.line } );
-    for ( const se::ast::RecordBlock& b : f.file->records ) picks( b, true );
+    for ( int i = 0; i < (int)all.size(); ++i )
+        for ( const se::ast::Override& o : all[i].sim.file->overrides )
+        {
+            bool counts = true;
+            for ( int k = 0; k < out.values.count; ++k ) counts &= !covers( out.values[k].path.p, o.path.str() );
+            push( a, &out.values, SimValue{ put( a, o.path.str() ), put( a, value_at( all[i].text, o.path.loc.offset, '=' ) ), o.detach, counts, i, (int)o.path.loc.line } );
+        }
+    // What is recorded, as the edits of every level leave it.
+    using Kind = se::ast::RecordItem::Kind;
+    for ( int i = (int)all.size() - 1; i >= 0; --i )
+        for ( const se::ast::RecordBlock& b : all[i].sim.file->records )
+            for ( const se::ast::RecordItem& r : b.items )
+            {
+                if ( r.kind == Kind::Clear ) out.picks.count = 0;
+                if ( r.kind != Kind::Add && r.kind != Kind::Remove ) continue;
+                const Str of = put( a, r.path.str() );
+                int had = -1;
+                for ( int k = 0; k < out.picks.count; ++k ) if ( str_eq( out.picks[k].path, of ) ) had = k;
+                if ( had >= 0 && out.picks[had].remove == ( r.kind == Kind::Remove ) ) continue;
+                if ( had >= 0 ) { for ( int k = had; k + 1 < out.picks.count; ++k ) out.picks[k] = out.picks[k + 1]; --out.picks.count; }
+                if ( had < 0 || r.kind == Kind::Add ) push( a, &out.picks, SimPick{ of, r.kind == Kind::Remove, i } );
+            }
     return out;
 }
 
 // ─── Changing ────────────────────────────────────────────────────────────────
 
-// `step`, `duration`, `solver` or `settings`, which is written with its quotes. It is added after
-// the last of them when it is not there; an empty one is taken out.
+namespace study
+{
+static size_t body_of( const string& t ) { return edit::find_mark( t, 0, '{' ) + 1; }
+// A line for one more thing, below the statement that begins at `after`, and with its `=` in the
+// same column. Below nothing, it is the first one there is. `apart`: with a blank line between.
+static void insert_line( string& t, size_t after, bool apart, const string& what, const string& value )
+{
+    const string nl = edit::newline_of( t );
+    const bool first = after == string::npos;
+    size_t end = first ? body_of( t ) : min_of( edit::find_mark( t, after, ';' ) + 1, t.size() );
+    const size_t close = edit::close_of( t, body_of( t ) - 1 ), eol = edit::line_end( t, end );
+    if ( close < eol ) { t.insert( end, " " + what + " = " + value + ";" + ( end == close ? " " : "" ) ); return; }
+    size_t pad = 0;
+    if ( !first && !apart )
+    {
+        const size_t mark = edit::find_mark( t, after, '=' ), mine = after - edit::line_start( t, after ) + what.size() + 1;
+        if ( mark < end && mark - edit::line_start( t, after ) > mine ) pad = mark - edit::line_start( t, after ) - mine;
+    }
+    const string in = first ? edit::indent_at( t, t.find( "sim" ) ) + "    " : edit::indent_at( t, after );
+    size_t mark = end;
+    while ( mark < eol && isspace( (unsigned char)t[mark] ) ) ++mark;
+    const size_t next = !first && mark < eol ? edit::past_comment( t, mark, eol ) : eol;
+    const bool room = first && next < close && !edit::blank( t, next, edit::line_end( t, next ) ) && edit::line_start( t, close ) > next;
+    t.insert( next, ( apart ? nl : "" ) + in + what + string( pad, ' ' ) + " = " + value + ";" + nl + ( room ? nl : "" ) );
+}
+}  // namespace study
+
+// `step`, `duration` or `solver`: another one, or with an empty `value` none.
 static bool edit_sim_entry( Arena *a, Str text, const char *key, Str value, Str *out )
 {
     using namespace study;
     string t = edit::text_of( text ), say = edit::text_of( value );
     const Sim s = parse_sim( "simulation", t );
     if ( !s.ok || !edit::one_line( say ) ) return false;
-    const se::ast::SimEntry *had = entry( *s.file, key );
-    if ( had && say.empty() ) t = edit::drop_statement( t, had->key_loc.offset );
-    else if ( had ) { const Span at = value_span( t, had->key_loc.offset, ':' ); t.replace( at.from, at.to - at.from, say ); }
+    const se::ast::SimLine *had = s.file->line( key );
+    if ( had && say.empty() ) t = edit::drop_statement( t, had->loc.offset );
+    else if ( had ) { const Span at = value_span( t, had->loc.offset, '=' ); t.replace( at.from, at.to - at.from, say ); }
+    else if ( say.empty() ) return false;
     else
     {
-        const se::ast::SimEntry *after = nullptr;
-        for ( const se::ast::SimEntry& e : s.file->entries ) if ( e.kind == se::ast::SimEntry::Kind::Root || e.kind == se::ast::SimEntry::Kind::Value || e.kind == se::ast::SimEntry::Kind::Word ) after = &e;
-        if ( !after ) return false;
-        size_t end = after->key_loc.offset;
-        for ( ; end < t.size() && t[end] != ';'; ) { const size_t past = edit::past_inert( t, end ); end = past != end ? past : t[end] == '{' ? edit::close_of( t, end ) + 1 : end + 1; }
-        end = edit::line_end( t, end );
-        const string nl = edit::newline_of( t );
-        t.insert( end, nl + edit::indent_at( t, after->key_loc.offset ) + key + ": " + say + ";" + nl );
+        const size_t after = !s.file->lines.empty() ? s.file->lines.back().loc.offset : !s.file->includes.empty() ? s.file->includes.back().loc.offset : string::npos;
+        insert_line( t, after, s.file->lines.empty() && after != string::npos, string( "sim." ) + key, say );
     }
     const Sim q = parse_sim( "simulation", t );
-    return q.ok && only_differs( facts( *s.file ), facts( *q.file ), string( key ) + " ", say.empty() ? 0 : 1 ) && edit::keep( a, t, out );
+    return q.ok && only_differs( facts( *s.file ), facts( *q.file ), string( "sim." ) + key + " ", say.empty() ? 0 : 1 ) && edit::keep( a, t, out );
 }
 // The node it runs, when that gets another name.
 static bool edit_sim_root( Arena *a, Str text, Str root, Str *out )
@@ -193,12 +237,12 @@ static bool edit_sim_root( Arena *a, Str text, Str root, Str *out )
     using namespace study;
     string t = edit::text_of( text );
     const Sim s = parse_sim( "simulation", t );
-    const se::ast::SimEntry *e = s.ok ? entry( *s.file, "root" ) : nullptr;
+    const se::ast::SimLine *e = s.ok ? s.file->line( "root" ) : nullptr;
     const string was = e ? e->root.str() : "";
     if ( !e || t.compare( e->root.loc.offset, was.size(), was ) ) return false;
     t.replace( e->root.loc.offset, was.size(), edit::text_of( root ) );
     const Sim q = parse_sim( "simulation", t );
-    return q.ok && only_differs( facts( *s.file ), facts( *q.file ), "root ", 1 ) && edit::keep( a, t, out );
+    return q.ok && only_differs( facts( *s.file ), facts( *q.file ), "sim.root ", 1 ) && edit::keep( a, t, out );
 }
 // The simulation itself, for a file that gets its name.
 static bool edit_sim_name( Arena *a, Str text, Str name, Str *out )
@@ -216,100 +260,86 @@ static bool edit_sim_name( Arena *a, Str text, Str name, Str *out )
 
 // A value given for the run: another one, one more, or with an empty `value` one less. `detach`
 // says that it cuts the setting off from what it follows, which the language wants to see written.
-static bool edit_run_value( Arena *a, Str text, bool in_root, Str path, Str value, bool detach, Str *out )
+static bool edit_run_value( Arena *a, Str text, Str path, Str value, bool detach, Str *out )
 {
     using namespace study;
-    string t = edit::text_of( text ), of = edit::text_of( path ), say = edit::text_of( value );
-    if ( !edit::one_line( say ) ) return false;
-    const string nl = edit::newline_of( t ), mine = "set " + of + " = ";
-    size_t at = string::npos, begin = 0, last = string::npos;
-    std::vector<string> was;
-    if ( in_root )
+    string t = edit::text_of( text );
+    const string of = edit::text_of( path ), say = edit::text_of( value ), mine = "set " + of + " = ";
+    const Sim s = parse_sim( "simulation", t );
+    if ( !s.ok || !edit::one_line( say ) ) return false;
+    const se::ast::Override *had = nullptr;
+    for ( const se::ast::Override& o : s.file->overrides ) if ( o.path.str() == of ) had = &o;
+    auto start = [&]( const se::ast::Override& o )      // back over `detach`, which is written in front of the path
     {
-        const Sim s = parse_sim( "simulation", t );
-        const se::ast::SimEntry *e = s.ok ? entry( *s.file, "root" ) : nullptr;
-        if ( !e ) return false;
-        for ( const se::ast::Binding& b : e->bindings ) if ( b.name == of ) { at = b.loc.offset; begin = at; }
-        if ( at == string::npos ) return false;             // new ones go in the settings file
-        was = facts( *s.file );
-    }
-    else
-    {
-        const Settings s = parse_settings( "settings", t );
-        if ( !s.ok ) return false;
-        for ( const se::ast::Override& o : s.file->overrides ) { last = o.path.loc.offset; if ( o.path.str() == of ) at = last; }       // the last one counts
-        was = facts( *s.file );
-        begin = at;
-    }
-    if ( at != string::npos )
-    {
-        // Back over `detach`, which is written in front of the path.
-        size_t w = at;
-        while ( w > 0 && ( t[w - 1] == ' ' || t[w - 1] == '\t' ) ) --w;
-        if ( w >= 6 && !t.compare( w - 6, 6, "detach" ) && ( w == 6 || !isalnum( (unsigned char)t[w - 7] ) ) ) begin = w - 6;
-        else if ( !t.compare( at, 7, "detach " ) && of.compare( 0, 6, "detach" ) ) begin = at;
-    }
-    const int before = (int)std::count_if( was.begin(), was.end(), [&]( const string& f ) { return !f.compare( 0, mine.size(), mine ); } );
+        size_t at = o.path.loc.offset;
+        if ( o.detach ) at = t.rfind( "detach", at - 1 );
+        return at;
+    };
     if ( say.empty() )
     {
-        if ( at == string::npos ) return false;
-        t = edit::drop_statement( t, begin );
+        if ( !had ) return false;
+        t = edit::drop_statement( t, start( *had ) );
     }
-    else if ( at != string::npos )
+    else if ( had )
     {
+        const size_t at = had->path.loc.offset, begin = start( *had );
         const Span v = value_span( t, at, '=' );
         t.replace( v.from, v.to - v.from, say );
-        const bool has = !t.compare( begin, 7, "detach " ) && begin < at;
-        if ( detach && !has ) t.insert( at, "detach " );
-        if ( !detach && has ) t.erase( begin, at - begin );
+        if ( detach && !had->detach ) t.insert( at, "detach " );
+        if ( !detach && had->detach ) t.erase( begin, at - begin );
     }
     else
     {
-        // Below the last value, or at the end of what there is.
-        size_t end = last == string::npos ? t.size() : edit::line_end( t, edit::find_mark( t, last, ';' ) );
-        string line = ( detach ? "detach " : "" ) + of + " = " + say + ";" + nl;
-        if ( end > 0 && t[end - 1] != '\n' ) line = nl + line;
-        t.insert( end, line );
+        // Below the last value, or else below the lines about the run.
+        const bool any = !s.file->overrides.empty();
+        const size_t after = any ? start( s.file->overrides.back() ) : !s.file->lines.empty() ? s.file->lines.back().loc.offset : !s.file->includes.empty() ? s.file->includes.back().loc.offset : string::npos;
+        insert_line( t, after, !any && after != string::npos, ( detach ? "detach " : "" ) + of, say );
     }
-    std::vector<string> now;
-    if ( in_root ) { const Sim q = parse_sim( "simulation", t ); if ( !q.ok ) return false; now = facts( *q.file ); }
-    else           { const Settings q = parse_settings( "settings", t ); if ( !q.ok ) return false; now = facts( *q.file ); }
-    const int after = say.empty() ? before - 1 : max_of( before, 1 );
-    return only_differs( was, now, mine, after ) && edit::keep( a, t, out );
+    const Sim q = parse_sim( "simulation", t );
+    return q.ok && only_differs( facts( *s.file ), facts( *q.file ), mine, say.empty() ? 0 : 1 ) && edit::keep( a, t, out );
 }
 
-// One more channel to record, or one that is not any more, by its line in the `.sim` file.
+// One more channel to record, or one that is not any more. When this file's own line can't settle
+// that by going, it gets one that says the opposite of what a file it includes does.
 static bool edit_pick( Arena *a, Str text, Str path, bool add, Str *out )
 {
     using namespace study;
-    string t = edit::text_of( text ), of = edit::text_of( path );
+    using Kind = se::ast::RecordItem::Kind;
+    string t = edit::text_of( text );
+    const string of = edit::text_of( path ), nl = edit::newline_of( t );
     const Sim s = parse_sim( "simulation", t );
     if ( !s.ok || !edit::one_line( of ) ) return false;
-    const se::ast::SimEntry *e = entry( *s.file, "record" );
-    const string nl = edit::newline_of( t ), mine = "pick " + of;
     size_t last = string::npos, had = string::npos;
-    if ( e ) for ( const se::ast::RecordItem& i : e->record.items ) { last = i.loc.offset; if ( i.kind == se::ast::RecordItem::Kind::Add && i.path.str() == of ) had = i.path.loc.offset; }
-    auto same = [&]( const std::vector<string>& f ) { return (int)std::count( f.begin(), f.end(), mine ); };
-    if ( add == ( had != string::npos ) ) return false;
-    if ( !add ) t = edit::drop_statement( t, had );
-    else if ( !e )
+    bool there = false;
+    for ( const se::ast::RecordBlock& b : s.file->records )
+        for ( const se::ast::RecordItem& i : b.items )
+        {
+            last = i.loc.offset;
+            if ( ( i.kind != Kind::Add && i.kind != Kind::Remove ) || i.path.str() != of ) continue;
+            if ( ( i.kind == Kind::Add ) == add ) there = true;
+            else { had = i.loc.offset; there = false; }
+        }
+    if ( there ) return false;
+    const string line = ( add ? "" : "-" ) + of + ";";
+    if ( had != string::npos ) t = edit::drop_statement( t, had );
+    else if ( s.file->records.empty() )
     {
-        const size_t close = t.rfind( '}' );
-        t.insert( edit::line_start( t, close ), nl + "    record: {" + nl + "        " + of + ";" + nl + "    }" + nl );
+        const size_t close = edit::close_of( t, body_of( t ) - 1 );
+        if ( edit::line_start( t, close ) < body_of( t ) ) t.insert( close, "record { " + line + " } " );
+        else t.insert( edit::line_start( t, close ), nl + "    record {" + nl + "        " + line + nl + "    }" + nl );
     }
     else
     {
-        const size_t open = edit::find_mark( t, e->key_loc.offset, '{' ), close = edit::close_of( t, open ), line = edit::line_start( t, close );
-        const string in = last != string::npos ? edit::indent_at( t, last ) : edit::indent_at( t, e->key_loc.offset ) + "    ";
-        if ( edit::blank( t, line, close ) && line > open ) t.insert( line, in + of + ";" + nl );
-        else t.insert( close, " " + of + "; " );
+        const size_t block = s.file->records.back().loc.offset, open = edit::find_mark( t, block, '{' ), close = edit::close_of( t, open ), at = edit::line_start( t, close );
+        const string in = last != string::npos && last > open ? edit::indent_at( t, last ) : edit::indent_at( t, block ) + "    ";
+        if ( edit::blank( t, at, close ) && at > open ) t.insert( at, in + line + nl );
+        else t.insert( close, line + " " );
     }
     const Sim q = parse_sim( "simulation", t );
     if ( !q.ok ) return false;
+    // Nothing but lines about this one may differ.
     std::vector<string> was = facts( *s.file ), now = facts( *q.file );
-    if ( same( now ) != ( add ? 1 : same( was ) - 1 ) ) return false;
-    was.erase( std::remove( was.begin(), was.end(), mine ), was.end() );
-    now.erase( std::remove( now.begin(), now.end(), mine ), now.end() );
+    for ( std::vector<string> *f : { &was, &now } ) f->erase( std::remove_if( f->begin(), f->end(), [&]( const string& l ) { return l == "pick " + of || l == "pick -" + of; } ), f->end() );
     return was == now && edit::keep( a, t, out );
 }
 
@@ -326,11 +356,18 @@ struct Copies
             if ( os_same_path( list[i].path.p, of.c_str() ) ) { to.assign( list[i].text.p, list[i].text.n ); return true; }
         return false;
     }
+    // And with it what no one has open, as the disk has it.
+    bool read( const string& of, string& to ) const
+    {
+        if ( get( of, to ) ) return true;
+        se::Source src;
+        string error;
+        if ( !se::Source::load( of, src, error ) ) return false;
+        to = src.text();
+        return true;
+    }
     bool has( const string& path ) const { string s; std::error_code ec; return get( path, s ) || fs::is_regular_file( fs::u8path( path ), ec ); }
 };
-static string dir_of( const string& path ) { const size_t slash = path.find_last_of( "/\\" ); return slash == string::npos ? "." : path.substr( 0, slash ); }
-static string beside( const string& path, const string& name ) { return fs::u8path( name ).is_absolute() ? name : fs::u8path( dir_of( path ) + "/" + name ).lexically_normal().generic_u8string(); }
-
 // Where the packages of a simulation begin: what the nearest `se.roots` lists, or else the first
 // folder at or above it that has the node it runs. Then the library, unless it is frozen with its own.
 static std::vector<string> roots( const string& sim, const string& root, const char *stdlib, const Copies& copies, string *file )
@@ -358,6 +395,8 @@ struct Whole
     se::Diagnostics diag{ log, false, 50 };
     se::Source src;
     std::unique_ptr<se::ast::SimFile> sim;
+    std::vector<Level> all;             // the simulation, and what it includes
+    string root;                        // the node it runs
     std::unique_ptr<se::Resolver> resolver;
     std::unique_ptr<se::Elaborator> elaborator;
     se::Model model;
@@ -369,18 +408,14 @@ struct Whole
     {
         sim = se::Parser( src, diag ).parse_sim_file();
         if ( diag.error_count() || !sim ) return;
-        const se::ast::SimEntry *root = entry( *sim, "root" );
-        if ( !root ) { diag.error( "SE0262", src, sim->loc, "the simulation has no `root:`" ); return; }
-        if ( plain )
-            for ( size_t i = sim->entries.size(); i-- > 0; )
-            {
-                if ( sim->entries[i].key == "settings" ) { sim->entries.erase( sim->entries.begin() + i ); continue; }
-                sim->entries[i].bindings.clear();
-            }
-        const std::vector<string> at = roots( path, entry( *sim, "root" )->root.str(), stdlib, copies, &root_file );
+        string why;
+        all = levels( path, text, [&]( const string& of, string& to ) { return copies.read( of, to ); }, &why );
+        root = root_of( all );
+        const std::vector<string> at = roots( path, root, stdlib, copies, &root_file );
         resolver = std::make_unique<se::Resolver>( diag, at );
         resolver->use_working_copies( [&copies]( const string& of, string& to ) { return copies.get( of, to ); } );
         elaborator = std::make_unique<se::Elaborator>( diag, *resolver );
+        if ( plain ) elaborator->leave_out_values();
         ok = elaborator->run( *sim, src, dir_of( path ), model ) && ( plain || se::schedule( diag, model ) ) && !diag.error_count();
     }
 };
@@ -532,12 +567,12 @@ static void describe( const Whole& w, const Whole& plain, SimCheck *out )
     {
         for ( const se::SettingSlot& s : plain.model.settings ) model[s.path] = { slot_text( s ), s.given_in };
         for ( const se::Leaf& l : plain.model.leaves ) for ( const se::StateSlot& s : l.states ) model[join( l.path, s.name )] = { state_text( s ), s.given_in };
-        model["sim.duration"] = { short_number( plain.model.duration ), "" };
+        model["sim.duration"] = { short_number( plain.model.duration ), "" };        // it is a line of the run, and stays
     }
     auto was = [&]( const string& path ) { auto at = model.find( path ); return at == model.end() ? Str{} : put( a, at->second.first ); };
     auto was_in = [&]( const string& path ) { auto at = model.find( path ); return at == model.end() ? Str{} : put( a, at->second.second ); };
     std::vector<int> under{ -1 };           // for each slot, the one it follows
-    string orders, links, fixed = m.solver + " " + number( m.step ) + " " + entry( *w.sim, "root" )->root.str() + "\n";
+    string orders, links, fixed = m.solver + " " + number( m.step ) + " " + w.root + "\n";
     push( a, &out->slots, SimSlot{ str( "sim.duration" ), str( "s" ), put( a, short_number( m.duration ) ), was( "sim.duration" ) } );
     auto order = [&]( bool cut, bool text, const string& path, const string& value ) { orders += string( text ? "t" : cut ? "d" : "v" ) + " " + path + " " + value + "\n"; };
     for ( const se::SettingSlot& s : m.settings )
@@ -569,7 +604,7 @@ static void describe( const Whole& w, const Whole& plain, SimCheck *out )
         }
     arrange( out, under );
     orders += "v sim.duration " + number( m.duration ) + "\n";
-    // The rest goes in as a settings source, where `clear` starts each list afresh.
+    // The rest goes in as lines of a sim, where `clear` starts each list afresh.
     string rest = "inputs { clear; file = " + se::ast::string_literal( m.inputs.file ) + ";";
     for ( const string& h : m.inputs.holds ) rest += " hold " + h + ";";
     orders += "s " + rest + " }\n";
@@ -596,7 +631,7 @@ static void describe( const Whole& w, const Whole& plain, SimCheck *out )
     out->orders = put( a, orders );
 }
 
-// The simulations of a project: the `.sim` files in the folder and below.
+// The simulations of a project: the `.se-sim` files in the folder and below.
 template <typename F> static void each_sim( const string& dir, F&& fn )
 {
     std::error_code ec;
@@ -605,7 +640,7 @@ template <typename F> static void each_sim( const string& dir, F&& fn )
     {
         const string name = it->path().filename().u8string();
         if ( it->is_directory( ec ) && ( name == "build" || name[0] == '.' ) ) { it.disable_recursion_pending(); continue; }
-        if ( it->path().extension() == ".sim" ) fn( it->path().generic_u8string() );
+        if ( it->path().extension() == ".se-sim" ) fn( it->path().generic_u8string() );
     }
 }
 }  // namespace study
@@ -629,21 +664,25 @@ static SimCheck *sim_check( const char *path, const char *stdlib, Array<WorkText
     out->log = put( a, w.log.str() );
     for ( const string& p : problems_of( w.log.str() ) ) push( a, &out->problems, put( a, p ) );
     if ( !w.ok && !out->problems.count ) push( a, &out->problems, str( "It can't be put together. The Log says why." ) );
-    if ( const se::ast::SimEntry *s = w.sim ? entry( *w.sim, "settings" ) : nullptr )
-    {
-        const string mine = beside( path, s->text );
+    for ( const Level& l : w.all ) { (void)l; push( a, &out->used_by, 0 ); }
+    if ( w.all.size() > 1 )
         each_sim( dir_of( path ), [&]( const string& other )
         {
-            string t, error;
-            se::Source src;
-            if ( !copies.get( other, t ) ) { if ( !se::Source::load( other, src, error ) ) return; t = src.text(); }
-            const Sim o = parse_sim( other, t );
-            const se::ast::SimEntry *e = o.file ? entry( *o.file, "settings" ) : nullptr;
-            out->shared_by += e && os_same_path( beside( other, e->text ).c_str(), mine.c_str() );
+            string t, why;
+            if ( !copies.read( other, t ) ) return;
+            const std::vector<Level> its = levels( other, t, [&]( const string& of, string& to ) { return copies.read( of, to ); }, &why );
+            if ( root_of( its ).empty() ) return;
+            for ( size_t i = 0; i < w.all.size(); ++i )
+                out->used_by[(int)i] += std::any_of( its.begin(), its.end(), [&]( const Level& l ) { return os_same_path( l.path.c_str(), w.all[i].path.c_str() ); } );
         } );
-    }
     if ( !w.ok ) return out;
     describe( w, plain, out );
+    if ( !std::isfinite( w.model.duration ) )
+    {
+        out->ok = false;
+        push( a, &out->problems, str( "Nothing says how long it runs. Give it a duration above." ) );
+        return out;
+    }
     if ( !emit_to || ( have && have->shape == out->shape && have->links == out->links ) ) return out;
     se::EmitOptions opt;
     opt.out_dir = emit_to;
@@ -699,9 +738,9 @@ static Array<Str> sims_of( Arena *a, const char *dir, Str root )
         se::Source src;
         string error;
         if ( !se::Source::load( path, src, error ) ) return;
-        const Sim s = parse_sim( path, src.text() );
-        const se::ast::SimEntry *e = s.file ? entry( *s.file, "root" ) : nullptr;
-        if ( e && e->root.str() == edit::text_of( root ) ) push( a, &out, put( a, path ) );
+        string why;
+        const Copies disk = {};
+        if ( root_of( levels( path, src.text(), [&]( const string& of, string& to ) { return disk.read( of, to ); }, &why ) ) == edit::text_of( root ) ) push( a, &out, put( a, path ) );
     } );
     return out;
 }

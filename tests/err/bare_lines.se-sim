@@ -1,0 +1,3 @@
+// SE0201: a file is a whole `sim Name { }`. Lines on their own are what a
+// command line takes. §13
+total_mass = 1500 (kg);

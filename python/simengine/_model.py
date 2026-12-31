@@ -98,6 +98,8 @@ class Model:
                 channels[name] = Channel(name, text(lib.channel_unit(s, i)), bool(lib.channel_selected(s, i)))
             self.settings, self.channels = Table("setting", settings), Table("channel", channels)
             self.duration = lib.get(s, b"sim.duration")
+            if self.duration == float("inf"):       # the sim gives none
+                self.duration = None
         finally:
             lib.destroy(s)
 
@@ -117,13 +119,14 @@ class Model:
                        is interpolated in and anything else holds between rows, and whose
                        end ends the run; or a function of the time in seconds.
         detach         {path: value}: settings that follow another one, and now don't
-        duration       seconds, or text with a unit
+        duration       seconds, or text with a unit. Needed if the sim gives none and no
+                       table of inputs ends the run
         record         the signals to return: a path or pattern ("whl.**"), or a list of
-                       them. Without it, those that the .sim records, or the outputs if
+                       them. Without it, those that the sim records, or the outputs if
                        it records none.
         every          steps from one row to the next
-        settings_file  a .settings file, read before `settings`
-        inputs_file    a CSV file for the inputs in place of the .sim's; "" for none
+        settings_file  a .se-sim file, read before `settings`
+        inputs_file    a CSV file for the inputs in place of the sim's; "" for none
         log_level      "trace", "debug", "info", "warn" or "error"
         check          False: a run that fails is returned too, and not raised
         """

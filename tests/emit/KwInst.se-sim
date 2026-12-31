@@ -1,0 +1,12 @@
+// §6.11 / I5 — C++ keywords as instance names. See lib/cppkw/KwInst.se.
+sim KwInst {
+    sim.root     = cppkw.KwInst;
+    sim.step     = 1 (ms);
+    sim.duration = 2 (ms);
+
+    record {
+        file = "kwinst.csv";
+        delete.y;
+        new.y;
+    }
+}

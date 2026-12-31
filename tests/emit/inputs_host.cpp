@@ -19,7 +19,7 @@
 //       file, the line and the column.
 //    5. A row meets a tick within a thousandth of a step: a table sampled
 //       faster than the model is interpolated, never snapped to a nearby row.
-//    6. A settings file loaded with load_settings_file() finds its inputs file
+//    6. A sim file loaded with load_settings_file() finds its inputs file
 //       beside itself; text and the key-value call use the working directory.
 //       The dump carries the joined name and reads back.
 //    7. `{time}` is refused in an inputs file's name.
@@ -278,17 +278,17 @@ int main() {
 
     // ── 6: where a relative name is found; the dump ──────────────────────────
     std::filesystem::create_directories("inp_sub");
-    write_file("inp_sub/run.settings", "// a recipe that carries its data\ninputs { file = \"in_b.csv\"; }\n");
+    write_file("inp_sub/run.se-sim", "// a recipe that carries its data\nsim Run { inputs { file = \"in_b.csv\"; } }\n");
     write_file("inp_sub/in_b.csv", "time (s),u [m/s]\n0,5\n0.1,6\n");
-    write_file("inp_sub/abs.settings", "inputs { file = \"C:/elsewhere/x.csv\"; }\n");
+    write_file("inp_sub/abs.se-sim", "sim Abs { inputs { file = \"C:/elsewhere/x.csv\"; } }\n");
     {
         Sim sim;
         sim.log_capture(true);
-        check(sim.load_settings_file("inp_sub/run.settings"),
-              std::string("load_settings_file(inp_sub/run.settings): ") + sim.error());
-        check(std::string(sim.inputs_file()) == "inp_sub/in_b.csv", "a settings file's inputs file is beside it");
+        check(sim.load_settings_file("inp_sub/run.se-sim"),
+              std::string("load_settings_file(inp_sub/run.se-sim): ") + sim.error());
+        check(std::string(sim.inputs_file()) == "inp_sub/in_b.csv", "a sim file's inputs file is beside it");
         const std::string dump = sim.dump_settings();
-        check(has(dump, "inputs {\n    clear;\n    file = \"inp_sub/in_b.csv\";\n}\n"), "the dump carries the joined name");
+        check(has(dump, "    inputs {\n        clear;\n        file = \"inp_sub/in_b.csv\";\n    }\n"), "the dump carries the joined name");
         Sim again;
         check(again.load_settings(dump.c_str(), "dump"), "the dump loads back");
         check(std::string(again.inputs_file()) == "inp_sub/in_b.csv", "and names the same file");
@@ -301,7 +301,7 @@ int main() {
     }
     {
         Sim sim;
-        check(sim.load_settings_file("inp_sub/abs.settings"), "abs.settings loads");
+        check(sim.load_settings_file("inp_sub/abs.se-sim"), "abs.se-sim loads");
         check(std::string(sim.inputs_file()) == "C:/elsewhere/x.csv", "an absolute name is never joined");
         Sim text;
         check(text.load_settings("inputs { file = \"in_b.csv\"; }", "text"), "a text section loads");
@@ -310,15 +310,15 @@ int main() {
         check(std::string(text.inputs_file()).empty(), "file = \"\" means none");
         Sim missing;
         missing.log_capture(true);
-        check(!missing.load_settings_file("inp_sub/none.settings"), "a missing settings file is refused");
-        check(has(missing.error(), "cannot read inp_sub/none.settings"), "and says so");
+        check(!missing.load_settings_file("inp_sub/none.se-sim"), "a missing sim file is refused");
+        check(has(missing.error(), "cannot read inp_sub/none.se-sim"), "and says so");
         check(!missing.init(), "and the refusal stands");
         missing.finish();
     }
     {
         Sim sim;
         const std::string dump = sim.dump_settings();
-        check(has(dump, "// the inputs (section 13.8)\ninputs {\n    clear;\n    file = \"\";\n}\n"),
+        check(has(dump, "    // the inputs (section 13.8)\n    inputs {\n        clear;\n        file = \"\";\n    }\n"),
               "a dump with no inputs file says file = \"\"");
     }
 
@@ -369,7 +369,7 @@ int main() {
         check(sim.inputs_hold("u") && sim.inputs_hold("w.speed") && sim.inputs_hold("u"), "inputs_hold()");
         check(sim.inputs_file("in_hold.csv"), "a file named after the holds");
         const std::string want =
-            "inputs {\n    clear;\n    file = \"in_hold.csv\";\n    hold u;\n    hold w.speed;\n}\n";
+            "    inputs {\n        clear;\n        file = \"in_hold.csv\";\n        hold u;\n        hold w.speed;\n    }\n";
         const std::string dump = sim.dump_settings();
         check(has(dump, want), "the dump carries each hold once, got: " + dump);
 
@@ -388,7 +388,7 @@ int main() {
         check(has(sim.dump_settings(), want), "and a refused call changes nothing");
 
         sim.inputs_clear();
-        check(has(sim.dump_settings(), "inputs {\n    clear;\n    file = \"in_hold.csv\";\n}\n"),
+        check(has(sim.dump_settings(), "    inputs {\n        clear;\n        file = \"in_hold.csv\";\n    }\n"),
               "inputs_clear() ends the holds and keeps the file");
         check(sim.init(), std::string("cleared: init() runs: ") + sim.error());
         check(!sim.inputs_hold("u") && has(sim.error(), "comes before init()"), "no hold once it has started");

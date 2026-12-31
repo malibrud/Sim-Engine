@@ -1,0 +1,7 @@
+// RN85.se-sim, with the occupant's head a metre above the motion datum.
+sim RN85Head {
+    include "RN85.se-sim";
+
+    // SAE, Z down: -1 m is a metre UP from the datum, in the platform frame.
+    wash.headPos.z = -1.0 (m);
+}

@@ -350,10 +350,10 @@ bool TestGen::run(const std::string& fq, const Source& req_src, Loc req_loc) {
     sim.name = def.name + "_test";
     sim.loc = def.sec_tests.loc;
 
-    ast::SimEntry root;
-    root.kind = ast::SimEntry::Kind::Root;
+    std::vector<ast::Binding> bindings;
+    ast::SimLine root;
     root.key = "root";
-    root.key_loc = root.loc = def.sec_tests.loc;
+    root.loc = root.value_loc = def.sec_tests.loc;
     {
         std::string seg;
         for (char ch : fq + ".") {
@@ -366,8 +366,9 @@ bool TestGen::run(const std::string& fq, const Source& req_src, Loc req_loc) {
         }
         root.root.loc = def.sec_tests.loc;
     }
+    sim.lines.push_back(std::move(root));
     for (const ast::Binding& b : tests.settings)
-        root.bindings.push_back(
+        bindings.push_back(
             ast::Binding{b.name, clone_expr(b.value.get()), b.loc, b.detach});
     // A required setting the preamble does not bind still has to be bound for
     // the model to elaborate. A set that supplies it as a column pins it on
@@ -382,13 +383,12 @@ bool TestGen::run(const std::string& fq, const Source& req_src, Loc req_loc) {
                 if (c.is_step || c.ns != "param" || c.segs.size() != 1 || c.segs[0] != s.name)
                     continue;
                 if (set.rows.empty() || set.rows[0].cells.size() <= i) continue;
-                root.bindings.push_back(
+                bindings.push_back(
                     ast::Binding{s.name, clone_expr(set.rows[0].cells[i].get()), c.loc});
                 bound = true;
             }
         }
     }
-    sim.entries.push_back(std::move(root));
 
     ast::ExprPtr step;
     if (tests.has_step) {
@@ -405,16 +405,15 @@ bool TestGen::run(const std::string& fq, const Source& req_src, Loc req_loc) {
         step->loc = def.sec_tests.loc;
     }
     for (const char* key : {"step", "duration"}) {
-        ast::SimEntry e;
-        e.kind = ast::SimEntry::Kind::Value;
-        e.key = key;
-        e.key_loc = e.loc = tests.has_step ? tests.step_loc : def.sec_tests.loc;
-        e.value = clone_expr(step.get());
-        sim.entries.push_back(std::move(e));
+        ast::SimLine l;
+        l.key = key;
+        l.loc = l.value_loc = tests.has_step ? tests.step_loc : def.sec_tests.loc;
+        l.value = clone_expr(step.get());
+        sim.lines.push_back(std::move(l));
     }
 
     elab.set_root_units(binding_);
-    elab.root_block_is_binding();
+    elab.set_root_bindings(std::move(bindings));
     Model m;
     if (!elab.run(sim, *src_, ".", m)) return false;
     if (!schedule(diag_, m)) return false;

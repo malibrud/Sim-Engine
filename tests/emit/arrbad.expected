@@ -29,10 +29,10 @@ error[SE0432]: the extent of `b` must be a non-negative integer
    = note: zero is legal and yields no slots (§6.4a)
 
 error[SE0460]: `c` is an array state and has no whole-array value
- --> tests/emit/arrbad.settings:3:1
+ --> tests/emit/shared/arrbad.se-sim:4:5
   |
-3 | c = 0 (-);
-  | ^ an element index is required
+4 |     c = 0 (-);
+  |     ^ an element index is required
   = note: an array state is addressed one element at a time, `c[0]` (§13.4)
   = note: the declared default already initialises every element (§6.4a)
 

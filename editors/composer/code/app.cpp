@@ -126,10 +126,11 @@ static bool dialog_refused()
     return false;
 }
 
-// The open simulation: its two files, what they say, and what came of them. sim_panel.cpp has the rest.
+// The open simulation: its files, what they say, and what came of them. sim_panel.cpp has the rest.
 struct SimState
 {
-    WorkFile *file, *settings;          // null: none is open, or it has no settings file
+    WorkFile *file;                     // null: none is open
+    Array<WorkFile *> files;            // it, and then what it includes, as in `view`
     Arena     view_arena;
     SimView   view;
     SimCheck *check;                    // of the text as it is, or of a moment ago
@@ -154,6 +155,15 @@ struct SimState
     float     drag_from;
 };
 static SimState g_sim;
+// The open model, the open simulation, and what that includes.
+template <typename F> static void each_open( F&& fn )
+{
+    if ( g_app.file ) fn( g_app.file );
+    if ( g_sim.file ) fn( g_sim.file );
+    for ( int i = 1; i < g_sim.files.count; ++i ) if ( g_sim.files[i] != g_app.file ) fn( g_sim.files[i] );
+}
+static bool is_open( const WorkFile *f ) { bool any = false; each_open( [&]( const WorkFile *o ) { any |= o == f; } ); return any; }
+static bool is_sim_path( const char *path ) { const size_t n = strlen( path ); return n > 7 && !strcmp( path + n - 7, ".se-sim" ); }
 
 static void app_log( int level, const char *fmt, ... )
 {
@@ -296,7 +306,7 @@ static void doc_open( const char *path_in, bool remember, const char *inside = "
     end_peek();
     char path[1024];
     os_full_path( path_in, path, sizeof path );
-    if ( const size_t n = strlen( path ); n > 4 && !strcmp( path + n - 4, ".sim" ) ) { sim_open( path, remember ); return; }
+    if ( is_sim_path( path ) ) { sim_open( path, remember ); return; }
     // The one it started with is nothing to come back to while it is empty.
     const bool blank = a->file && os_same_path( a->path, a->blank ) && !a->file->undo.count && !a->file->redo.count;
     if ( remember && !blank && a->path[0] && !os_same_path( a->path, path ) )
@@ -1184,13 +1194,12 @@ static WorkFile *history_file( bool back )
 {
     WorkFile *best = nullptr;
     u64 when = 0;
-    for ( WorkFile *f : { g_app.file, g_sim.file, g_sim.settings } )
+    each_open( [&]( WorkFile *f )
     {
-        if ( !f ) continue;
         const Array<Edit>& steps = back ? f->undo : f->redo;
         const u64 w = steps.count ? steps[steps.count - 1].when : 0;
         if ( w && ( !best || ( back ? w > when : w < when ) ) ) { best = f; when = w; }
-    }
+    } );
     return best;
 }
 static void history( bool back )
@@ -1308,7 +1317,7 @@ static bool save_first( WorkFile *f )
     doc_request( a->path );                 // the list of nodes has one more, whichever is open
     return true;
 }
-static bool is_sim( const WorkFile *f ) { return f->path.n > 4 && !strcmp( f->path.p + f->path.n - 4, ".sim" ); }
+static bool is_sim( const WorkFile *f ) { return is_sim_path( f->path.p ); }
 static bool save_sim_first( WorkFile *f );
 static bool save( WorkFile *f )
 {
@@ -1318,7 +1327,7 @@ static bool save( WorkFile *f )
     SaveResult r = file_save( f );
     if ( r == SAVE_OK ) app_log( 0, "saved %s", f->path.p );
     if ( r == SAVE_FAILED ) snprintf( a->notice, sizeof a->notice, "Couldn't save %s. It may be read-only, or open in another program. Your changes are still here.", f->path.p );
-    if ( r == SAVE_CONFLICT && f != a->file && f != g_sim.file && f != g_sim.settings ) doc_open( f->path.p, true );      // where the question is asked
+    if ( r == SAVE_CONFLICT && !is_open( f ) ) doc_open( f->path.p, true );      // where the question is asked
     return r == SAVE_OK;
 }
 // The model, and what has changed in its simulation. One that was only made to run is not asked about.
@@ -1326,9 +1335,10 @@ static void save_all()
 {
     App *a = &g_app;
     if ( a->file && ( a->file->untitled || file_dirty( a->file ) ) && !save( a->file ) ) return;
-    for ( WorkFile *f : { g_sim.file, g_sim.settings } ) if ( f && file_dirty( f ) && !save( f ) ) return;
+    bool stop = false;
+    each_open( [&]( WorkFile *f ) { stop = stop || ( f != a->file && file_dirty( f ) && !save( f ) ); } );
 }
-static bool any_dirty() { bool any = false; for ( const WorkFile *f : { g_app.file, g_sim.file, g_sim.settings } ) any |= f && file_dirty( f ); return any; }
+static bool any_dirty() { bool any = false; each_open( [&]( const WorkFile *f ) { any |= file_dirty( f ); } ); return any; }
 static int unsaved()
 {
     int n = 0;
@@ -2225,7 +2235,7 @@ static void question_bar()
 {
     App *a = &g_app;
     WorkFile *conflict = nullptr;
-    for ( WorkFile *f : { g_sim.settings, g_sim.file, a->file } ) if ( f && f->conflict ) conflict = f;
+    each_open( [&]( WorkFile *f ) { if ( f->conflict && !conflict ) conflict = f; } );
     if ( !a->closing && !a->notice[0] && !conflict && !g_freeze.ask ) return;
     Box *bar = ui_box( BOX_CLICK, fill(), px( S( T().row_height + 12 ) ), ui_key( "question" ) );
     bar->fill = color_mix( T().panel_bg, T().warn, 0.18f );

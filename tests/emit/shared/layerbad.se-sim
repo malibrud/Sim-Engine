@@ -1,0 +1,7 @@
+sim LayerBadBase {
+    sim.duration = 1.0005 (s);      // half a step past a whole number
+
+    record {
+        -out.nothing_here;          // removing is forgiving; naming nothing is not
+    }
+}

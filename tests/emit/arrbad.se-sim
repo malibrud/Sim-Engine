@@ -1,0 +1,9 @@
+// Every extent rule that fails at compile time, in one emit (§6.4a), plus the
+// one override shape §13.4 refuses: an array state has no whole-array value.
+sim ArrBad {
+    include "shared/arrbad.se-sim";
+
+    sim.root     = arrbad.ArrBad;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (s);
+}

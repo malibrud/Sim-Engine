@@ -1,0 +1,5 @@
+sim BufBad {
+    sim.root     = bufbad.BufBad;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (ms);
+}

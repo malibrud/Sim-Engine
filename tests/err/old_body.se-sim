@@ -1,0 +1,12 @@
+// SE0266: the `key: value;` body of earlier versions. One error, however many
+// old lines follow. §13.1
+sim Old {
+    root:     tests.Vehicle;
+    step:     1 (ms);
+    duration: 1 (s);
+
+    record: {
+        file:  "run.csv";
+        signals { front.left.out.force; }
+    }
+}

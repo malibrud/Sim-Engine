@@ -348,7 +348,7 @@ bool os_open_dialog( char *out, int cap )
     OPENFILENAMEW o = {};
     o.lStructSize = sizeof o;
     o.hwndOwner   = g_os.window;
-    o.lpstrFilter = L"Models and simulations (*.se, *.sim)\0*.se;*.sim\0All files\0*.*\0";
+    o.lpstrFilter = L"Models and simulations (*.se, *.se-sim)\0*.se;*.se-sim\0All files\0*.*\0";
     o.lpstrFile   = path;
     o.nMaxFile    = 1024;
     o.Flags       = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
@@ -366,8 +366,8 @@ bool os_save_dialog( const char *dir, const char *name, char *out, int cap, bool
     OPENFILENAMEW o = {};
     o.lStructSize = sizeof o;
     o.hwndOwner   = g_os.window;
-    o.lpstrFilter = sim ? L"Simulations (*.sim)\0*.sim\0" : L"Model files (*.se)\0*.se\0";
-    o.lpstrDefExt = sim ? L"sim" : L"se";
+    o.lpstrFilter = sim ? L"Simulations (*.se-sim)\0*.se-sim\0" : L"Model files (*.se)\0*.se\0";
+    o.lpstrDefExt = sim ? L"se-sim" : L"se";
     o.lpstrFile   = path;
     o.nMaxFile    = 1024;
     o.lpstrInitialDir = in[0] ? in : nullptr;

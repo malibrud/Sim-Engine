@@ -1,0 +1,15 @@
+﻿error[SE0276]: `../shared/ring_a.se-sim` includes itself
+ --> tests/emit/shared/ring_b.se-sim:2:5
+  |
+2 |     include "../shared/ring_a.se-sim";
+  |     ^^^^^^^ already being read
+  = note: `IncBad.se-sim` includes `ring_a.se-sim` includes `ring_b.se-sim` includes `ring_a.se-sim`
+
+error[SE0304]: cannot read `tests/emit/shared/no_such.se-sim`
+ --> tests/emit/IncBad.se-sim:5:5
+  |
+5 |     include "shared/no_such.se-sim";
+  |     ^^^^^^^ cannot open file
+  = note: an include is looked for beside the file that names it (§13.2)
+
+2 errors emitted

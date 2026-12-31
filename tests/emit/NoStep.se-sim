@@ -1,0 +1,5 @@
+// SE0262: the step is required. The duration is not. §13.1
+sim NoStep {
+    sim.root = decay.Decay;
+    k = 2.0;
+}

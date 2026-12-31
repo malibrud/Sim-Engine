@@ -1,0 +1,16 @@
+// SE0266: the `record` and `log` bodies of earlier versions, one error per
+// body. And settings in braces after the root, which are lines now. §13.1
+sim OldRecord {
+    record {
+        file:  "run.csv";
+        every: 10;
+        signals { front.left.out.force; }
+    }
+
+    log {
+        file:  "run.log";
+        levels { front.left: debug; }
+    }
+
+    sim.root = tests.Vehicle { total_mass = 1500 (kg); };
+}

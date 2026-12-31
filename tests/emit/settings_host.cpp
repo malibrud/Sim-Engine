@@ -128,9 +128,9 @@ int main() {
         check(a.load_settings("whl.radius = 30 (cm);\ntc.slip_limit = 0.1;\nwhl.omega = 7;", "a"),
               "the source to dump");
         const std::string d1 = a.dump_settings();
-        check(has(d1, "\nwhl.radius    = 0.3 (m);\n"), "the dump writes canonical units");
-        check(has(d1, "\ntc.slip_limit = 0.1;\n"), "a dimensionless value carries no unit");
-        check(has(d1, "// initial conditions\nwhl.omega     = 7 (rad/s);\n"),
+        check(has(d1, "\n    whl.radius    = 0.3 (m);\n"), "the dump writes canonical units");
+        check(has(d1, "\n    tc.slip_limit = 0.1;\n"), "a dimensionless value carries no unit");
+        check(has(d1, "// initial conditions\n    whl.omega     = 7 (rad/s);\n"),
               "initial conditions follow the settings");
         check(b.load_settings(d1.c_str(), "dump"), "a dump loads");
         check(std::string(b.dump_settings()) == d1, "and dumps back to the same text");
@@ -153,7 +153,7 @@ int main() {
         check(omega && omega->kind == drivetrain::Sim::SettingKind::Initial, "so is an initial condition");
         check(length && length->kind == drivetrain::Sim::SettingKind::Run && length->unit == "s" &&
                   near(length->value, 5.0),
-              "and the run's length, at the .sim's value");
+              "and the run's length, at the sim's value");
         check(list.back().path == "sim.duration", "the run's length comes last");
 
         check(sim.set("whl.radius", 0.3) && near(sim.get("whl.radius"), 0.3),
@@ -170,9 +170,10 @@ int main() {
               "and get() of one is NaN, with the reason");
         check(!sim.set("sim.duration", "1.0005 (s)"), "a length that is not a whole number of steps");
         check(has(sim.error(), "not a whole number of base steps"), "is refused, saying so");
+        check(sim.set("sim.duration", 0.0) && sim.tick_count() == 0, "none at all is a length too");
         check(sim.set("sim.duration", 2.0) && sim.tick_count() == 2000,
               "the run's length moves tick_count()");
-        check(has(sim.dump_settings(), "\nsim.duration") && has(sim.dump_settings(), "= 2 (s);\n"),
+        check(has(sim.dump_settings(), "    sim.duration") && has(sim.dump_settings(), "= 2 (s);\n"),
               "and the dump writes it");
         check(sim.init(), "a refused set() did not stop the run");
         std::uint64_t ticks = 0;
@@ -187,7 +188,7 @@ int main() {
     }
 
     // ── 7. a cut is said: `detach`, Cut::Detach (§13.3) ─────────────────────
-    //  drivetrain.settings detached whl.inertia from wheel_inertia when the
+    //  rig.se-sim detached whl.inertia from wheel_inertia when the
     //  model was generated, and it stays linked in the binary: pinned at 1.05,
     //  its link still emitted, and an override of it still needs `detach`.
     {
@@ -211,7 +212,7 @@ int main() {
         check(m.load_settings("detach whl.inertia = 1.2 (kg*m^2);", "cut"), "`detach` is accepted");
         check(m.whl.param.inertia == 1.2, "and lands");
         const std::string d = m.dump_settings();
-        check(has(d, "\ndetach whl.inertia = 1.2 (kg*m^2);\n"), "the dump writes the cut as `detach`");
+        check(has(d, "\n    detach whl.inertia = 1.2 (kg*m^2);\n"), "the dump writes the cut as `detach`");
         static Impl n;
         check(n.load_settings(d.c_str(), "dump") && std::string(n.dump_settings()) == d,
               "and loads back to the same text");

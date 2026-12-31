@@ -1,0 +1,9 @@
+// §6.2a — a model whose wiring only type-checks if unit parameters are
+// substituted per instance. No `.expected` file, so this case must emit
+// cleanly.
+sim UParam {
+    sim.root     = uparam.UParam;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 10 (ms);
+}

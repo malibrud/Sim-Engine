@@ -1,0 +1,12 @@
+// §7.2 -- `int` settings read by an emitted expression. See
+// lib/intset/IntSet.se for why the recorded column is 10 exactly.
+sim IntSet {
+    sim.root     = intset.IntSet;
+    sim.step     = 1 (ms);
+    sim.duration = 10 (ms);
+
+    record {
+        file = "intset.csv";
+        h.y;
+    }
+}

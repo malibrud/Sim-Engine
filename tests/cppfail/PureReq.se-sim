@@ -1,0 +1,8 @@
+// See lib/purereq/PureReq.se. This model is expected to emit cleanly and then
+// FAIL to compile.
+sim PureReq {
+    sim.root     = purereq.PureReq;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 1 (ms);
+}

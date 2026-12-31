@@ -1,0 +1,6 @@
+// §6.11 — C++ keywords as names. See lib/cppkw/CppKw.se.
+sim CppKw {
+    sim.root     = cppkw.CppKw;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (ms);
+}

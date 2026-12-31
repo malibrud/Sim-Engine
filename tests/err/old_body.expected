@@ -1,17 +1,8 @@
-﻿error[SE0266]: old-style `record` body
- --> tests/err/old_body.sim:9:9
+﻿error[SE0266]: an old-style `sim` body: `root:`
+ --> tests/err/old_body.se-sim:4:5
   |
-9 |         file:  "run.csv";
-  |         ^^^^ write `key = value;`
-  = note: a `record` body is a settings section's now, so a block copies between a .sim and a .settings file (§13.1)
-  = help: write `file = "run.csv";` and `every = 10;`, and each channel as a line of its own, `plant.out.velocity;`, with no `signals { }` around them
+4 |     root:     tests.Vehicle;
+  |     ^^^^ write `sim.root = …;`
+  = note: the run's own lines are `sim.root`, `sim.step`, `sim.solver` and `sim.duration`, each `= …;`, and a setting of the model is a line of its own, `front.left.mass = 340 (kg);` (§13.1)
 
-error[SE0266]: old-style `log` body
-  --> tests/err/old_body.sim:15:9
-   |
-15 |         file:  "run.log";
-   |         ^^^^ write `key = value;`
-   = note: a `log` body is a settings section's now, so a block copies between a .sim and a .settings file (§13.1)
-   = help: write `file = "run.log";`, `level = info;` and `levels { front.left = debug; }`
-
-2 errors emitted
+1 error emitted

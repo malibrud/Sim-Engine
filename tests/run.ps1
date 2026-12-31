@@ -11,7 +11,7 @@
 #  lexer's keyword table and a list of the contextual words.
 #
 #  Stages 3-6, the code generator:
-#    tests/emit/*.sim  are compiled with --emit against the root tests/emit/lib.
+#    tests/emit/*.se-sim  are compiled with --emit against the root tests/emit/lib.
 #                  A case WITH a <name>.expected must fail, and its diagnostic
 #                  text is compared. A case WITHOUT one must emit cleanly.
 #                  A case may ALSO carry a <name>.manifest, which is compared
@@ -68,7 +68,7 @@ Push-Location $root
 $script:pass = 0
 $script:fail = 0
 $script:updated = 0
-$exts = @('.se', '.sim', '.settings')
+$exts = @('.se', '.se-sim')
 
 function Run-Case($relPath, $expectDiagnostics) {
     $expected = [IO.Path]::ChangeExtension((Join-Path $root $relPath), '.expected')
@@ -174,8 +174,8 @@ $exFiles = @('examples/drivetrain/WheelState.se',
              'examples/drivetrain/Wheel.se',
              'examples/drivetrain/TractionController.se',
              'examples/drivetrain/Corner.se',
-             'examples/drivetrain/Drivetrain.sim',
-             'examples/drivetrain/drivetrain.settings')
+             'examples/drivetrain/Drivetrain.se-sim',
+             'examples/drivetrain/rig.se-sim')
 foreach ($f in $exFiles) {
     & $sec --no-color $f | Out-Null
     if ($LASTEXITCODE -eq 0) {
@@ -198,7 +198,7 @@ foreach ($f in $exFiles) {
 #
 #  Region boundaries (a body ending at the right brace) are NOT tested here;
 #  that needs VS Code's tokenizer. Words the grammar colours by position
-#  rather than by name -- sim-file keys (`key:`), annotation names, build
+#  rather than by name -- annotation names, build
 #  platform atoms -- need no entry.
 # -----------------------------------------------------------------------------
 function Get-GrammarRules($node, $acc) {
@@ -270,7 +270,8 @@ $gContextual = @(
     'tests', 'set', 'within', 'step',              # SPEC 6.13
     'default',                                     # SPEC 8.3a, `output default()`
     'detach',                                      # SPEC 13.3
-    'root', 'record', 'log',                       # SPEC 13, sim entries with bodies
+    'include', 'record', 'log', 'inputs',          # SPEC 13, a sim's sections
+    'root', 'solver', 'duration',                  # SPEC 13.1, `sim.root` and its kin
     'clear', 'file', 'every', 'level', 'levels',   # SPEC 13.5, 13.7, record/log bodies
     'hold',                                        # SPEC 13.8, the inputs body
     'param', 'in', 'out', 'state', 'der', 'prev', 'var'   # SPEC 6.10, 6.4c, accessors
@@ -380,7 +381,7 @@ function Run-Emit($simName) {
 # The unit manifest is a real generator output, not documentation (SPEC 15.6):
 # it is the configuration schema a settings source is checked against, so a
 # silent change to it is a silent change to the model's external contract.
-# Opt-in per case: drop a <name>.manifest beside the .sim and it is compared.
+# Opt-in per case: drop a <name>.manifest beside the .se-sim and it is compared.
 # sec names its outputs for the sim (`sim Drivetrain` -> Drivetrain.units.txt),
 # and a case's sim name need not match its file name, so find them by suffix.
 function Find-Emitted($outDir, $filter) {
@@ -409,7 +410,7 @@ function Check-Manifest($stem, $outDir) {
 }
 
 # The topology diagram (SPEC 15.x). Opt-in the same way the manifest is: drop a
-# <name>.topology beside the .sim and it is compared.
+# <name>.topology beside the .se-sim and it is compared.
 #
 # The lint is not decoration. Mermaid's comment stripper needs at least one
 # character after the `%%`, so a BARE `%%` line is not treated as a comment: it
@@ -545,7 +546,7 @@ function Check-TopologyHtml($label, $outDir, $golden) {
 }
 
 $emitDirs = @{}
-foreach ($f in (Get-ChildItem -Path (Join-Path $root 'tests\emit') -File -Filter '*.sim' |
+foreach ($f in (Get-ChildItem -Path (Join-Path $root 'tests\emit') -File -Filter '*.se-sim' |
                 Sort-Object Name)) {
     $d = Run-Emit $f.Name
     if ($d) {
@@ -561,56 +562,56 @@ foreach ($f in (Get-ChildItem -Path (Join-Path $root 'tests\emit') -File -Filter
 # path as well: it is the first example built out of library blocks rather than
 # out of nodes it declares itself.
 $examples = @(
-    @{ name = 'drivetrain'; sim = 'examples/drivetrain/Drivetrain.sim'; roots = @('examples') },
-    @{ name = 'washout';    sim = 'examples/washout/Washout.sim';       roots = @('examples', 'stdlib') },
+    @{ name = 'drivetrain'; sim = 'examples/drivetrain/Drivetrain.se-sim'; roots = @('examples') },
+    @{ name = 'washout';    sim = 'examples/washout/Washout.se-sim';       roots = @('examples', 'stdlib') },
     # The same washout, DRIVEN: a rectangular pulse into the X axis, recorded
     # at 100 Hz off a 1 kHz step. It is the example that exercises a source, a
     # record block and a log block together, so it has to compile on every run.
-    @{ name = 'pulsex';     sim = 'examples/washout/PulseX.sim';
+    @{ name = 'pulsex';     sim = 'examples/washout/PulseX.se-sim';
        roots = @('examples', 'stdlib') },
     # Three of Reid & Nahon's standard tests, to overlay on the washout repo's
-    # golden runs. They share RN85.settings, so they also keep a `.settings`
-    # source with record-field overrides compiling.
-    @{ name = 'rn85long';   sim = 'examples/washout/LongitudinalAccel.sim';
+    # golden runs. They share RN85.se-sim, so they also keep an
+    # included file with record-field overrides compiling.
+    @{ name = 'rn85long';   sim = 'examples/washout/LongitudinalAccel.se-sim';
        roots = @('examples', 'stdlib') },
-    @{ name = 'rn85vert';   sim = 'examples/washout/VerticalAccel.sim';
+    @{ name = 'rn85vert';   sim = 'examples/washout/VerticalAccel.se-sim';
        roots = @('examples', 'stdlib') },
-    @{ name = 'rn85yaw';    sim = 'examples/washout/YawRate.sim';
+    @{ name = 'rn85yaw';    sim = 'examples/washout/YawRate.se-sim';
        roots = @('examples', 'stdlib') },
     # Three of the suite's ground-vehicle maneuvers, the turning ones: the only
     # goldens that move the washout and tilt attitudes at once. Slalom also keeps
     # an example-local leaf source (`SlalomDrive`) compiling.
-    @{ name = 'corner';     sim = 'examples/washout/SteadyCornering.sim';
+    @{ name = 'corner';     sim = 'examples/washout/SteadyCornering.se-sim';
        roots = @('examples', 'stdlib') },
-    @{ name = 'cornerlr';   sim = 'examples/washout/YawCornerLeftRight.sim';
+    @{ name = 'cornerlr';   sim = 'examples/washout/YawCornerLeftRight.se-sim';
        roots = @('examples', 'stdlib') },
-    @{ name = 'slalom';     sim = 'examples/washout/Slalom.sim';
+    @{ name = 'slalom';     sim = 'examples/washout/Slalom.se-sim';
        roots = @('examples', 'stdlib') },
     # The seven maneuvers whose vehicle attitude leans gravity, so the only
     # goldens that drive `qin`: the roll doublets, the obstacle, the ditch, the
     # one-sided bump and the two slopes.
-    @{ name = 'rolldbl';    sim = 'examples/washout/RollDoublet.sim';
+    @{ name = 'rolldbl';    sim = 'examples/washout/RollDoublet.se-sim';
        roots = @('examples', 'stdlib') },
-    @{ name = 'rolldblsym'; sim = 'examples/washout/RollDoubletSymmetric.sim';
+    @{ name = 'rolldblsym'; sim = 'examples/washout/RollDoubletSymmetric.se-sim';
        roots = @('examples', 'stdlib') },
-    @{ name = 'obstacle';   sim = 'examples/washout/ObstaclePitchHeave.sim';
+    @{ name = 'obstacle';   sim = 'examples/washout/ObstaclePitchHeave.se-sim';
        roots = @('examples', 'stdlib') },
-    @{ name = 'ditch';      sim = 'examples/washout/Ditch.sim';
+    @{ name = 'ditch';      sim = 'examples/washout/Ditch.se-sim';
        roots = @('examples', 'stdlib') },
-    @{ name = 'bump';       sim = 'examples/washout/SingleSideBumpRoll.sim';
+    @{ name = 'bump';       sim = 'examples/washout/SingleSideBumpRoll.se-sim';
        roots = @('examples', 'stdlib') },
-    @{ name = 'hillside';   sim = 'examples/washout/HillsideSlope.sim';
+    @{ name = 'hillside';   sim = 'examples/washout/HillsideSlope.se-sim';
        roots = @('examples', 'stdlib') },
-    @{ name = 'hillfwd';    sim = 'examples/washout/HillForwardSlope.sim';
+    @{ name = 'hillfwd';    sim = 'examples/washout/HillForwardSlope.se-sim';
        roots = @('examples', 'stdlib') },
     # The surge test with the head a metre above the motion datum: the one
     # case with a nonzero `headPos`, so the lever-arm wiring compiles.
-    @{ name = 'rn85head';   sim = 'examples/washout/LongitudinalAccelHead.sim';
+    @{ name = 'rn85head';   sim = 'examples/washout/LongitudinalAccelHead.se-sim';
        roots = @('examples', 'stdlib') },
     # A person's input: joystick, keyboard and mouse nodes over the operating
     # system's own calls, so a different branch of the package compiles on each
     # platform.
-    @{ name = 'userinput';  sim = 'examples/user_input/Drive.sim'; roots = @('examples') }
+    @{ name = 'userinput';  sim = 'examples/user_input/Drive.se-sim'; roots = @('examples') }
 )
 foreach ($ex in $examples) {
     $exDir = Join-Path $emitOut $ex.name
@@ -626,7 +627,7 @@ foreach ($ex in $examples) {
         # Lint only: the examples are the big, composite-heavy graphs, so they
         # are where a wiring inconsistency would show, but their topology moves
         # too often with the models to be worth a golden.
-        Check-TopologyHtml ($ex.sim -replace '\.sim$', '.topology') $exDir $null
+        Check-TopologyHtml ($ex.sim -replace '\.se-sim$', '.topology') $exDir $null
     } else {
         Write-Host ("FAIL " + $ex.sim + " --emit") -ForegroundColor Red
         $script:fail++
@@ -637,15 +638,15 @@ foreach ($ex in $examples) {
 #  Root discovery (SPEC 2.1).
 # -----------------------------------------------------------------------------
 #  The only cases run WITHOUT --no-default-roots. A throwaway project under
-#  build\roots holds ContBq.sim two directories below an se.roots that names
+#  build\roots holds ContBq.se-sim two directories below an se.roots that names
 #  tests/emit/lib; `se.*` must then come from the toolchain's stdlib, which for
 #  build\sec.exe is this checkout's stdlib/.
 $rtBase = Join-Path $root 'build\roots'
 if (Test-Path $rtBase) { Remove-Item -Recurse -Force $rtBase }
 $rtSimDir = Join-Path $rtBase 'proj\a\b'
 New-Item -ItemType Directory -Force $rtSimDir | Out-Null
-Copy-Item (Join-Path $root 'tests\emit\ContBq.sim') $rtSimDir
-$rtSim   = (Join-Path $rtSimDir 'ContBq.sim') -replace '\\', '/'
+Copy-Item (Join-Path $root 'tests\emit\ContBq.se-sim') $rtSimDir
+$rtSim   = (Join-Path $rtSimDir 'ContBq.se-sim') -replace '\\', '/'
 $rtOut   = (Join-Path $rtBase 'out') -replace '\\', '/'
 $rtRoots = Join-Path $rtBase 'proj\se.roots'
 
@@ -1015,21 +1016,20 @@ $($smokeWires -join "`n")
 "@
 $smokeSim = @"
 sim Smoke {
-    root: smoke.Smoke {};
-
-    step:     10 (ms);
-    solver:   rk4;
-    duration: 10 (ms);
+    sim.root     = smoke.Smoke;
+    sim.step     = 10 (ms);
+    sim.solver   = rk4;
+    sim.duration = 10 (ms);
 }
 "@
 Set-Content (Join-Path $smokePkg 'Smoke.se')  $smokeSe  -Encoding utf8
-Set-Content (Join-Path $smokePkg 'Smoke.sim') $smokeSim -Encoding utf8
+Set-Content (Join-Path $smokePkg 'Smoke.se-sim') $smokeSim -Encoding utf8
 
 $smokeOut = Join-Path $smokeRoot 'emit'
 $smokeErr = (& $sec --no-color --no-default-roots --quiet --max-errors=0 --emit `
                     -I stdlib -I ($smokeRoot -replace '\\', '/') `
                     -o ($smokeOut -replace '\\', '/') `
-                    ((Join-Path $smokePkg 'Smoke.sim') -replace '\\', '/') 2>&1 | Out-String)
+                    ((Join-Path $smokePkg 'Smoke.se-sim') -replace '\\', '/') 2>&1 | Out-String)
 if ($LASTEXITCODE -eq 0) {
     Write-Host ("ok   stdlib smoke --emit ($smokeCount nodes)") -ForegroundColor Green
     $script:pass++
@@ -1157,18 +1157,17 @@ $($c[1])$($clashBody -join "`n")
     }
 }
 "@
-    Set-Content (Join-Path $clashPkg ($c[0] + '.sim')) -Encoding utf8 @"
+    Set-Content (Join-Path $clashPkg ($c[0] + '.se-sim')) -Encoding utf8 @"
 sim $($c[0]) {
-    root: clash.$($c[0]) {};
-
-    step:     10 (ms);
-    duration: 10 (ms);
+    sim.root     = clash.$($c[0]);
+    sim.step     = 10 (ms);
+    sim.duration = 10 (ms);
 }
 "@
     $cOut = Join-Path $clashRoot ($c[0].ToLower())
     $cErr = (& $sec --no-color --no-default-roots --quiet --max-errors=0 --emit `
                     -I ($clashRoot -replace '\\', '/') -o ($cOut -replace '\\', '/') `
-                    ((Join-Path $clashPkg ($c[0] + '.sim')) -replace '\\', '/') 2>&1 | Out-String)
+                    ((Join-Path $clashPkg ($c[0] + '.se-sim')) -replace '\\', '/') 2>&1 | Out-String)
     if ($LASTEXITCODE -eq 0) {
         Write-Host ("ok   $($c[0]) --emit ($($clashNames.Count) instances named after " +
                     "the generated code's identifiers)") -ForegroundColor Green
@@ -1270,10 +1269,10 @@ if (-not $cl) {
         if (Test-Path $cfOut) { Remove-Item -Recurse -Force $cfOut }
         New-Item -ItemType Directory -Force $cfOut | Out-Null
         $cfArg = $cfOut.Replace('\', '/')
-        & $sec --no-color --no-default-roots --quiet --emit -I 'tests/cppfail/lib' -o $cfArg ("tests/cppfail/" + $cf.name + ".sim")
+        & $sec --no-color --no-default-roots --quiet --emit -I 'tests/cppfail/lib' -o $cfArg ("tests/cppfail/" + $cf.name + ".se-sim")
         if ($LASTEXITCODE -ne 0) {
             Write-Host ("FAIL tests/cppfail/" + $cf.name +
-                        ".sim : should emit cleanly, sec refused it") -ForegroundColor Red
+                        ".se-sim : should emit cleanly, sec refused it") -ForegroundColor Red
             $script:fail++
             continue
         }
@@ -1467,7 +1466,7 @@ if (-not $cl) {
         Write-Host "skip tests/emit/python_test.py : no python with NumPy" -ForegroundColor DarkGray
     } else {
         $pyArgs = @('-B', 'tests/emit/python_test.py', 'tests/emit/python_test.py', $sec)
-        foreach ($p in @('Fmu=Fmu', 'drivetrain=Drivetrain', 'InDrive=InDrive', 'Text=Text', 'ArrSt=ArrSt', 'IcLink=IcLink')) {
+        foreach ($p in @('Fmu=Fmu', 'drivetrain=Drivetrain', 'InDrive=InDrive', 'Text=Text', 'ArrSt=ArrSt', 'IcLink=IcLink', 'Inc=Inc')) {
             $dir, $exeName = $p.Split('=')
             $pyArgs += ($exeName + '=' + $emitDirs[$dir])
         }
@@ -2027,11 +2026,11 @@ if (-not $cl) {
     if ($emitDirs.ContainsKey('Gravity')) {
         $gvDir = $emitDirs['Gravity']
         Push-Location $gvDir
-        [IO.File]::WriteAllText((Join-Path $gvDir 'more.settings'), "a = 2 (g);`nm = 500 (gram);`nv = 60 (mph);`n")
+        [IO.File]::WriteAllText((Join-Path $gvDir 'more.se-sim'), "sim More { a = 2 (g);`nm = 500 (gram);`nv = 60 (mph); }`n")
         $worst = 0.0
         foreach ($run in @(
                 @{ more = @();                              want = @(4.903325, 2.4516625, 2.4516625, 2.5, 22.352, 36.0) },
-                @{ more = @('--settings', 'more.settings'); want = @(19.6133, 2.4516625, 2.4516625, 0.5, 26.8224, 36.0) })) {
+                @{ more = @('--settings', 'more.se-sim'); want = @(19.6133, 2.4516625, 2.4516625, 0.5, 26.8224, 36.0) })) {
             if (Test-Path 'gravity.csv') { Remove-Item 'gravity.csv' }
             $more = $run.more
             & '.\build\release\bin\Gravity.exe' @more 2>&1 | Out-Null
@@ -2060,12 +2059,12 @@ if (-not $cl) {
     if ($emitDirs.ContainsKey('Cycles')) {
         $cyDir = $emitDirs['Cycles']
         Push-Location $cyDir
-        [IO.File]::WriteAllText((Join-Path $cyDir 'more.settings'), "wn = 1 (Hz);`nf = 120 (rpm);`nn = 1 (rad/s);`n")
+        [IO.File]::WriteAllText((Join-Path $cyDir 'more.se-sim'), "sim More { wn = 1 (Hz);`nf = 120 (rpm);`nn = 1 (rad/s); }`n")
         $worst = 0.0
         $tau = 2 * [Math]::PI
         foreach ($run in @(
                 @{ more = @();                              want = @((10 * $tau), 10, 1500, 10, (20 * $tau), 1, ($tau / 2), (5 * $tau), (10 * $tau), 10) },
-                @{ more = @('--settings', 'more.settings'); want = @($tau, 2, 1500, (1 / $tau), (4 * $tau), [Math]::Sin(0.05 * $tau), ($tau / 2), $tau, (2 * $tau), 2) })) {
+                @{ more = @('--settings', 'more.se-sim'); want = @($tau, 2, 1500, (1 / $tau), (4 * $tau), [Math]::Sin(0.05 * $tau), ($tau / 2), $tau, (2 * $tau), 2) })) {
             if (Test-Path 'cycles.csv') { Remove-Item 'cycles.csv' }
             $more = $run.more
             & '.\build\release\bin\Cycles.exe' @more 2>&1 | Out-Null
@@ -2301,7 +2300,7 @@ if (-not $cl) {
     #
     # The z column carries two more assertions on its own. Its limit is declared
     # `3000.0 (mm/s^2)` against an (m/s^2) site, so a leaf converts on its own
-    # like a record wire's field does; and recset.settings then overrides
+    # like a record wire's field does; and recset.se-sim then overrides
     # `cue.limit.z` to 1.5, which is the leaf-addressed override channel. Drop
     # the conversion and the default is 3000 (never saturating); drop the
     # override and it is 3. Only both working gives min(6t, 1.5).
@@ -2848,6 +2847,62 @@ if (-not $cl) {
         }
     }
 
+    # SPEC 13.1, 13.2 -- a sim that includes two files with a third beneath
+    # both, and gives no duration: the program asks for one. A file handed to
+    # it at run time includes others the same way, and may not say another
+    # root, step or solver than the program was generated for.
+    if ($emitDirs.ContainsKey('Inc')) {
+        Push-Location $emitDirs['Inc']
+        $exe = '.\build\release\bin\Inc.exe'
+        $files = @{ bare   = 'k = 3;'
+                    root   = 'sim A { sim.root = decay.Other; }'
+                    step   = 'sim A { sim.step = 2 (ms); }'
+                    solver = 'sim A { sim.solver = euler; }'
+                    late   = 'sim A { k = 3; include "part.se-sim"; }'
+                    ring   = 'sim A { include "ring.se-sim"; }'
+                    part   = 'sim A { k = 2; record { -out.value; } }'
+                    good   = 'sim A { include "part.se-sim"; sim.duration = 0.2 (s); }' }
+        foreach ($f in $files.Keys) {
+            [IO.File]::WriteAllText((Join-Path (Get-Location) ($f + '.se-sim')), $files[$f] + "`n")
+        }
+        $bad = ''
+        foreach ($c in @(
+            @{ a = @();                              want = 'Inc: how long to run? The sim gives no sim.duration: give one with --duration, as --duration 20s' },
+            @{ a = @('--settings', 'bare.se-sim');   want = 'Inc: bare.se-sim:1: expected `sim Name {`: a file is a whole sim (section 13)' },
+            @{ a = @('--settings', 'root.se-sim');   want = 'Inc: root.se-sim:1: sim.root: `decay.Other`, and this program was generated for `decay.Decay`: it cannot run another model (section 13.2)' },
+            @{ a = @('--settings', 'step.se-sim');   want = 'Inc: step.se-sim:1: sim.step: the step is 0.002 s here, and this program was generated for 0.001 s: generate it again to change the step (section 13.2)' },
+            @{ a = @('--settings', 'solver.se-sim'); want = 'Inc: solver.se-sim:1: sim.solver: `euler`, and this program was generated for `rk4`: generate it again to change the solver (section 13.2)' },
+            @{ a = @('--settings', 'late.se-sim');   want = "Inc: late.se-sim:1: an ``include`` comes before the file's own lines (section 13.2)" },
+            @{ a = @('--settings', 'ring.se-sim');   want = 'Inc: ring.se-sim:1: `ring.se-sim` includes itself' })) {
+            $a = $c.a
+            $said = ((& $exe @a 2>&1 | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $code = $LASTEXITCODE
+            if (-not $bad -and ($code -ne 2 -or $said -ne $c.want)) { $bad = "[$a] exits $code with [$said], not [$($c.want)]" }
+        }
+        foreach ($c in @(
+            @{ a = @('--duration', '0.2');         rows = 4; head = 'time (s),x [-],out.value [-],out.remaining [s]'; x = [Math]::Exp(-1.4) },
+            @{ a = @('--settings', 'good.se-sim'); rows = 4; head = 'time (s),x [-],out.remaining [s]';               x = [Math]::Exp(-0.4) },
+            @{ a = @('--duration', '0');           rows = 2; head = 'time (s),x [-],out.value [-],out.remaining [s]'; x = 1.0 })) {
+            if (Test-Path 'right.csv') { Remove-Item 'right.csv' }
+            $a = $c.a
+            & $exe @a 2>&1 | Out-Null
+            $code = $LASTEXITCODE
+            $csv = if (Test-Path 'right.csv') { @(Get-Content 'right.csv') } else { @('', ',nan') }
+            $x = [double]$csv[-1].Split(',')[1]
+            if (-not $bad -and ($code -ne 0 -or $csv.Count -ne $c.rows -or $csv[0] -ne $c.head -or -not ([Math]::Abs($x - $c.x) -lt 1e-6))) {
+                $bad = "[$a] exits $code with $($csv.Count) lines, [$($csv[0])], x = $x"
+            }
+        }
+        Pop-Location
+        if (-not $bad) {
+            Write-Host "ok   build/emit/Inc : includes layer in order, no duration asks for one, and another root, step or solver is refused" -ForegroundColor Green
+            $script:pass++
+        } else {
+            Write-Host ("FAIL build/emit/Inc : " + $bad) -ForegroundColor Red
+            $script:fail++
+        }
+    }
+
     # SPEC 9.4 -- pacing is the host's, and the example host takes it from its
     # command line. A frame that is not a whole number of steps is refused
     # before the run starts. A paced run takes its model time in wall time,
@@ -2902,26 +2957,26 @@ if (-not $cl) {
     # as separate arguments, which the exe takes the same way.
     if ($emitDirs.ContainsKey('drivetrain')) {
         Push-Location $emitDirs['drivetrain']
-        [IO.File]::WriteAllText((Join-Path (Get-Location) 'base.settings'),
-            "record { clear; file = `"layered.csv`"; whl.omega; tc.out.torque_cut; ground_speed; }`n")
-        [IO.File]::WriteAllText((Join-Path (Get-Location) 'off.settings'),
-            "record { -whl.state.omega; every = 100; }`n")
-        & '.\build\release\bin\Drivetrain.exe' --settings 'base.settings, off.settings' 2>&1 | Out-Null
+        [IO.File]::WriteAllText((Join-Path (Get-Location) 'base.se-sim'),
+            "sim Base { record { clear; file = `"layered.csv`"; whl.omega; tc.out.torque_cut; ground_speed; } }`n")
+        [IO.File]::WriteAllText((Join-Path (Get-Location) 'off.se-sim'),
+            "sim Off { record { -whl.state.omega; every = 100; } }`n")
+        & '.\build\release\bin\Drivetrain.exe' --settings 'base.se-sim, off.se-sim' 2>&1 | Out-Null
         $code = $LASTEXITCODE
         $lines = @(Get-Content 'layered.csv' -ErrorAction SilentlyContinue)
         $want = 'time (s),tc.out.torque_cut [N*m],ground_speed [m/s]'
         if ($code -eq 0 -and $lines.Count -eq 52 -and $lines[0] -eq $want) {
-            Write-Host "ok   build/emit/drivetrain --settings 'base.settings, off.settings' : layered, left to right" -ForegroundColor Green
+            Write-Host "ok   build/emit/drivetrain --settings 'base.se-sim, off.se-sim' : layered, left to right" -ForegroundColor Green
             $script:pass++
         } else {
-            Write-Host ("FAIL build/emit/drivetrain --settings 'base.settings, off.settings' : exit $code, " +
+            Write-Host ("FAIL build/emit/drivetrain --settings 'base.se-sim, off.se-sim' : exit $code, " +
                         $lines.Count + " lines") -ForegroundColor Red
             if ($lines.Count) { Write-Host ("    header: " + $lines[0]) -ForegroundColor Yellow }
             $script:fail++
         }
 
         # --duration is shorthand for `sim.duration = ...;`: a one-second run at
-        # the .sim's 100 Hz in the file is 101 rows and the header. A length
+        # the sim's 100 Hz in the file is 101 rows and the header. A length
         # that is not a whole number of steps is refused before the run.
         & '.\build\release\bin\Drivetrain.exe' --duration 1s 2>&1 | Out-Null
         $code = $LASTEXITCODE
@@ -2929,7 +2984,7 @@ if (-not $cl) {
         $said = ((& '.\build\release\bin\Drivetrain.exe' --duration '1.0005 (s)' 2>&1 |
                   ForEach-Object { $_.ToString() }) -join "`n").Trim()
         $code2 = $LASTEXITCODE
-        $want = 'Drivetrain: --duration:1: sim.duration: not a whole number of base steps; the step is 0.001 s (section 13.3)'
+        $want = 'Drivetrain: --duration:1: sim.duration: not a whole number of base steps; the step is 0.001 s (section 13.1)'
         if ($code -eq 0 -and $lines.Count -eq 102 -and $code2 -eq 2 -and $said -eq $want) {
             Write-Host "ok   build/emit/drivetrain --duration 1s : the run is one second long" -ForegroundColor Green
             $script:pass++
@@ -2941,11 +2996,11 @@ if (-not $cl) {
             $script:fail++
         }
 
-        # The menu is a settings file: saved, loaded back, it lists the same.
+        # The menu is a sim file: saved, loaded back, it lists the same.
         $menu = ((& '.\build\release\bin\Drivetrain.exe' --list-signals) -join "`n") + "`n"
-        [IO.File]::WriteAllText((Join-Path (Get-Location) 'menu.settings'), $menu)
-        $again = ((& '.\build\release\bin\Drivetrain.exe' --settings menu.settings --list-signals) -join "`n") + "`n"
-        if ($menu -eq $again -and $menu -match '(?m)^    // whl\.drive_torque;' -and $menu -match '(?m)^    whl\.state\.omega;') {
+        [IO.File]::WriteAllText((Join-Path (Get-Location) 'menu.se-sim'), $menu)
+        $again = ((& '.\build\release\bin\Drivetrain.exe' --settings menu.se-sim --list-signals) -join "`n") + "`n"
+        if ($menu -eq $again -and $menu -match '(?m)^        // whl\.drive_torque;' -and $menu -match '(?m)^        whl\.state\.omega;') {
             Write-Host "ok   build/emit/drivetrain --list-signals : the menu loads back to itself" -ForegroundColor Green
             $script:pass++
         } else {
@@ -2961,12 +3016,12 @@ if (-not $cl) {
     if ($emitDirs.ContainsKey('ArrSt')) {
         Push-Location $emitDirs['ArrSt']
         $menu = ((& '.\build\release\bin\ArrSt.exe' --list-signals) -join "`n")
-        [IO.File]::WriteAllText((Join-Path (Get-Location) 'past.settings'), "record { state.h[5]; }`n")
-        $said = ((& '.\build\release\bin\ArrSt.exe' --settings past.settings 2>&1 |
+        [IO.File]::WriteAllText((Join-Path (Get-Location) 'past.se-sim'), "sim Past { record { state.h[5]; } }`n")
+        $said = ((& '.\build\release\bin\ArrSt.exe' --settings past.se-sim 2>&1 |
                   ForEach-Object { $_.ToString() }) -join "`n").Trim()
         $code = $LASTEXITCODE
         $want = 'ArrSt: state.h[5] is past the configured extent (3 elements)'
-        if ($menu -match '(?m)^    state\.x\[2\];' -and $menu -notmatch 'state\.x\[3\]' -and
+        if ($menu -match '(?m)^        state\.x\[2\];' -and $menu -notmatch 'state\.x\[3\]' -and
             $code -eq 2 -and $said -eq $want) {
             Write-Host "ok   build/emit/ArrSt : array channels by index, at the configured extent" -ForegroundColor Green
             $script:pass++
@@ -2979,7 +3034,7 @@ if (-not $cl) {
         Pop-Location
     }
 
-    # A record line may be a pattern (SPEC 13.5). RecWild's .sim takes the
+    # A record line may be a pattern (SPEC 13.5). RecWild.se-sim takes the
     # array states whole and then one element out again, so the columns are
     # the edits replayed at the extent configuration settles: three elements
     # by default, four once a setting moves `n`, and the removed one stays out
@@ -2995,8 +3050,8 @@ if (-not $cl) {
         $got3 = if (Test-Path 'recwild.csv') { (Get-Content 'recwild.csv' -TotalCount 1) } else { '' }
         & '.\build\release\bin\RecWild.exe' --set 'n = 4' 2>&1 | Out-Null
         $got4 = if (Test-Path 'recwild.csv') { (Get-Content 'recwild.csv' -TotalCount 1) } else { '' }
-        [IO.File]::WriteAllText((Join-Path (Get-Location) 'wild.settings'), "record { state.*[7]; }`n")
-        $said = ((& '.\build\release\bin\RecWild.exe' --settings wild.settings 2>&1 |
+        [IO.File]::WriteAllText((Join-Path (Get-Location) 'wild.se-sim'), "sim Wild { record { state.*[7]; } }`n")
+        $said = ((& '.\build\release\bin\RecWild.exe' --settings wild.se-sim 2>&1 |
                   ForEach-Object { $_.ToString() }) -join "`n").Trim()
         $wantSaid = 'RecWild: state.x[7] is past the configured extent (3 elements)'
         if ($got3 -eq $want3 -and $got4 -eq $want4 -and $said -eq $wantSaid) {
@@ -3451,7 +3506,7 @@ if (-not $cl) {
         }
     }
 
-    # SPEC 13.8 -- `hold` written in the .sim. Every column of the table changes
+    # SPEC 13.8 -- `hold` written in the sim. Every column of the table changes
     # over its one 40 ms gap: u and w.speed hold until the next row, n is an int
     # and holds anyway, and w.heading, which no line names, ramps.
     if ($emitDirs.ContainsKey('HoldIn')) {
@@ -3616,14 +3671,14 @@ if (-not $cl) {
         [IO.File]::WriteAllText((Join-Path $dtDir 'ramp.csv'),
             "time (s),axle_torque [N*m],ground_speed [km/h]`n0,0,0`n1,200,18`n1,300,18`n3,300,36`n")
         foreach ($n in 1, 2) {
-            [IO.File]::WriteAllText((Join-Path $dtDir "replay$n.settings"),
-                ("record {`n    clear;`n    file  = `"replay$n.csv`";`n    every = 1;`n" +
-                 "    axle_torque;`n    ground_speed;`n    whl.state.omega;`n    tc.out.torque_cut;`n}`n"))
+            [IO.File]::WriteAllText((Join-Path $dtDir "replay$n.se-sim"),
+                ("sim Replay {`nrecord {`n    clear;`n    file  = `"replay$n.csv`";`n    every = 1;`n" +
+                 "    axle_torque;`n    ground_speed;`n    whl.state.omega;`n    tc.out.torque_cut;`n}`n}`n"))
         }
         Push-Location $dtDir
-        $said1 = (& '.\build\release\bin\Drivetrain.exe' --inputs ramp.csv --settings replay1.settings 2>&1 | Out-String)
+        $said1 = (& '.\build\release\bin\Drivetrain.exe' --inputs ramp.csv --settings replay1.se-sim 2>&1 | Out-String)
         $code1 = $LASTEXITCODE
-        $said2 = (& '.\build\release\bin\Drivetrain.exe' --settings replay2.settings --inputs replay1.csv 2>&1 | Out-String)
+        $said2 = (& '.\build\release\bin\Drivetrain.exe' --settings replay2.se-sim --inputs replay1.csv 2>&1 | Out-String)
         $code2 = $LASTEXITCODE
         $a = @(); $b = @()
         if (Test-Path 'replay1.csv') { $a = @(Get-Content 'replay1.csv') }
@@ -3678,16 +3733,16 @@ if (-not $cl) {
     # tests/linux.sh runs the same two through evdev.
     if ($emitDirs.ContainsKey('userinput')) {
         $uiDir = $emitDirs['userinput']
-        [IO.File]::WriteAllText((Join-Path $uiDir 'nostick.settings'),
-            ("sim.duration = 2 (s);`ndriver.source = JOYSTICK;`ndriver.joystick.device = 15;`n" +
-             "record { file = `"nostick.csv`"; }`n"))
-        [IO.File]::WriteAllText((Join-Path $uiDir 'badkey.settings'),
-            "driver.steer_keys.neg = `"NOPE`";`n")
+        [IO.File]::WriteAllText((Join-Path $uiDir 'nostick.se-sim'),
+            ("sim NoStick {`nsim.duration = 2 (s);`ndriver.source = JOYSTICK;`ndriver.joystick.device = 15;`n" +
+             "record { file = `"nostick.csv`"; }`n}`n"))
+        [IO.File]::WriteAllText((Join-Path $uiDir 'badkey.se-sim'),
+            "sim BadKey { driver.steer_keys.neg = `"NOPE`"; }`n")
         Push-Location $uiDir
         Remove-Item 'nostick.csv' -ErrorAction SilentlyContinue
-        $said1 = (& '.\build\release\bin\Drive.exe' --settings nostick.settings 2>&1 | Out-String)
+        $said1 = (& '.\build\release\bin\Drive.exe' --settings nostick.se-sim 2>&1 | Out-String)
         $code1 = $LASTEXITCODE
-        $said2 = (& '.\build\release\bin\Drive.exe' --settings badkey.settings 2>&1 | Out-String)
+        $said2 = (& '.\build\release\bin\Drive.exe' --settings badkey.se-sim 2>&1 | Out-String)
         $code2 = $LASTEXITCODE
         $rows = @()
         if (Test-Path 'nostick.csv') { $rows = @(Import-Csv 'nostick.csv') }
@@ -3777,10 +3832,10 @@ if (-not $cl) {
             $said = (& '.\c_host.exe' $dll 2>&1 | Out-String)
             $ran = ($LASTEXITCODE -eq 0)
         }
-        # The same run from the C++ exe: the .sim's channels, inputs at zero.
-        [IO.File]::WriteAllText((Join-Path (Get-Location) 'c_ref.settings'),
-            "record { file = `"c_ref.csv`"; }`n")
-        & '.\build\release\bin\Drivetrain.exe' --settings c_ref.settings 2>&1 | Out-Null
+        # The same run from the C++ exe: the sim's channels, inputs at zero.
+        [IO.File]::WriteAllText((Join-Path (Get-Location) 'c_ref.se-sim'),
+            "sim CRef { record { file = `"c_ref.csv`"; } }`n")
+        & '.\build\release\bin\Drivetrain.exe' --settings c_ref.se-sim 2>&1 | Out-Null
         $same = $ran -and (Test-Path 'c_ref.csv') -and (Test-Path 'c_host.csv') -and
                 ((Get-FileHash 'c_ref.csv').Hash -eq (Get-FileHash 'c_host.csv').Hash)
         Pop-Location
@@ -3887,7 +3942,7 @@ if (-not $Update) {
             if (-not (Test-Path (Join-Path $cfOut 'build.sh'))) {
                 New-Item -ItemType Directory -Force $cfOut | Out-Null
                 & $sec --no-color --no-default-roots --quiet --emit -I 'tests/cppfail/lib' `
-                    -o ($cfOut.Replace('\', '/')) ("tests/cppfail/" + $cf.name + ".sim")
+                    -o ($cfOut.Replace('\', '/')) ("tests/cppfail/" + $cf.name + ".se-sim")
             }
         }
         # Paths relative to the checkout: the script cds there itself, so

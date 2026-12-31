@@ -1,20 +1,20 @@
 #pragma once
-// A simulation as the editor sees it: what its `.sim` and `.settings` files say, what the compiler
-// makes of them, and what a run gave. Plain structs, like graph.h.
+// A simulation as the editor sees it: what its `.se-sim` file and the ones it includes say, what
+// the compiler makes of them, and what a run gave. Plain structs, like graph.h.
 #include "graph.h"
 
-// One line that gives a value: `wash.grav.z = 9.81 (m/s^2);` in the settings file, or a binding of
-// the `.sim` file's root.
-struct SimValue { Str path, value; bool in_root, detach; int line; };
-struct SimPick  { Str path; bool remove, in_settings; };        // `path;` or `-path;` of a record body
+// One line that gives a value: `wash.grav.z = 9.81 (m/s^2);`. `file`: which of the view's files it
+// is in. `counts`: no other line for the same setting wins over it.
+struct SimValue { Str path, value; bool detach, counts; int file, line; };
+struct SimPick  { Str path; bool remove; int file; };           // `path;` or `-path;` of a record section
 struct SimView
 {
     bool  ok;
     Str   why;                      // or why it does not read
-    Str   name, root;               // of the simulation, and the node it runs
-    Str   step, solver, duration;   // as written
-    Str   settings;                 // the file name, as written; empty when it has none
-    Array<SimValue> values;
+    Str   name, root;               // of the simulation, and the node it runs; no root: a piece for others
+    Str   step, solver, duration;   // as written; no duration when no file gives one
+    Array<Str> files;               // the simulation, and then what it includes: each wins over those after it
+    Array<SimValue> values;         // in the order of the files
     Array<SimPick>  picks;
 };
 
@@ -45,7 +45,7 @@ struct SimCheck
     int   settable;                 // the settings that follow no other
     Array<SimChannel> channels;     // everything that can be recorded
     Array<Str> picked;              // the channels that are
-    int   shared_by;                // how many simulations use its settings file
+    Array<int> used_by;             // for each of the view's files, how many simulations it is part of
     u64   shape;                    // differs when the program would be another one
     u64   links;                    // or the way its settings hang together
     Str   orders;                   // every value of the run, for a program that is there already

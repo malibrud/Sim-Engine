@@ -1,12 +1,12 @@
-﻿=== tests/ok/full.sim ===
+﻿=== tests/ok/full.se-sim ===
 sim-file Full
-  root: tests.Vehicle
-    total_mass = 1800 (kg)
-    ctl_rate = 100.0
-  step: 0.5 (ms)
-  solver: rk4
-  duration: 10 (s)
-  settings: "sweep.settings"
+  include "sweep.se-sim"
+  sim.root = tests.Vehicle
+  sim.step = 0.5 (ms)
+  sim.solver = rk4
+  sim.duration = 10 (s)
+  total_mass = 1800 (kg)
+  ctl_rate = 100.0
   record
     file: "run.csv"
     every: 20

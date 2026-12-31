@@ -1,0 +1,5 @@
+sim WireBare {
+    sim.root     = wirebare.WireBare;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (s);
+}

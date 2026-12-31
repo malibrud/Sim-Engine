@@ -1,0 +1,47 @@
+// ─────────────────────────────────────────────────────────────────────────────
+//  Experiment configuration for the drivetrain example.  SPECIFICATION.md §13.
+//
+//  Kept separate from the model on purpose: one model gets run many ways, and
+//  if this lived in the node, swapping experiments would mean editing the model.
+//
+//  Paths are RELATIVE TO THE ROOT and do not name the root itself, so the
+//  200 Hz controller's discrete state is `tc.cut`, not `<root>.tc.cut`.
+// ─────────────────────────────────────────────────────────────────────────────
+
+sim Drivetrain {
+    // Everything in the rig's file, beneath the lines here.
+    include "rig.se-sim";
+
+    sim.root     = drivetrain.Corner;
+    sim.step     = 1 (ms);   // the global fixed base step
+    sim.solver   = rk4;      // global, not per-node
+    sim.duration = 5 (s);    // --duration on the command line wins over it
+    // Pacing is the host's (§9.4): `--realtime "10 (ms)"` runs 10 base steps
+    // flat out, then waits for the wall clock. Without it, the run is batch.
+
+    // The rig says 0.9. This file's own lines win over what it includes.
+    wheel_inertia = 0.95 (kg*m^2);
+
+    record {
+        file  = "drivetrain.csv";
+        every = 10;          // 100 Hz in the file, off a 1 kHz base step
+
+        // Internals are addressable directly — no pass-through outputs
+        // need to be invented just to observe a state.
+        whl.state.omega;
+        whl.out.ws.slip;
+        tc.state.cut;
+        tc.out.torque_cut;
+
+        // The engine's own real-time metrics land in the same table, which
+        // is what identifies WHICH manoeuvre blows the timing budget.
+        sim.utilization;
+        sim.overrun_pct;
+    }
+
+    log {
+        file  = "drivetrain.log";
+        level = info;
+        levels { tc = debug; }
+    }
+}

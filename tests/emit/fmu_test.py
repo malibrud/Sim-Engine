@@ -246,7 +246,7 @@ def _():
         b.step(i * 0.01, 0.01)
         a["x"], a["state.x"]
     check(a["x"] == b["x"] == b["state.x"], "read at every step, or once")
-    check(a.step(1.0, 5.0) == OK, "on past the .sim's duration")
+    check(a.step(1.0, 5.0) == OK, "on past the sim's duration")
     for i in (h, a, b):
         i.end()
 
@@ -372,7 +372,7 @@ def _():
             h[t] = "at %d" % i
         check(all(h[t] == "at %d" % i for t in texts) and h.step(i * 0.01, 0.01) == OK, "text")
     h.end()
-    # An array state is a variable for each element, and starts where the .sim has it.
+    # An array state is a variable for each element, and starts where the sim has it.
     names, rows = plain("ArrSt")
     h = Host("ArrSt").begin()
     n = 0

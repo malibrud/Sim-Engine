@@ -27,7 +27,6 @@ public:
 
     std::unique_ptr<ast::ModelFile> parse_model_file();
     std::unique_ptr<ast::SimFile> parse_sim_file();
-    std::unique_ptr<ast::SettingsFile> parse_settings_file();
 
 private:
     // ─── Token stream ────────────────────────────────────────────────────────
@@ -125,7 +124,8 @@ private:
     bool parse_test_row(ast::TestRow& out);
 
     // ─── Sim file ────────────────────────────────────────────────────────────
-    bool parse_sim_entry(ast::SimFile& out);
+    bool parse_sim_item(ast::SimFile& out);
+    bool parse_sim_line(ast::SimFile& out, Loc start, ast::Path path);
     // SE0268 (§13.5). `read`: an inputs file's name (§13.8), which takes no
     // placeholder at all.
     void file_name_check(const std::string& name, Loc at, bool read = false);

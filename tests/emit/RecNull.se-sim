@@ -1,0 +1,9 @@
+// §5.2 — a record type that fails to resolve, on both ends of a wire. Has an
+// `.expected`, so this case must FAIL. See lib/recnull/RecNull.se for why it
+// exists: it used to crash `sec` outright.
+sim RecNull {
+    sim.root     = recnull.RecNull;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 1 (ms);
+}

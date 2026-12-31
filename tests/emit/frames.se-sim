@@ -1,0 +1,12 @@
+// SE0265 — the lines real-time pacing used to need. Pacing is the host's now
+// (§9.4), so each is reported as removed, with where it went, rather than as
+// an unknown line with a did-you-mean.
+sim Frames {
+    sim.root     = frames.Frames;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (s);
+
+    sim.mode     = realtime;
+    sim.sync     = 10 (ms);
+    sim.window   = 1 (s);
+}

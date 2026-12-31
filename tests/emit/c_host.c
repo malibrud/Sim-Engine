@@ -210,7 +210,7 @@ int main(int argc, char** argv) {
           "set_text converts the unit");
     check(!p_se_set_text(s, "whl.radius", "3 (kg)", 0), "a wrong unit is refused");
     check(has(p_se_error(s), "whl.radius: incompatible units"), "and se_error says why");
-    /* Section 13.3: whl.inertia follows wheel_inertia (drivetrain.settings
+    /* Section 13.3: whl.inertia follows wheel_inertia (rig.se-sim
        detached it at generation, and it stays linked in the binary). */
     {
         int n = p_se_setting_count(s), inertia = -1, radius = -1, i;
@@ -239,7 +239,7 @@ int main(int argc, char** argv) {
         for (i = 0; i < n; ++i)
             if (same(p_se_channel_path(s, i), "whl.state.omega")) omega = i;
         check(omega >= 0 && p_se_channel_selected(s, omega) && same(p_se_channel_unit(s, omega), "rad/s"),
-              "the channel list, with the .sim's selection");
+              "the channel list, with the sim's selection");
     }
     check(has(p_se_dump_settings(s), "whl.radius    = 0.315 (m);"), "the dump");
     check(has(p_se_list_signals(s), "record {"), "the menu");
@@ -261,7 +261,7 @@ int main(int argc, char** argv) {
     /* ---- 5. a whole run ------------------------------------------------ */
     check(p_se_record_file(s, "c_host.csv") && same(p_se_get_record_file(s), "c_host.csv"),
           "the table's file");
-    check(p_se_get_record_every(s) == 10, "every 10th tick, as the .sim says");
+    check(p_se_get_record_every(s) == 10, "every 10th tick, as the sim says");
     check(p_se_log_file(s, "") && same(p_se_get_log_file(s), ""), "no log file: all to the console");
     p_se_log_capture(s, 1);
     {
@@ -326,18 +326,18 @@ int main(int argc, char** argv) {
         check(p_se_inputs_file(t, "drive.csv") && same(p_se_get_inputs_file(t), "drive.csv"),
               "an inputs file, named and read back");
         check(p_se_inputs_hold(t, "axle_torque"), "an input held between its rows");
-        check(has(p_se_dump_settings(t), "inputs {\n    clear;\n    file = \"drive.csv\";\n"
-                                         "    hold axle_torque;\n}"), "both dumped");
+        check(has(p_se_dump_settings(t), "    inputs {\n        clear;\n        file = \"drive.csv\";\n"
+                                         "        hold axle_torque;\n    }"), "both dumped");
         check(!p_se_inputs_hold(t, "axle_torq") && has(p_se_error(t), "not a root input"),
               "a name that is not an input is refused");
         check(!p_se_inputs_hold(t, NULL), "and so is none at all");
         p_se_inputs_clear(t);
-        check(has(p_se_dump_settings(t), "inputs {\n    clear;\n    file = \"drive.csv\";\n}"),
+        check(has(p_se_dump_settings(t), "    inputs {\n        clear;\n        file = \"drive.csv\";\n    }"),
               "clearing ends the hold and keeps the file");
         check(!p_se_inputs_file(t, "drive-{time}.csv"), "{time} in its name is refused");
         check(has(p_se_error(t), "`{time}` names a file the run writes"), "and se_error says why");
-        check(!p_se_load_settings_file(t, "no_such.settings"), "an unreadable settings file is refused");
-        check(has(p_se_error(t), "cannot read no_such.settings"), "and se_error says so");
+        check(!p_se_load_settings_file(t, "no_such.se-sim"), "an unreadable sim file is refused");
+        check(has(p_se_error(t), "cannot read no_such.se-sim"), "and se_error says so");
         check(!p_se_load_settings(t, "", "after"), "the refusal stands");
         p_se_destroy(t);
     }

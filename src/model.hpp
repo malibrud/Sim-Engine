@@ -16,6 +16,7 @@
 #ifndef SE_MODEL_HPP
 #define SE_MODEL_HPP
 
+#include <limits>
 #include <map>
 #include <set>
 #include <memory>
@@ -653,7 +654,7 @@ struct RecordConfig {
     struct Column {
         std::size_t row = 0;
         std::size_t index = 0;
-        std::string written;           // the path as the .sim wrote it
+        std::string written;           // the path as the sim wrote it
         bool all = false;              // every element; `index` unused
         bool remove = false;           // an edit that takes the channel out
     };
@@ -661,7 +662,7 @@ struct RecordConfig {
 };
 
 // §13.5, §14.1 — one channel the compiled model can record: every path the
-// .sim could name, resolved once here so the runtime only looks it up.
+// sim could name, resolved once here so the runtime only looks it up.
 struct Channel {
     std::string path;                  // canonical; an array state without its index
     RecordedSignal sig;                // how to read it; an array's reads element `i`
@@ -731,7 +732,7 @@ struct Model {
     std::vector<RootOutput> root_outputs;
 
     double step = 1e-3;                // seconds
-    double duration = 0.0;             // seconds
+    double duration = std::numeric_limits<double>::infinity();   // seconds; no end if not given
     std::string solver = "rk4";
 
     RecordConfig record;

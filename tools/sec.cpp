@@ -3,14 +3,14 @@
 //
 //  Implements all six stages of SPECIFICATION.md §1.3. `--parse` stops after
 //  stage 2 and takes any file kind; `--emit` runs the whole pipeline over one
-//  `.sim` file and writes the public header, the implementation, an example
+//  `.se-sim` file and writes the public header, the implementation, an example
 //  host, the unit manifest and the reference build scripts.
 //
 //  Usage:
 //      sec [options] <file>...
 //
 //      --parse            parse and report diagnostics (default)
-//      --emit             compile a .sim file and write the generated model
+//      --emit             compile a .se-sim file and write the generated model
 //      --test             write a test program for each node's `tests` section
 //                         (§6.13), one subdirectory of -o per tested node
 //      --doc              write a Markdown reference for the given roots or
@@ -40,7 +40,7 @@
 //                         html (<stem>.topology.html, interactive) and
 //                         mermaid (<stem>.topology.md); default both
 //      --no-topology      write neither
-//      --kind=<k>         force model | sim | settings, ignoring the extension
+//      --kind=<k>         force model | sim, ignoring the extension
 //      --max-errors=<n>   diagnostic cap (default 20; 0 means no cap)
 //      --no-color         plain output
 //      -h, --help
@@ -100,14 +100,14 @@ namespace {
 
 namespace fs = std::filesystem;
 
-enum class Kind { Model, Sim, Settings };
+enum class Kind { Model, Sim };
 enum class Mode { Parse, Emit, Test, Doc, DumpAst, DumpTokens, Freeze, Unfreeze };
 
 void usage(std::ostream& o) {
     o << "sec — sim-engine compiler\n\n"
          "usage: sec [options] <file>...\n\n"
          "  --parse            parse and report diagnostics (default)\n"
-         "  --emit             compile a .sim file and write the generated model\n"
+         "  --emit             compile a .se-sim file and write the generated model\n"
          "  --test             write a test program per node `tests` section\n"
          "  --doc              write a Markdown reference for the given roots\n"
          "                     or .se files into -o: index.md + one page per\n"
@@ -131,7 +131,7 @@ void usage(std::ostream& o) {
          "  --topology=<list>  html,mermaid (default both): write\n"
          "                     <stem>.topology.html and/or <stem>.topology.md\n"
          "  --no-topology      write neither\n"
-         "  --kind=<k>         force model | sim | settings\n"
+         "  --kind=<k>         force model | sim\n"
          "  --max-errors=<n>   diagnostic cap (default 20, 0 = no cap)\n"
          "  --no-color         plain output\n"
          "  -h, --help         this text\n";
@@ -142,7 +142,7 @@ std::string dir_of(const std::string& path) {
     return slash == std::string::npos ? std::string(".") : path.substr(0, slash);
 }
 
-// Stages 3-6 over one `.sim` file. Each stage runs only if the one before it
+// Stages 3-6 over one `.se-sim` file. Each stage runs only if the one before it
 // produced no errors: there is no value in scheduling a model whose wires did
 // not resolve, and a cascade of derived nonsense buries the real diagnostic.
 int compile(const std::string& path, se::Diagnostics& diag,
@@ -179,12 +179,8 @@ bool kind_from_path(const std::string& path, Kind& out) {
         out = Kind::Model;
         return true;
     }
-    if (ends_with(path, ".sim")) {
+    if (ends_with(path, ".se-sim")) {
         out = Kind::Sim;
-        return true;
-    }
-    if (ends_with(path, ".settings")) {
-        out = Kind::Settings;
         return true;
     }
     return false;
@@ -455,7 +451,6 @@ int main(int argc, char** argv) {
             const std::string k = a.substr(7);
             if (k == "model") forced = Kind::Model;
             else if (k == "sim") forced = Kind::Sim;
-            else if (k == "settings") forced = Kind::Settings;
             else {
                 std::cerr << "sec: unknown kind `" << k << "`\n";
                 return 2;
@@ -508,7 +503,7 @@ int main(int argc, char** argv) {
 
     if (mode == Mode::Emit) {
         if (files.size() != 1) {
-            std::cerr << "sec: --emit takes exactly one .sim file\n";
+            std::cerr << "sec: --emit takes exactly one .se-sim file\n";
             return 2;
         }
         const int rc = compile(files.front(), diag, roots, emit_opt);
@@ -543,7 +538,7 @@ int main(int argc, char** argv) {
             kind = forced;
         } else if (!kind_from_path(path, kind)) {
             std::cerr << "sec: cannot tell the kind of `" << path
-                      << "` from its extension; pass --kind=model|sim|settings\n";
+                      << "` from its extension; pass --kind=model|sim\n";
             ++driver_failures;
             continue;
         }
@@ -574,14 +569,6 @@ int main(int argc, char** argv) {
             }
             case Kind::Sim: {
                 auto file = parser.parse_sim_file();
-                if (mode == Mode::DumpAst) {
-                    std::cout << "=== " << path << " ===\n";
-                    se::dump(std::cout, *file);
-                }
-                break;
-            }
-            case Kind::Settings: {
-                auto file = parser.parse_settings_file();
                 if (mode == Mode::DumpAst) {
                     std::cout << "=== " << path << " ===\n";
                     se::dump(std::cout, *file);

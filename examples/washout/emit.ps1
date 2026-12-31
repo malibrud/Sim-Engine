@@ -8,14 +8,14 @@
 #      powershell -File examples\washout\emit.ps1              emit PulseX
 #      powershell -File examples\washout\emit.ps1 -Run         emit, build, run
 #      powershell -File examples\washout\emit.ps1 -Run -NoOpen do not open the CSV
-#      powershell -File examples\washout\emit.ps1 -Sim Washout.sim
+#      powershell -File examples\washout\emit.ps1 -Sim Washout.se-sim
 #      powershell -File examples\washout\emit.ps1 -Out build\mine -Run
 #
 #  -Run opens the recorded CSV in whatever program this machine opens a .csv
 #  with, exactly as double-clicking it would; -NoOpen suppresses that.
 #
-#  PulseX.sim is the default because it is the one that DRIVES the channel: a
-#  rectangular pulse into X, recorded at 100 Hz. Washout.sim roots the same
+#  PulseX.se-sim is the default because it is the one that DRIVES the channel: a
+#  rectangular pulse into X, recorded at 100 Hz. Washout.se-sim roots the same
 #  node with nothing wired to its inputs, for a host to drive across the
 #  boundary, so it emits but has nothing to record.
 #
@@ -25,7 +25,7 @@
 #  ASCII only: Windows PowerShell 5.1 reads a BOM-less .ps1 as cp1252.
 # -----------------------------------------------------------------------------
 param(
-    [string]$Sim = 'PulseX.sim',
+    [string]$Sim = 'PulseX.se-sim',
     [string]$Out = 'build\washout',
     [switch]$Build,
     [switch]$Run,
@@ -47,11 +47,11 @@ try {
     # Accept a bare name, a name with the extension, or a path.
     $simPath = $Sim
     if (-not (Test-Path $simPath)) { $simPath = Join-Path $here $Sim }
-    if (-not (Test-Path $simPath)) { $simPath = Join-Path $here ($Sim + '.sim') }
+    if (-not (Test-Path $simPath)) { $simPath = Join-Path $here ($Sim + '.se-sim') }
     if (-not (Test-Path $simPath)) {
         Write-Host "emit: no such sim file: $Sim" -ForegroundColor Red
         Write-Host ("emit: this example has " +
-                    ((Get-ChildItem -Path $here -Filter '*.sim' | ForEach-Object { $_.Name }) -join ', '))
+                    ((Get-ChildItem -Path $here -Filter '*.se-sim' | ForEach-Object { $_.Name }) -join ', '))
         exit 2
     }
     $simRel = (Resolve-Path $simPath).Path.Substring($root.Length + 1).Replace('\', '/')

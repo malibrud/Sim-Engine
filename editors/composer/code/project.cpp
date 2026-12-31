@@ -1,6 +1,6 @@
 #pragma once
 // New project: one page over the drawing that asks for a name, a folder and libraries, and writes a
-// folder with a model, a simulation, its settings and `se.roots`. Part of app.cpp.
+// folder with a model, a simulation and `se.roots`. Part of app.cpp.
 
 static std::string tidy_dir( const char *typed )
 {
@@ -108,8 +108,7 @@ static std::vector<ProjectFile> project_files( const std::string& dir, const std
     }
     return {
         { package + "/" + name + ".se", model },
-        { name + ".sim", "sim " + name + " {\n    root: " + package + "." + name + ";\n\n    step:     1 (ms);\n    solver:   rk4;\n    duration: 10 (s);\n\n    settings: \"" + name + ".settings\";\n\n    record: {\n" + record + "    }\n}\n" },
-        { name + ".settings", "// Values for a run of " + name + ", in place of the model's own.\n" },
+        { name + ".se-sim", "sim " + name + " {\n    sim.root     = " + package + "." + name + ";\n    sim.step     = 1 (ms);\n    sim.solver   = rk4;\n    sim.duration = 10 (s);\n\n    record {\n" + record + "    }\n}\n" },
         { "se.roots", roots },
     };
 }

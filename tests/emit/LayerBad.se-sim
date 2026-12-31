@@ -1,0 +1,15 @@
+// SE0267: a length that is not a whole number of steps, given by an included
+// file. SE0304: a channel path that names nothing is an error even where it
+// would only be removed. §13.1, §13.5
+sim LayerBad {
+    include "shared/layerbad.se-sim";
+
+    sim.root     = decay.Decay;
+    sim.step     = 1 (ms);
+
+    k = 2.0;
+
+    record {
+        x;
+    }
+}

@@ -1,7 +1,0 @@
-// What a cycle keeps apart: `Hz` and `1/s`, and a 2 pi written out on top of the unit's own.
-sim CycBad {
-    root: cycbad.CycBad {};
-
-    step:     1 (ms);
-    duration: 1 (ms);
-}

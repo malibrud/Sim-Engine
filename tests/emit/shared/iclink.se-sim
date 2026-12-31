@@ -1,0 +1,5 @@
+// A linked initial value, cut at generation: it stays put when `start` moves,
+// and the binary still knows it is linked (§13.3).
+sim IclinkValues {
+    detach right.z = 9 (m);
+}

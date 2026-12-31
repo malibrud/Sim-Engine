@@ -1616,12 +1616,16 @@ void Emitter::sim_members() {
     o_ << "    std::string se_rerun_error_;  // a second init() on this Sim, refused\n";
     o_ << "\n    double        se_time_ = 0.0;\n";
     o_ << "    std::uint64_t se_tick_ = 0;\n";
-    o_ << "    double        se_duration_ = " << dbl(m_.duration) << ";   // s, sim.duration (§13.3)\n";
-    o_ << "    std::uint64_t se_end_tick_ = " << tick_count() << ";   // the last tick it allows\n";
+    o_ << "    double        se_duration_ = "
+       << (std::isfinite(m_.duration) ? dbl(m_.duration) : "std::numeric_limits<double>::infinity()")
+       << ";   // s, sim.duration (§13.1)\n";
+    o_ << "    std::uint64_t se_end_tick_ = "
+       << (std::isfinite(m_.duration) ? std::to_string(tick_count()) : "se_rt::no_end")
+       << ";   // the last tick it allows\n";
     o_ << "    std::size_t   se_inited_ = 0;\n";
     o_ << "    bool          se_done_ = false;\n";
     o_ << "\n    // §13.3 — the run's own configuration: what is recorded, where and how\n";
-    o_ << "    // often, and the log. The .sim's entries, edited by every source loaded.\n";
+    o_ << "    // often, and the log. The sim's entries, edited by every source loaded.\n";
     o_ << "    se_rt::RunConfig    se_config_ = default_config();\n";
     o_ << "    se_rt::Recorder     se_rec_;\n";
     o_ << "    std::vector<double> se_row_;          // one row's values, reused every row\n";
@@ -1678,11 +1682,11 @@ void Emitter::sim_members() {
     o_ << "    std::string accept_settings();\n";
     o_ << "    void publish_settings();\n";
     o_ << "    void publish_outputs();\n";
-    o_ << "\n    // §14.1 — a settings source, in and out. setting_rows() describes every\n";
-    o_ << "    // path a source may bind; assign() and value_of() move one row's value.\n";
+    o_ << "\n    // §14.1 — a sim, in and out. setting_rows() describes every\n";
+    o_ << "    // path a line may set; assign() and value_of() move one row's value.\n";
     o_ << "    static const se_rt::SettingRow* setting_rows(std::size_t& count);\n";
     o_ << "    bool        load_settings(const char* text, const char* origin,\n";
-    o_ << "                              const std::string& base = std::string());\n";
+    o_ << "                              const char* file = nullptr);\n";
     o_ << "    bool        load_settings_file(const char* path);\n";
     o_ << "    const char* dump_settings();\n";
     o_ << "    std::string settle();\n";
@@ -1862,11 +1866,11 @@ void Emitter::sim_resolve_settings() {
 
     o_ << "}\n";
 
-    // §13.3 — the sim file or a settings source `sec` saw detached these. The
+    // §13.3 — the sim file or another file `sec` saw detached these. The
     // link above stays, so the binary still knows each is linked and a later
     // override needs `detach` as this one did; the pin keeps it from running.
     if (!any_preset()) return;
-    o_ << "\n// Detached by the sim file or a settings source at generation (§13.3): the\n";
+    o_ << "\n// Detached by the sim at generation (§13.3): the\n";
     o_ << "// link stays in resolve_settings(), and the pin keeps this value instead.\n";
     o_ << "void Sim::Impl::detach_at_generation() {\n";
     std::size_t wl = 0, wp = 0, wr = 0;
@@ -2465,7 +2469,7 @@ std::string channel_label(const RecordedSignal& s) {
 // §13.5, §14.1 — the channels, and the run's own configuration. Recording is
 // quantitative: an aligned numeric table whose header carries units, because
 // the values themselves no longer do. What it holds is a run-time choice: the
-// .sim's `record:` is only where a run starts.
+// sim's `record` is only where a run starts.
 void Emitter::sim_record() {
     // ── the table ────────────────────────────────────────────────────────────
     o_ << "\n// §13.5 — every channel this model can record, in tree order, with the\n";
@@ -2506,7 +2510,7 @@ void Emitter::sim_record() {
     o_ << "    std::size_t n_in = 0;\n";
     o_ << "    const se_rt::SettingRow* inputs = input_rows(n_in);\n";
     o_ << "    return {rows, n, channels, sizeof channels / sizeof channels[0], aliases, n_aliases,\n";
-    o_ << "            step_seconds, inputs, n_in};\n";
+    o_ << "            step_seconds, " << quote(m_.root->fq) << ", " << quote(m_.solver) << ", inputs, n_in};\n";
     o_ << "}\n";
 
     // ── one channel's value ──────────────────────────────────────────────────
@@ -2584,7 +2588,7 @@ void Emitter::sim_record() {
     }
 
     // ── where a run starts ───────────────────────────────────────────────────
-    o_ << "\n// §13.3 — the .sim's `record:`, `log:` and `inputs:`, as rows of the table\n";
+    o_ << "\n// §13.3 — the sim's `record`, `log` and `inputs` sections, as rows of the table\n";
     o_ << "// above.\n";
     o_ << "se_rt::RunConfig Sim::Impl::default_config() {\n";
     o_ << "    se_rt::RunConfig c;\n";
@@ -3036,7 +3040,7 @@ void Emitter::sim_run() {
     o_ << "}\n";
 
     // ── start ────────────────────────────────────────────────────────────────
-    o_ << "\n// Sim::init(): the run configuration from the .sim, the host's settings,\n";
+    o_ << "\n// Sim::init(): the run configuration from the sim, the host's settings,\n";
     o_ << "// everything derived from them (§6.2b), then every node's init().\n";
     o_ << "bool Sim::Impl::start() {\n";
     o_ << "    // A Sim runs once. A second run on the same object would start from\n";
@@ -3076,7 +3080,7 @@ void Emitter::sim_run() {
     o_ << "}\n";
 
     // ── the log, as configuration left it ────────────────────────────────────
-    o_ << "\n// Logging (§13.7): the .sim's `log:`, as every source loaded has edited it.\n";
+    o_ << "\n// Logging (§13.7): the sim's `log`, as every source loaded has edited it.\n";
     o_ << "// The file opens here, when the run starts, so a host that gives two copies\n";
     o_ << "// of one model a file each gets two logs.\n";
     o_ << "void Sim::Impl::configure_run() {\n";
@@ -3644,17 +3648,22 @@ void Emitter::sim_settings_source() {
     const char* settle = m_.dynamic_states ? "configure();" : "resolve_settings();";
 
     // ── load ─────────────────────────────────────────────────────────────────
-    o_ << "\n// §14.1 — a settings source, all of it or none of it. Every binding is\n";
-    o_ << "// checked before any is applied; a refusal stands, and init() will not run.\n";
+    o_ << "\n// §14.1 — a sim's lines, all of them or none. Every one is checked before\n";
+    o_ << "// any is applied; a refusal stands, and init() will not run. `file`: the\n";
+    o_ << "// file the text is, beside which its includes and inputs are found.\n";
     o_ << "bool Sim::Impl::load_settings(const char* text, const char* origin,\n";
-    o_ << "                              const std::string& base) {\n";
+    o_ << "                              const char* file) {\n";
     o_ << "    if (se_started_) {\n";
     o_ << "        se_load_error_ = \"settings cannot be loaded after init(): configuration \"\n";
     o_ << "                         \"is over (§6.2b)\";\n";
     o_ << "        return false;\n";
     o_ << "    }\n";
     o_ << "    if (!se_load_error_.empty()) return false;   // an earlier refusal stands\n";
-    o_ << "    se_rt::SourceReader reader(text, origin, true, base);\n";
+    o_ << "    se_rt::SourceFiles files;\n";
+    o_ << "    if (file) files.reading.push_back(se_rt::file_key(file));\n";
+    o_ << "    files.read = files.reading;\n";
+    o_ << "    se_rt::SourceReader reader(text, origin, true, file ? se_rt::dir_part(file) : \"\",\n";
+    o_ << "                               file ? &files : nullptr);\n";
     o_ << "    std::vector<se_rt::Assignment> got;\n";
     o_ << "    std::vector<se_rt::RunEdit> edits;\n";
     o_ << "    if (!reader.check(tables(), got, edits)) {\n";
@@ -3672,23 +3681,16 @@ void Emitter::sim_settings_source() {
     o_ << "}\n";
 
     // ── load a file ──────────────────────────────────────────────────────────
-    o_ << "\n// §14.1 — a settings file, read and loaded as load_settings() loads text.\n";
-    o_ << "// A relative inputs file in it is found beside it (§13.8).\n";
+    o_ << "\n// §14.1 — a sim file, read and loaded as load_settings() loads text.\n";
     o_ << "bool Sim::Impl::load_settings_file(const char* path) {\n";
     o_ << "    const std::string p = path ? path : \"\";\n";
     o_ << "    if (se_started_ || !se_load_error_.empty()) return load_settings(\"\", p.c_str());\n";
     o_ << "    std::string text;\n";
-    o_ << "    std::FILE* f = p.empty() ? nullptr : std::fopen(p.c_str(), \"rb\");\n";
-    o_ << "    if (!f) {\n";
+    o_ << "    if (!se_rt::read_file(p, text)) {\n";
     o_ << "        se_load_error_ = \"cannot read \" + (p.empty() ? std::string(\"a file with no name\") : p);\n";
     o_ << "        return false;\n";
     o_ << "    }\n";
-    o_ << "    char buf[65536];\n";
-    o_ << "    for (std::size_t got; (got = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, got);\n";
-    o_ << "    std::fclose(f);\n";
-    o_ << "    const std::size_t slash = p.find_last_of(\"/\\\\\");\n";
-    o_ << "    return load_settings(text.c_str(), p.c_str(),\n";
-    o_ << "                         slash == std::string::npos ? std::string() : p.substr(0, slash + 1));\n";
+    o_ << "    return load_settings(text.c_str(), p.c_str(), p.c_str());\n";
     o_ << "}\n";
 
     // ── settle ───────────────────────────────────────────────────────────────
@@ -3702,7 +3704,7 @@ void Emitter::sim_settings_source() {
 
     // ── dump ─────────────────────────────────────────────────────────────────
     o_ << "\n// §14.1 — the recipe for the run: every setting and initial condition,\n";
-    o_ << "// the recording and the log, as a §14 source that load_settings() reads\n";
+    o_ << "// the recording and the log, as a sim that load_settings() and `sec` read\n";
     o_ << "// back. Before init() it first takes the host's pending edits, so the\n";
     o_ << "// dump is what init() would run with.\n";
     o_ << "const char* Sim::Impl::dump_settings() {\n";
@@ -3719,9 +3721,16 @@ void Emitter::sim_settings_source() {
     o_ << "        values[r] = value_of(r);\n";
     o_ << "        texts[r] = text_of(r);\n";
     o_ << "    }\n";
-    o_ << "    se_dump_ = se_rt::dump_source(" << quote(m_.name)
-       << ", rows, n, values.data(), se_ic_elements_, texts.data(), se_pin_.data()) +\n"
-          "               se_rt::dump_run(se_config_);\n";
+    o_ << "    se_dump_ = se_rt::sim_text(\n";
+    o_ << "        " << quote(m_.name) << ",\n";
+    o_ << "        \"// " << m_.name << ": how the run is configured (section 14.1). Every setting and initial\\n\"\n";
+    o_ << "        \"// condition, then the recording, the log and the inputs.\\n\",\n";
+    o_ << "        \"sim.root     = " << m_.root->fq << ";\\n\"\n";
+    o_ << "        \"sim.step     = " << dbl(m_.step) << " (s);\\n\"\n";
+    o_ << "        \"sim.solver   = " << m_.solver << ";\\n\" +\n";
+    o_ << "            se_rt::dump_source(rows, n, values.data(), se_ic_elements_, texts.data(),\n";
+    o_ << "                               se_pin_.data()) +\n";
+    o_ << "            se_rt::dump_run(se_config_));\n";
     o_ << "    return se_dump_.c_str();\n";
     o_ << "}\n";
 
@@ -3951,7 +3960,8 @@ void Emitter::sim_facade() {
     o_ << "const Sim::Outputs& Sim::outputs() const    { return impl_->se_outputs_; }\n";
     o_ << "bool                Sim::done() const       { return impl_->done(); }\n";
     o_ << "std::uint64_t       Sim::tick_index() const { return impl_->tick_index(); }\n";
-    o_ << "std::uint64_t       Sim::tick_count() const { return impl_->se_end_tick_; }\n";
+    o_ << "std::uint64_t       Sim::tick_count() const {\n";
+    o_ << "    return impl_->se_end_tick_;\n}\n";
     o_ << "std::vector<Sim::SettingInfo> Sim::settings_list() { return impl_->settings_list(); }\n";
     o_ << "double        Sim::get(const char* path) const { return impl_->get(path); }\n";
     o_ << "const char*   Sim::get_text(const char* path) const { return impl_->get_text(path); }\n";
@@ -4112,7 +4122,7 @@ std::string Emitter::cpp_ns() const {
 }
 
 std::uint64_t Emitter::tick_count() const {
-    const double steps = m_.step > 0.0 ? m_.duration / m_.step : 0.0;
+    const double steps = m_.step > 0.0 && std::isfinite(m_.duration) ? m_.duration / m_.step : 0.0;
     return static_cast<std::uint64_t>(steps + 0.5);
 }
 
@@ -4123,7 +4133,7 @@ std::vector<std::size_t> Emitter::root_settings() const {
     return r;
 }
 
-// A root setting's default, as the .sim file left it: a scalar is its value, and
+// A root setting's default, as the sim file left it: a scalar is its value, and
 // a record is a brace list of its leaves in field order (§6.2c).
 std::string Emitter::root_setting_default(const std::string& decl, const Type& t) const {
     if (!t.is_record) {
@@ -4200,7 +4210,7 @@ void Emitter::public_class() {
     o_ << "public:\n";
     o_ << "    // ---- the root node, " << m_.root->fq << " " << std::string(
                   m_.root->fq.size() < 52 ? 52 - m_.root->fq.size() : 1, '-') << "\n";
-    o_ << "    //  Its settings, at the values " << m_.name << ".sim gives them.\n";
+    o_ << "    //  Its settings, at the values " << m_.name << ".se-sim gives them.\n";
     emit_rows("Settings", settings, "the root declares no settings");
     o_ << "    //  Its inputs. The host writes these before every tick().\n";
     emit_rows("Inputs", inputs, "the root declares no inputs");
@@ -4248,10 +4258,9 @@ void Emitter::public_class() {
     o_ << "        std::string text;\n";
     o_ << "    };\n";
     o_ << "\n";
-    const std::string step = dbl(m_.step) + ";", ticks = std::to_string(tick_count()) + ";";
+    const std::string step = dbl(m_.step) + ";";
     o_ << "    //  One tick. Fixed: every rate in the model is a count of it.\n";
     o_ << "    static constexpr double step_seconds = " << step << "   // s\n";
-    (void)ticks;
     o_ << "\n";
 
     o_ << "    Sim();\n";
@@ -4261,18 +4270,18 @@ void Emitter::public_class() {
 
     o_ << "    // ---- 1. configure: before init() " << std::string(40, '-') << "\n";
     o_ << "    Settings& settings();\n";
-    o_ << "    //  A §14 settings source, as text: `front.left.mass = 340 (kg);`. It may\n";
+    o_ << "    //  Lines of a sim (§14.1), as text: `front.left.mass = 340 (kg);`. It may\n";
     o_ << "    //  reach any setting or initial condition, not only the root's, and a\n";
     o_ << "    //  value's unit is checked and converted. All or nothing: false if any\n";
     o_ << "    //  line was refused, and error() says which and why. A refusal stands,\n";
     o_ << "    //  so init() will not run.\n";
     o_ << "    bool        load_settings(const char* text, const char* origin = \"settings\");\n";
-    o_ << "    //  The same, read from a file. A relative inputs file it names is found\n";
-    o_ << "    //  beside it (§13.8).\n";
+    o_ << "    //  The same, from a .se-sim file. What it includes, and a relative inputs\n";
+    o_ << "    //  file, are found beside it. It may not name another root, step or solver.\n";
     o_ << "    bool        load_settings_file(const char* path);\n";
-    o_ << "    //  The recipe for the run as a §14 source: every setting and initial\n";
+    o_ << "    //  The recipe for the run as a whole sim: every setting and initial\n";
     o_ << "    //  condition, the recording, the log and the inputs file.\n";
-    o_ << "    //  load_settings() reads it back.\n";
+    o_ << "    //  load_settings() and sec read it back.\n";
     o_ << "    //  Valid until the next call.\n";
     o_ << "    const char* dump_settings();\n";
     o_ << "    //  Every channel as a `record` section, the unselected ones commented\n";
@@ -4340,7 +4349,8 @@ void Emitter::public_class() {
     o_ << "    const Outputs& outputs() const;\n";
     o_ << "    bool           done() const;         // the run is over: tick_count(), or stopped\n";
     o_ << "    std::uint64_t  tick_count() const;   // the run's length in ticks: sim.duration,\n";
-    o_ << "                                         // or where an inputs file ends\n";
+    o_ << "                                         // or where an inputs file ends;\n";
+    o_ << "                                         // UINT64_MAX when it has no end\n";
     o_ << "    double         time() const;         // s, the instant the next tick() samples\n";
     o_ << "    std::uint64_t  tick_index() const;   // the next tick(); time() / step_seconds\n";
     o_ << "    //  running, completed, stopped, aborted or error (§10.3). A run that\n";
@@ -4397,14 +4407,15 @@ std::string Emitter::public_hpp() {
     const std::string ns = cpp_ns();
     const std::string sim_t = (ns.empty() ? "" : ns + "::") + "Sim";
     o_ << "// " << std::string(76, '-') << "\n";
-    o_ << "//  " << hdr_ << " — GENERATED by sec from " << m_.name << ".sim. DO NOT EDIT.\n";
+    o_ << "//  " << hdr_ << " — GENERATED by sec from " << m_.name << ".se-sim. DO NOT EDIT.\n";
     o_ << "//\n";
     o_ << "//  The public interface of the " << m_.name << " simulation.\n";
     o_ << "//      root:      " << m_.root->fq << "\n";
     char hz[32] = "";
     if (m_.step > 0.0) std::snprintf(hz, sizeof hz, " (%g Hz)", 1.0 / m_.step);
-    o_ << "//      base step: " << dbl(m_.step) << " s" << hz << ", " << tick_count()
-       << " ticks per run\n";
+    o_ << "//      base step: " << dbl(m_.step) << " s" << hz << ", "
+       << (std::isfinite(m_.duration) ? std::to_string(tick_count()) + " ticks per run" : "no set length")
+       << "\n";
     o_ << "//\n";
     o_ << "//  A host does four things, in this order (main.cpp is a complete one):\n";
     o_ << "//\n";
@@ -4568,7 +4579,8 @@ std::string Emitter::cpp_guide(const std::string& body) const {
     char hz[32] = "";
     if (m_.step > 0.0) std::snprintf(hz, sizeof hz, " (%g Hz)", 1.0 / m_.step);
     blocks.push_back({"Sim::tick()     -> tick(), every " + dbl(m_.step) + " s" + hz + ", " +
-                          std::to_string(tick_count()) + " ticks per run",
+                          (std::isfinite(m_.duration) ? std::to_string(tick_count()) + " ticks per run"
+                                             : "with no set length"),
                       tick});
 
     std::vector<Step> fin;
@@ -4712,7 +4724,7 @@ std::string Emitter::cpp_guide(const std::string& body) const {
 
 std::string Emitter::impl_cpp() {
     o_ << "// " << std::string(76, '-') << "\n";
-    o_ << "//  " << gen_ << " — GENERATED by sec from " << m_.name << ".sim. DO NOT EDIT.\n";
+    o_ << "//  " << gen_ << " — GENERATED by sec from " << m_.name << ".se-sim. DO NOT EDIT.\n";
     o_ << "//\n";
     o_ << "//  The implementation of " << hdr_ << ", in this order:\n";
     o_ << "//    - the record types the public header does not already define\n";
@@ -4806,9 +4818,9 @@ std::string Emitter::main_cpp() {
     const std::string who = m_.name;
     Out t;
     t << "// " << std::string(76, '-') << "\n";
-    t << "//  main.cpp — GENERATED by sec from " << m_.name << ".sim. An example host.\n";
+    t << "//  main.cpp — GENERATED by sec from " << m_.name << ".se-sim. An example host.\n";
     t << "//\n";
-    t << "//  Runs the model the way " << m_.name << ".sim describes, through the public\n";
+    t << "//  Runs the model the way " << m_.name << ".se-sim describes, through the public\n";
     t << "//  interface in " << hdr_ << " and nothing else. A program of your own does the\n";
     t << "//  same four things; copy this file to start one.\n";
     t << "// " << std::string(76, '-') << "\n";
@@ -4840,8 +4852,8 @@ std::string Emitter::main_cpp() {
                             " [--realtime SYNC] [--debug PORT | --monitor PORT | --pipe]"
                             " [--token TOKEN | --token-file FILE]")
           << "\n";
-        t << "    " << line("  --settings FILE... load settings files (section 14), left to "
-                            "right; a comma-separated list too")
+        t << "    " << line("  --settings FILE... load .se-sim files over the sim this was built from, "
+                            "left to right; a comma-separated list too")
           << "\n";
         t << "    " << line("  --set PATH=VALUE   load one binding, as --set \"" + eg + "\"")
           << "\n";
@@ -4922,7 +4934,7 @@ std::string Emitter::main_cpp() {
     t << "int main(int argc, char** argv) {\n";
     t << "    " << sim_t << " sim;\n\n";
 
-    t << "    // 1. Configure. Every setting already holds the value " << m_.name << ".sim\n";
+    t << "    // 1. Configure. Every setting already holds the value " << m_.name << ".se-sim\n";
     t << "    //    gives it; change any of them here, before init().";
     const std::vector<std::size_t> rs = root_settings();
     const SettingSlot* example = nullptr;
@@ -4937,8 +4949,8 @@ std::string Emitter::main_cpp() {
           << example->unit.str() << "\n";
     else
         t << "\n";
-    t << "    //    A settings source reaches any setting or initial condition by path,\n";
-    t << "    //    the recording, the log and the inputs file, and here it comes from\n";
+    t << "    //    A sim's lines reach any setting or initial condition by path,\n";
+    t << "    //    the recording, the log and the inputs file, and here they come from\n";
     t << "    //    the command line (section 14.1).\n";
     t << "    bool dump = false;\n";
     t << "    bool list = false;\n";
@@ -4952,7 +4964,7 @@ std::string Emitter::main_cpp() {
     t << "        const char* origin = nullptr;\n";
     t << "        if (arg == \"--settings\" && i + 1 < argc) {\n";
     t << "            // Every argument up to the next option, each split at its commas, so\n";
-    t << "            // `--settings a.settings, b.settings` reads the same from any shell.\n";
+    t << "            // `--settings a.se-sim, b.se-sim` reads the same from any shell.\n";
     t << "            while (i + 1 < argc && std::string(argv[i + 1]).compare(0, 2, \"--\") != 0) {\n";
     t << "                const std::string list_arg = argv[++i];\n";
     t << "                for (std::size_t at = 0; at <= list_arg.size();) {\n";
@@ -4963,7 +4975,7 @@ std::string Emitter::main_cpp() {
     t << "                    while (!file.empty() && file.front() == ' ') file.erase(0, 1);\n";
     t << "                    while (!file.empty() && file.back() == ' ') file.pop_back();\n";
     t << "                    if (file.empty()) continue;\n";
-    t << "                    // From a file, so an inputs file it names is found beside it.\n";
+    t << "                    // From a file, so what it includes is found beside it.\n";
     t << "                    if (!sim.load_settings_file(file.c_str())) {\n";
     t << "                        std::fprintf(stderr, \"" << who << ": %s\\n\", sim.error());\n";
     t << "                        return 2;\n";
@@ -4986,9 +4998,9 @@ std::string Emitter::main_cpp() {
     t << "            }\n";
     t << "            text += \"\\\"; }\";\n";
     t << "        } else if (arg == \"--duration\" && i + 1 < argc) {\n";
-    t << "            // Shorthand for the binding `sim.duration = ...;` (section 13.3).\n";
+    t << "            // Shorthand for the line `sim.duration = ...;` (section 13.1).\n";
     t << "            const double d = read_time(argv[++i]);\n";
-    t << "            if (!(d > 0.0)) {\n";
+    t << "            if (!(d >= 0.0)) {\n";
     t << "                std::fprintf(stderr, \"" << who << ": --duration %s is not a time\\n\", argv[i]);\n";
     t << "                return 2;\n";
     t << "            }\n";
@@ -5044,6 +5056,12 @@ std::string Emitter::main_cpp() {
     t << "    // it runs as below and a browser watches. se_serve.hpp drives the Sim\n";
     t << "    // through the same calls as this file, from here to the exit code.\n";
     t << "    if (web.wanted()) return se_serve::run(sim, web, realtime ? frame : 0);\n\n";
+    t << "    // How long to run is the sim's to say, or the command line's (section 13.1).\n";
+    t << "    if (sim.tick_count() == UINT64_MAX && !*sim.inputs_file()) {\n";
+    t << "        std::fprintf(stderr, \"" << who << ": how long to run? The sim gives no sim.duration: \"\n";
+    t << "                             \"give one with --duration, as --duration 20s\\n\");\n";
+    t << "        return 2;\n";
+    t << "    }\n\n";
 
     t << "    // 2. Start.\n";
     t << "    if (!sim.init()) {\n";
@@ -5955,7 +5973,7 @@ std::string Emitter::build_script(Script kind, const std::string& exe_main, bool
         t << "#                  [-Sanitize | -NoSanitize] [-StaticCrt] [-CPrefix NAME]\n";
         t << "#                  [exe arguments]\n";
         t << "#\n";
-        t << "#      run    build the exe, then run it here" << (unity ? "" : ", as " + m_.name + ".sim describes") << "\n";
+        t << "#      run    build the exe, then run it here" << (unity ? "" : ", as " + m_.name + ".se-sim describes") << "\n";
         t << "#      exe    build\\<config>\\bin\\" << name << ".exe\n";
         t << "#      lib    build\\<config>\\lib\\" << name << ".lib, the model and its C layer,\n";
         t << "#             with include\\" << hdr_ << " and include\\se_sim.h\n";
@@ -6605,7 +6623,7 @@ SE_API const char* se_get_output_text(se_sim* s, int i);   /* NULL if not text *
 SE_API int         se_done(se_sim* s);
 SE_API double      se_time(se_sim* s);            /* s, the instant the next tick samples */
 SE_API uint64_t    se_tick_index(se_sim* s);
-SE_API uint64_t    se_tick_count(se_sim* s);      /* the run's length in ticks */
+SE_API uint64_t    se_tick_count(se_sim* s);      /* the run's length in ticks; UINT64_MAX: no end */
 SE_API void        se_stop(se_sim* s, const char* message);   /* end the run, as sim.stop */
 SE_API const char* se_reason(se_sim* s);          /* running, completed, stopped, aborted, error */
 /* The outputs and channels at se_time(), with the inputs as they are now, and
@@ -6727,7 +6745,7 @@ std::string Emitter::c_layer() {
     const std::string ns = cpp_ns();
     Out o;
     o << "// " << std::string(76, '-') << "\n";
-    o << "//  " << stem_ << "_c.cpp — GENERATED by sec from " << m_.name << ".sim. DO NOT EDIT.\n";
+    o << "//  " << stem_ << "_c.cpp — GENERATED by sec from " << m_.name << ".se-sim. DO NOT EDIT.\n";
     o << "//\n";
     o << "//  The C interface to the " << m_.name << " simulation: se_sim.h's functions\n";
     o << "//  (§14.2) over " << (ns.empty() ? "" : ns + "::") << "Sim. Each one is the Sim member of\n";

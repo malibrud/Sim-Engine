@@ -1,0 +1,28 @@
+// §13.2, §13.5, §13.7 — a file's sections edit what the files it includes left,
+// in order, and its own lines win. The manifest pins the columns that survive
+// and the file they land in.
+sim Layer {
+    include "shared/layer.se-sim";
+
+    sim.root     = decay.Decay;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 1 (s);
+
+    k = 2.0;
+
+    record {
+        -state.x;                   // what the bare `x` added: one channel, two spellings
+        -out.value;
+        -out.value;                 // not selected any more: left alone, not an error
+        out.value;                  // added back, so now after out.remaining
+        file = "layer.csv";
+    }
+
+    record { every = 50; }          // a second section layers on the first
+
+    log {
+        file  = "layer.log";
+        level = warn;
+    }
+}

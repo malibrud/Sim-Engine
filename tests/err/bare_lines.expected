@@ -1,0 +1,8 @@
+﻿error[SE0201]: expected `sim`, found an identifier
+ --> tests/err/bare_lines.se-sim:3:1
+  |
+3 | total_mass = 1500 (kg);
+  | ^^^^^^^^^^ expected `sim`
+  = note: a `.se-sim` file is one `sim Name { … }`, and every line is inside it (§13)
+
+1 error emitted

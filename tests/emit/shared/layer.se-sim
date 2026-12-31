@@ -1,0 +1,19 @@
+// What Layer.se-sim starts from: a selection of its own, a log and a length.
+sim LayerBase {
+    sim.duration = 2 (s);
+
+    k = 3.0;
+
+    record {
+        file  = "first.csv";
+        every = 100;
+        x;
+        out.value;
+        out.remaining;
+    }
+
+    log {
+        file  = "first.log";
+        level = info;
+    }
+}

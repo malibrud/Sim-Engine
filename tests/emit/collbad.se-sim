@@ -1,0 +1,6 @@
+// §6.15 — SE0321: `collapsed` or `expanded` where there is no box to collapse.
+sim CollBad {
+    sim.root     = collbad.CollBad;
+    sim.step     = 1 (ms);
+    sim.duration = 2 (ms);
+}

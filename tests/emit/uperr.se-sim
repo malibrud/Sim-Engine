@@ -1,0 +1,9 @@
+// §6.2a negative cases: a derived unit landing on the wrong port, two
+// instances of one parametric definition that do not interchange, and a
+// missing unit argument. Has an `.expected`, so this case must FAIL.
+sim UPErr {
+    sim.root     = uperr.UPErr;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 10 (ms);
+}

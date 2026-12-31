@@ -1,0 +1,8 @@
+// se.net's TCP nodes over loopback: a TcpClient and an echoing TcpServer in
+// the model, and a server and two clients whose peers are the host. See
+// lib/tcploop/Loop.se; tests/emit/tcp_host.cpp drives it.
+sim TcpLoop {
+    sim.root     = tcploop.Loop;
+    sim.step     = 1 (ms);
+    sim.duration = 60 (s);
+}

@@ -1,0 +1,19 @@
+// §13.5 — ports are addressable at any level of nesting. See
+// lib/portpath/PortPath.se for what each column has to read and why.
+sim PortPath {
+    sim.root     = portpath.PortPath;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 3 (ms);
+
+    record {
+        file = "portpath.csv";
+        y;
+        inner.vout;
+        inner.ain;
+        inner.sp.v.x;
+        inner.sp.v.z;
+        inner.s2.b;
+        sum.b;
+    }
+}

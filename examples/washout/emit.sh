@@ -10,15 +10,15 @@
 #      examples/washout/emit.sh                     emit PulseX
 #      examples/washout/emit.sh --run               emit, build, run
 #      examples/washout/emit.sh --run --no-open     do not open the CSV
-#      examples/washout/emit.sh Washout.sim
+#      examples/washout/emit.sh Washout.se-sim
 #      examples/washout/emit.sh --out build/mine --run
 #
 #  --run opens the recorded CSV in whatever program this machine opens a .csv
 #  with (xdg-open, or open on macOS), as double-clicking it would; --no-open
 #  suppresses that.
 #
-#  PulseX.sim is the default because it is the one that DRIVES the channel: a
-#  rectangular pulse into X, recorded at 100 Hz. Washout.sim roots the same
+#  PulseX.se-sim is the default because it is the one that DRIVES the channel: a
+#  rectangular pulse into X, recorded at 100 Hz. Washout.se-sim roots the same
 #  node with nothing wired to its inputs, for a host to drive across the
 #  boundary, so it emits but has nothing to record.
 #
@@ -27,7 +27,7 @@
 # -----------------------------------------------------------------------------
 set -e
 
-sim=PulseX.sim
+sim=PulseX.se-sim
 out=build/washout
 build=0
 run=0
@@ -52,12 +52,12 @@ root=$(cd "$here/../.." && pwd)
 # Accept a bare name, a name with the extension, or a path. A path is taken
 # relative to where the script was run from, before the cd below.
 sim_path=
-for p in "$sim" "$here/$sim" "$here/$sim.sim"; do
+for p in "$sim" "$here/$sim" "$here/$sim.se-sim"; do
     if [ -f "$p" ]; then sim_path=$p; break; fi
 done
 if [ -z "$sim_path" ]; then
     echo "emit: no such sim file: $sim" >&2
-    echo "emit: this example has $(cd "$here" && ls *.sim | tr '\n' ' ')" >&2
+    echo "emit: this example has $(cd "$here" && ls *.se-sim | tr '\n' ' ')" >&2
     exit 2
 fi
 sim_abs="$(cd "$(dirname "$sim_path")" && pwd)/$(basename "$sim_path")"

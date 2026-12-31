@@ -67,7 +67,7 @@ which is compiled only when something in `src/` has changed. Each file includes 
 | `load.cpp`, `prose.cpp` | reads a `.se` file into the plain structs of `graph.h`. With `edit.cpp` and `study.cpp`, all that knows about `sec` |
 | `edit.cpp` | changes to the text of a model, found with `sec`'s parser |
 | `scan.cpp` | finds braces and names in that text, past comments and strings, also in the C++ of a leaf |
-| `study.cpp` | reads and changes `.sim` and `.settings` files, puts the model together, and tells a new value from a new program |
+| `study.cpp` | reads and changes `.se-sim` files, puts the model together, and tells a new value from a new program |
 | `run.cpp` | the worker that builds and runs a model, and the hidden process that hosts it |
 | `sim_panel.cpp`, `plot.cpp` | the Simulate panel, and its curves |
 | `tools.cpp` | the toolbar's icons, buttons and menus |
@@ -141,8 +141,7 @@ example that runs or from nothing. For `Cart` it makes a folder
 
     Cart/
         se.roots            the libraries
-        Cart.sim            10 s, at 1 ms a step
-        Cart.settings       values for a run, none yet
+        Cart.se-sim         10 s, at 1 ms a step, with no values of its own yet
         cart/Cart.se        the model
 
 and opens the model. The libraries and the location are offered again the next time. Nothing that is there is
@@ -161,7 +160,7 @@ has a package of.
 | FMU | `Cart.fmu` | `Cart.fmu` | for Simulink, OpenModelica, FMPy and other programs that import FMI 2.0 co-simulation |
 
 They go in the folder `export` beside the simulation unless another is picked, and replace what an earlier export left there.
-What is on the screen is what is exported, saved or not, with the values from the settings file built in. The program takes the
+What is on the screen is what is exported, saved or not, with the values that the simulation gives built in. The program takes the
 same options as one that `sec` made (`Cart --help`).
 
 From Python, the package in [python/](../../python/README.md) loads the DLL or shared library.
@@ -360,23 +359,25 @@ nothing else hangs on it, and a chain is split where a link is taken out of the 
 
 ## Simulating
 
-Open a `.sim` file like a model: the drawing shows the node it runs, and the Simulate panel has the
+Open a `.se-sim` file like a model: the drawing shows the node it runs, and the Simulate panel has the
 simulation on the left and the curves on the right. *Run*, or Ctrl+R, with only a model open takes the
 simulation there is of it, or makes one: 10 s at 1 ms a step, recording the model's outputs, or
-those of its first blocks. That one has no file until *Save as* gives it one.
+those of its first blocks. That one has no file until *Save as* gives it one. A
+`.se-sim` that names no model is a piece for others to include, and says so when it is opened.
 
-The left column is what the `.sim` file and its `.settings` file say. A value typed there goes into the
-file it came from, and a new one into the settings file, which is made when there is none. The panel
-says what the model itself has, and how many simulations share that settings file. Below are the
-recorded channels. Click a value to change it, x takes a line out, and part of a name finds more. In
+The left column is what the simulation and the files it includes say. A value typed there goes into the
+open simulation, and never into a file it includes, which others may share: the panel says how many do.
+Each value has beside it what would count without it, from an included file or from the model itself. Below
+are the recorded channels. Click a value to change it, x takes the simulation's own line out, and part of a name
+finds more. One that an included file records is stopped with a line of the simulation's own, `-name;`. In
 the drawing, a setting that the simulation gives another value says so in orange. A value typed on a
 block goes into the model, as always. Undo goes back over all of the files in the order things were
 done, and Save writes those that have changed, with their comments as they were.
 
 *Changed* lists those values. *All* lists every setting of the model instead, block by block, with its value
-and the file that gives it: the `.settings` file, the `.sim`, the composite that sets it on the block, or the block's
+and the file that gives it: the simulation, a file it includes, the composite that sets it on the block, or the block's
 own `.se`. A setting that follows another one is folded under that one, and + shows it. A block's starting
-values are folded too. A value typed here goes to the same place as one in *Changed*, x takes it out
+values are folded too. A value typed here goes into the simulation too, x takes it out
 again, and a click on the name shows the block in the drawing. The mouse over a row says what the value would be without
 the one for the run. A setting that decides the size of something can't be changed here, only in the model.
 
@@ -398,7 +399,7 @@ run is there at once.
 
 Channels from the same place with the same unit share a plot, and all plots share the time. The mouse
 reads every one of them, a drag across a plot zooms all of them, a double click shows it all again. The
-curves have the rows that `every` in the `.sim` file asks for, and at most 100,000.
+curves have the rows that `every` in the simulation asks for, and at most 100,000.
 
 The model is built with `sec`'s code generator and the C++ compiler (Visual Studio, or on Linux g++ or clang++) as a library with the C
 interface of SPECIFICATION.md §14.2, in the folder for temporary files, and is taken away at the end. A

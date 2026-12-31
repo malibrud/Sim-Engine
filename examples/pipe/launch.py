@@ -5,7 +5,7 @@ carries and a driver who wants a speed: each step the model gives the wheel's
 slip and the torque its controller would cut, and is given the torque and the
 ground speed that follow from them.
 
-    build\\sec.exe --emit -I examples -o out/drivetrain examples/drivetrain/Drivetrain.sim
+    build\\sec.exe --emit -I examples -o out/drivetrain examples/drivetrain/Drivetrain.se-sim
     out\\drivetrain\\build.ps1 exe
     python examples/pipe/launch.py out/drivetrain/build/release/bin/Drivetrain.exe
 """

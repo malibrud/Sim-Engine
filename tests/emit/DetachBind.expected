@@ -3,7 +3,7 @@
    |
 10 |         node g : Gain { detach k = 2.0; };
    |                                ^ a binding cuts nothing
-   = note: a binding is the author configuring a node, and it may set any setting; `detach` marks an override, in a settings source or a sim file's root block, that cuts a linked setting (§13.3)
+   = note: a binding is the author configuring a node, and it may set any setting; `detach` marks an override, a line of a sim, that cuts a linked setting (§13.3)
    = help: remove `detach`
 
 1 error emitted

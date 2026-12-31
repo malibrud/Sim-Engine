@@ -1,0 +1,18 @@
+// §13.2 — two files that both include a third. The third is beneath both, so
+// what left.se-sim says is not undone by reaching it again through right.se-sim.
+// Between the two the later include wins, and this file wins over all of them.
+// The recordings add up, in that order. No duration: the program asks for one.
+//
+//      base    k = 5   file base.csv   x
+//      left    k = 7                   + out.value
+//      right           file right.csv  + out.remaining
+//      here            every 100
+sim Inc {
+    include "shared/inc_left.se-sim";
+    include "shared/inc_right.se-sim";
+
+    sim.root = decay.Decay;
+    sim.step = 1 (ms);
+
+    record { every = 100; }
+}

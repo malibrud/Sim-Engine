@@ -1,0 +1,7 @@
+// §2.6 — a package manifest's `declarations`, shared by two nodes. See
+// lib/pkgdecl/package.se.
+sim PkgDecl {
+    sim.root     = pkgdecl.PkgDecl;
+    sim.step     = 1 (ms);
+    sim.duration = 2 (ms);
+}

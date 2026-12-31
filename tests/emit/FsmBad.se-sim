@@ -1,0 +1,6 @@
+// §6.4 / §6.4c — finite-state misuse. See lib/fsmbad/FsmBad.se.
+sim FsmBad {
+    sim.root     = fsmbad.FsmBad;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (ms);
+}

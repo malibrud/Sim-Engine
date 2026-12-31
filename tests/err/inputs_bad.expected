@@ -1,5 +1,5 @@
 ﻿error[SE0269]: `{time}` in an inputs file's name
-  --> tests/err/inputs_bad.sim:12:17
+  --> tests/err/inputs_bad.se-sim:12:17
    |
 12 |         file  = "drive-{time}.csv";
    |                 ^^^^^^^^^^^^^^^^^^ this file is read, not written
@@ -7,21 +7,21 @@
    = help: name the file itself, as `file = "drive.csv";`
 
 error[SE0268]: `{run}` is not a placeholder in the file name
-  --> tests/err/inputs_bad.sim:13:17
+  --> tests/err/inputs_bad.se-sim:13:17
    |
 13 |         file  = "drive-{run}.csv";
    |                 ^^^^^^^^^^^^^^^^^ not a file name
    = help: an inputs file is read, so its name is the file's own, with no placeholder (§13.8)
 
 error[SE0261]: unknown `inputs` key `rows`
-  --> tests/err/inputs_bad.sim:14:9
+  --> tests/err/inputs_bad.se-sim:14:9
    |
 14 |         rows  = 10;
    |         ^^^^
    = note: an `inputs` body takes `file = …;`, `hold input;` and `clear;` (§13.8)
 
 error[SE0261]: unknown `inputs` key `hold`
-  --> tests/err/inputs_bad.sim:15:9
+  --> tests/err/inputs_bad.se-sim:15:9
    |
 15 |         hold  = axle_torque;
    |         ^^^^
@@ -29,7 +29,7 @@ error[SE0261]: unknown `inputs` key `hold`
    = note: an `inputs` body takes `file = …;`, `hold input;` and `clear;` (§13.8)
 
 error[SE0208]: expected `;` after the input's name, found `}`
-  --> tests/err/inputs_bad.sim:17:5
+  --> tests/err/inputs_bad.se-sim:17:5
    |
 17 |     }
    |     ^ expected `;`

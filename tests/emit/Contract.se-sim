@@ -1,0 +1,21 @@
+// §10.6 — the contract-check acceptance model. See lib/contract/Contract.se for
+// which six contracts it makes and which three of them fail. Batch mode, and
+// only 30 ticks: the point is the reports, not the arithmetic.
+sim Contract {
+    sim.root     = contract.Contract;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 30 (ms);
+
+    record {
+        file = "contract.csv";
+        w.y;
+    }
+
+    // The reports are the output under test, so they go to a file the runner
+    // can read rather than to a console it would have to scrape.
+    log {
+        file  = "contract.log";
+        level = info;
+    }
+}

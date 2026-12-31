@@ -1,0 +1,5 @@
+sim Checks {
+    sim.root     = checks.Checks;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (s);
+}

@@ -763,13 +763,13 @@ bool os_open_dialog( char *out, int cap )
 {
     FileAsk f = {};
     f.title = "Open";
-    f.filters[0] = { "Models and simulations (*.se, *.sim)", "*.se *.sim" };
+    f.filters[0] = { "Models and simulations (*.se, *.se-sim)", "*.se *.se-sim" };
     f.filters[1] = { "All files", "*" };
     const PortalAnswer got = ask_desktop( f, out, cap );
     bool ok = got == PORTAL_PICKED;
     if ( got == PORTAL_NONE && has_programs() )
-        ok = ask( on_path( "zenity" ) ? "exec zenity --file-selection --title=Open --file-filter='Models and simulations (*.se, *.sim) | *.se *.sim' --file-filter='All files | *'"
-                                      : "exec kdialog --title Open --getopenfilename . '*.se *.sim|Models and simulations (*.se, *.sim)'", out, cap );
+        ok = ask( on_path( "zenity" ) ? "exec zenity --file-selection --title=Open --file-filter='Models and simulations (*.se, *.se-sim) | *.se *.se-sim' --file-filter='All files | *'"
+                                      : "exec kdialog --title Open --getopenfilename . '*.se *.se-sim|Models and simulations (*.se, *.se-sim)'", out, cap );
     forget_presses();
     return ok;
 }
@@ -818,14 +818,14 @@ bool os_save_dialog( const char *dir, const char *name, char *out, int cap, bool
 {
     if ( g_os.fake_input ) { snprintf( out, cap, "%s", g_os.fake_save ); return out[0] != 0; }
     Arena a = {};
-    const char *end = sim ? ".sim" : ".se", *what = sim ? "Simulations (*.sim)" : "Model files (*.se)";
+    const char *end = sim ? ".se-sim" : ".se", *what = sim ? "Simulations (*.se-sim)" : "Model files (*.se)";
     const Str whole = str_fmt( &a, "%s%s", name, *name && !strchr( name, '.' ) ? end : "" );
     FileAsk f = {};
     f.save = true;
     f.title = "Save";
     f.dir = dir;
     f.name = whole.p;
-    f.filters[0] = { what, sim ? "*.sim" : "*.se" };
+    f.filters[0] = { what, sim ? "*.se-sim" : "*.se" };
     PortalAnswer got;
     // The desktop has no question of ours to ask. With the whole name filled in, it asks its own.
     while ( ( got = ask_desktop( f, out, cap ) ) == PORTAL_PICKED && add_ending( out, cap, end ) && os_file_stamp( out ) )

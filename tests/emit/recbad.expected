@@ -41,11 +41,11 @@ error[SE0426]: a brace list inside an expression
    = note: a brace list initialises a record, field by field, and is never computed with (§6.2c)
 
 error[SE0460]: override `k.fine` names a record, not a value
- --> tests/emit/recbad.settings:4:1
+ --> tests/emit/shared/recbad.se-sim:5:5
   |
-4 | k.fine = 3.0;
-  | ^ a record has no single value
+5 |     k.fine = 3.0;
+  |     ^ a record has no single value
   = note: address one field at a time: `k.fine.x`, `k.fine.y`, `k.fine.z`
-  = note: the same rule an array state follows (§13.4)
+  = note: or give the fields a brace list, `{ x = 1.0, y = 2.0 }` (§6.2c)
 
 7 errors emitted

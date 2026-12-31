@@ -1,5 +1,5 @@
-﻿=== tests/ok/sweep.settings ===
-settings-source
+﻿=== tests/ok/sweep.se-sim ===
+sim-file Sweep
   total_mass = 1800 (kg)
   front.axle_mass = 900 (kg)
   front.left.mass = 340 (kg)

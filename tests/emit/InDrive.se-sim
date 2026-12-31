@@ -1,0 +1,7 @@
+// §13.8 — root inputs driven from a CSV table. See lib/indrive/InDrive.se;
+// tests/emit/inputs_host.cpp writes the tables and checks what each tick saw.
+sim InDrive {
+    sim.root     = indrive.InDrive;
+    sim.step     = 10 (ms);
+    sim.duration = 1 (s);
+}

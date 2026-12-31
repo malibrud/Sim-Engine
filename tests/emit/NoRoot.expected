@@ -1,0 +1,9 @@
+﻿error[SE0262]: `NoRoot` has no `sim.root`, so there is nothing to run
+ --> tests/emit/NoRoot.se-sim:2:5
+  |
+2 | sim NoRoot {
+  |     ^^^^^^ names no model
+  = note: a sim without a root is a shared piece: other sims include it, and it cannot run by itself (§13.2)
+  = help: write `sim.root = package.Node;`, or run a sim that includes this one
+
+1 error emitted

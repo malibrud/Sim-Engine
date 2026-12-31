@@ -241,7 +241,7 @@ struct Binding {              // setting = expression;
     std::string name;
     ExprPtr value;
     Loc loc;
-    bool detach = false;      // §13.3 — `detach name = …;`, a sim file's root block only
+    bool detach = false;      // §13.3 — `detach name = …;`, which stage 4 refuses here
 };
 
 struct Instance {             // node whl : Wheel { … };
@@ -516,8 +516,7 @@ struct ModelFile {
 
 // ─── The sim file (§13) ──────────────────────────────────────────────────────
 
-// §13.5 — a record body is a list of EDITS to a selection, applied in order,
-// and the same body is a `.sim` entry or a settings-source section (§14).
+// §13.5 — a record body is a list of EDITS to a selection, applied in order.
 struct RecordItem {
     enum class Kind {
         Clear,     // clear;
@@ -576,40 +575,23 @@ struct InputsBlock {
     Loc loc;
 };
 
-struct SimEntry {
-    enum class Kind {
-        Root,      // root: Vehicle { … };
-        Value,     // step: 1 (ms);   every: 10;
-        Word,      // solver: rk4;
-        Text,      // settings: "file.settings";
-        Record,
-        Log,
-        Inputs,
-    };
-
-    Kind kind = Kind::Value;
-    std::string key;
-    Loc key_loc;
+// `include "RN85.se-sim";` — everything in that file, beneath this one's lines.
+struct Include {
+    std::string file;
     Loc loc;
-
-    Path root;                       // Root
-    std::vector<Binding> bindings;   // Root
-    ExprPtr value;                   // Value
-    std::string word;                // Word
-    std::string text;                // Text
-    RecordBlock record;              // Record
-    LogBlock log;                    // Log
-    InputsBlock inputs;              // Inputs
 };
 
-struct SimFile {
-    std::string name;
-    Loc loc;
-    std::vector<SimEntry> entries;
+// `sim.step = 1 (ms);` — a line about the run rather than the model (§13.1).
+struct SimLine {
+    std::string key;          // "root", "step", "solver", "duration"
+    Path root;                // root
+    std::string word;         // solver
+    ExprPtr value;            // step, duration
+    Loc loc;                  // the path
+    Loc value_loc;
 };
 
-// ─── The settings source (§14) ───────────────────────────────────────────────
-
+// `front.left.mass = 340 (kg);`
 struct Override {
     Path path;
     ExprPtr value;
@@ -617,13 +599,23 @@ struct Override {
     bool detach = false;      // §13.3 — `detach path = …;`: cuts the setting's link
 };
 
-struct SettingsFile {
+struct SimFile {
+    std::string name;
+    Loc loc;
+    std::vector<Include> includes;
+    std::vector<SimLine> lines;
     std::vector<Override> overrides;
-    // §14 — the run's own configuration, each section in source order. A
-    // binding's position among them does not matter: bindings layer per path.
+    // Each section in source order. A value's position among them does not
+    // matter: values layer per path.
     std::vector<RecordBlock> records;
     std::vector<LogBlock> logs;
     std::vector<InputsBlock> inputs;
+
+    const SimLine* line(const char* key) const {
+        for (const SimLine& l : lines)
+            if (l.key == key) return &l;
+        return nullptr;
+    }
 };
 
 }  // namespace ast

@@ -45,7 +45,7 @@ and the node code written directly in C++.
 
 - `sec` implements all six stages of the pipeline in
   [SPECIFICATION.md](SPECIFICATION.md) §1.3: lexical, syntactic, resolution,
-  elaboration, scheduling and emission. Given a `.sim` file it writes C++20 that
+  elaboration, scheduling and emission. Given a `.se-sim` file it writes C++20 that
   compiles warning-free at `/W4` and runs.
 - The language has units, records, composites, flow-down settings, continuous
   and discrete states, array states, CSV recording, logging, contracts, and
@@ -62,7 +62,7 @@ and the node code written directly in C++.
   pause, step, restart and set breakpoints from the browser.
 - Another program, in any language, can run a model as a process of its own and
   step it over a pipe: `--pipe`, with a [Python client](examples/pipe/se_pipe.py).
-- A [Python package](python/README.md) runs a model from its DLL or its `.sim`,
+- A [Python package](python/README.md) runs a model from its DLL or its `.se-sim`,
   with NumPy arrays, named settings and steps for a controller in Python.
 - A model can be packaged as an FMU, for Simulink, OpenModelica and the other
   programs that import FMI 2.0 co-simulation.
@@ -154,12 +154,16 @@ be run many ways without editing it.
 
 ```
 sim Drivetrain {
-    root:     drivetrain.Corner { wheel_inertia = 0.9 (kg*m^2); };
-    step:     1 (ms);
-    solver:   rk4;
-    duration: 5 (s);
+    include "rig.se-sim";              // what several runs share
 
-    record: {
+    sim.root     = drivetrain.Corner;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 5 (s);
+
+    wheel_inertia = 0.95 (kg*m^2);     // wins over what is included
+
+    record {
         file  = "drivetrain.csv";
         every = 10;
         whl.state.omega;
@@ -212,7 +216,7 @@ That produces `build\sec.exe`.
 Visual Studio by itself, so this step works from any PowerShell:
 
 ```powershell
-.\build\sec.exe --emit -I examples -o out\drivetrain examples\drivetrain\Drivetrain.sim
+.\build\sec.exe --emit -I examples -o out\drivetrain examples\drivetrain\Drivetrain.se-sim
 ```
 
 ```powershell
@@ -240,7 +244,7 @@ page (§14.3).
 ```
 
 The run's whole configuration (settings, initial conditions, its length, the
-recorded channels and the log) comes from settings files, applied left to right.
+recorded channels and the log) comes from sim files, applied left to right.
 From `out\drivetrain\`, after a build, save the menu of every channel the model
 can record, uncomment the ones you want, and run with it:
 
@@ -249,14 +253,14 @@ cd out\drivetrain
 ```
 
 ```powershell
-.\build\release\bin\Drivetrain.exe --list-signals | Out-File -Encoding utf8 outputs.settings
+.\build\release\bin\Drivetrain.exe --list-signals | Out-File -Encoding utf8 outputs.se-sim
 ```
 
 ```powershell
-.\build\release\bin\Drivetrain.exe --settings outputs.settings --duration 2s
+.\build\release\bin\Drivetrain.exe --settings outputs.se-sim --duration 2s
 ```
 
-`--settings` takes a list, `--settings default.settings, outputs.settings`, and
+`--settings` takes a list, `--settings default.se-sim, outputs.se-sim`, and
 each file edits what the one before it left. `--dump-settings` prints what a run
 would use, in a form `--settings` reads back.
 
@@ -276,7 +280,7 @@ Set-Content drive.csv "time (s),axle_torque [N*m],ground_speed [km/h]", "0,0,0",
 A table the run recorded drives a run the same way, so a recorded run can be
 replayed. Record it with `every = 1` for that: between the rows of a decimated
 table, an input that stepped is replayed as a ramp. `--inputs` is shorthand for
-an `inputs { file = "drive.csv"; }` section, which a settings file can carry
+an `inputs { file = "drive.csv"; }` section, which a sim file can carry
 too. A `hold axle_torque;` line there keeps that input at the last row's value
 instead of interpolating it. Read `out\drivetrain\Drivetrain.hpp` and
 `out\drivetrain\main.cpp` to see what a generated model looks like from
@@ -432,7 +436,7 @@ Build the model as a library (`build.ps1 lib`). Then compile this against
 suite compiles and runs.
 
 `settings()` reaches the root node's settings. `load_settings()` takes the same
-text as a `.settings` file: any setting or initial condition by path, with units
+lines as a sim file: any setting or initial condition by path, with units
 checked and converted, `sim.duration`, and `record { }`, `log { }` and
 `inputs { }` sections that choose the recorded channels, the CSV, the log, and
 the table that drives the root inputs. `load_settings_file()` reads a file, and
@@ -449,7 +453,7 @@ to serve the run to a browser.
 
 A setting, a port or a var can be text: `host: string(64) = "127.0.0.1";`
 (§5.1b). Storage states its capacity in bytes and a reader is bare `string`,
-as with buffers, so nothing allocates during a run. A settings file writes the
+as with buffers, so nothing allocates during a run. A sim file writes the
 value as a quoted literal, the recording quotes every string cell as CSV
 readers expect, and `get_text()`, `read_text()` and the C interface's `_text`
 calls move it in and out.
@@ -474,7 +478,7 @@ For Python there is a wrapper already, the package in [python/](python/README.md
 ```python
 import simengine
 
-car = simengine.load("examples/drivetrain/Drivetrain.sim", roots="examples")
+car = simengine.load("examples/drivetrain/Drivetrain.se-sim", roots="examples")
 a = car.run(settings={"whl.radius": 0.33}, inputs={"axle_torque": 300})
 a.time, a["whl.state.omega"]            # NumPy arrays
 ```
@@ -523,7 +527,7 @@ reach them is on the [Roadmap](#roadmap).
 
 | Mode | |
 |---|---|
-| `run` (default) | Build the exe, then run it as the `.sim` describes |
+| `run` (default) | Build the exe, then run it as the sim describes |
 | `exe` | `build/<config>/bin/Drivetrain.exe` |
 | `lib` | `build/<config>/lib/Drivetrain.lib` (`libDrivetrain.a`), the model and its C layer, with `build/<config>/include/Drivetrain.hpp` and `se_sim.h`: all a consumer needs |
 | `dynamic` | `build/<config>/bin/Drivetrain.dll` (`lib/libDrivetrain.so`), exporting the `se_` functions of `se_sim.h` and nothing else, with its import library `lib/Drivetrain_dll.lib` and `include/se_sim.h` |
@@ -553,15 +557,15 @@ a full one: nothing is tracked between runs.
 - **[examples/drivetrain/](examples/drivetrain/)** is the small one: a wheel
   (continuous), a traction controller (discrete) and a composite that
   wires them. It exercises records on wires, flow-down settings, real-time
-  pacing and a `.settings` override file. It is the
+  pacing and an included sim file. It is the
   example used throughout the spec.
 - **[examples/washout/](examples/washout/)** is a classical motion-cueing
   washout filter for a motion platform: translational, tilt and rotational
   channels built almost entirely from the standard library. It was ported block
-  for block from an existing C++ implementation, and its `.sim` files reproduce
+  for block from an existing C++ implementation, and its `.se-sim` files reproduce
   Reid & Nahon's standard test manoeuvres (surge, heave, yaw, cornering,
   slalom) for comparison against that implementation's reference runs.
-  `Washout.sim` roots the filter with nothing driving its inputs, for a host
+  `Washout.se-sim` roots the filter with nothing driving its inputs, for a host
   program to drive.
 
 ---
@@ -613,10 +617,10 @@ powershell -File tools\nodetest.ps1         # just the node `tests { }` sections
 
 | Path | |
 |---|---|
-| [`SPECIFICATION.md`](SPECIFICATION.md) | The language, normative: three file kinds (`.se`, `.sim`, `.settings`), units, node anatomy, execution semantics, the time model, the lowering to C++, and a diagnostic catalogue |
+| [`SPECIFICATION.md`](SPECIFICATION.md) | The language, normative: two file kinds (`.se` and `.se-sim`), units, node anatomy, execution semantics, the time model, the lowering to C++, and a diagnostic catalogue |
 | `src/diag.*` | Source management, diagnostic rendering, the error cap |
 | `src/token.hpp`, `src/lexer.*` | Tokens, the lexer, and the scanners for verbatim C++ regions (§11) |
-| `src/ast.hpp`, `src/parser.*`, `src/dump.*` | Stage 2: the AST, a recursive-descent parser for all three file kinds, and AST rendering |
+| `src/ast.hpp`, `src/parser.*`, `src/dump.*` | Stage 2: the AST, a recursive-descent parser for both file kinds, and AST rendering |
 | `src/units.*` | Dimensions, the unit symbol table (Appendix A), conversion |
 | `src/model.hpp` | The resolved program and the flat runtime model |
 | `src/resolve.*` | Stage 3: the root set, the loader, name binding, §6 checks |
@@ -630,9 +634,9 @@ powershell -File tools\nodetest.ps1         # just the node `tests { }` sections
 | `stdlib/` | The standard library (`se.*`) |
 | `examples/` | The drivetrain and washout examples |
 | `editors/composer/` | Composer: draws `.se` composites and moves their blocks; a native Windows prototype ([README](editors/composer/README.md)) |
-| `editors/vscode/` | VS Code syntax highlighting for `.se`, `.sim` and `.settings`, and its install script |
+| `editors/vscode/` | VS Code syntax highlighting for `.se` and `.se-sim`, and its install script |
 | `tests/ok/`, `tests/err/` | Files that must parse cleanly, and files that must be diagnosed, each against `.expected` |
-| `tests/emit/` | `.sim` files run through the whole pipeline, with manifest and topology goldens, hand-written hosts, and the numerical checks |
+| `tests/emit/` | `.se-sim` files run through the whole pipeline, with manifest and topology goldens, hand-written hosts, and the numerical checks |
 | `tests/cppfail/` | Models whose generated C++ must NOT compile |
 | `tests/nodetest/` | Cases for the node-test runner itself |
 

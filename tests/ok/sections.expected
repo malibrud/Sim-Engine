@@ -1,8 +1,8 @@
-﻿=== tests/ok/sections.settings ===
-settings-source
+﻿=== tests/ok/sections.se-sim ===
+sim-file Sections
+  sim.duration = 20 (s)
   total_mass = 1800 (kg)
   front.left.velocity = 2 (m/s)
-  sim.duration = 20 (s)
   record.gain = 2
   record
     clear

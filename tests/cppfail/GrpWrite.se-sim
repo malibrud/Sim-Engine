@@ -1,0 +1,8 @@
+// See lib/grpwrite/GrpWrite.se. This model is expected to emit cleanly and
+// then FAIL to compile.
+sim GrpWrite {
+    sim.root     = grpwrite.GrpWrite;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 1 (ms);
+}

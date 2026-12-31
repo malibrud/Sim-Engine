@@ -1,0 +1,10 @@
+sim Params {
+    // SE0410 alone — the binding fails, and is not then also SE0420.
+    include "shared/params.se-sim";
+
+    sim.root     = params.Params;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (s);
+
+    root_need = 1.0 (m) + 2.0 (s);
+}

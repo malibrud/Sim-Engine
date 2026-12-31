@@ -1,12 +1,11 @@
 # VS Code support
 
-Syntax highlighting for the three file kinds:
+Syntax highlighting for the two file kinds:
 
 | Language | Files | Scope |
 |---|---|---|
 | SE model | `.se` | `source.se` |
-| SE sim | `.sim` | `source.se.sim` |
-| SE settings | `.settings` | `source.se.settings` |
+| SE sim | `.se-sim` | `source.se.sim` |
 
 Verbatim C++ (method bodies, helpers, `declarations` blocks and `native` type
 text, [§11](../../SPECIFICATION.md#11-verbatim-c-regions)) is coloured by VS
@@ -36,13 +35,13 @@ folder is a link into this repository.
 - **Developer: Inspect Editor Tokens and Scopes** shows the scopes under the
   cursor.
 - `syntaxes/se.tmLanguage.json` holds the shared pieces as well (comments,
-  strings, expressions, paths, bindings, record and log bodies). The `.sim`
-  and `.settings` grammars include them as `source.se#name`.
+  strings, expressions, paths, bindings, record and log bodies). The
+  `.se-sim` grammar includes them as `source.se#name`.
 - `tests/run.ps1` fails when a reserved word in `src/lexer.cpp`, or a
   contextual word in its own list, is missing from the grammar. When the parser
   learns a contextual word, add it to that list.
 
 The language name is still undecided. When it is decided, run
 `install.ps1 -Uninstall` first, while the script still knows the old ID. Then
-rename the IDs, the scopes and the extension in `package.json` and the three
+rename the IDs, the scopes and the extension in `package.json` and both
 grammars, and run `install.ps1` again.

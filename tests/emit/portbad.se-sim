@@ -1,0 +1,14 @@
+// §13.5 — the four ways a port path fails. See lib/portbad/PortBad.se.
+sim PortBad {
+    sim.root     = portbad.PortBad;
+    sim.step     = 1 (ms);
+    sim.duration = 1 (ms);
+
+    record {
+        file = "portbad.csv";
+        k.e;            // declared, driven by nothing
+        k.v;            // a whole record is not a column
+        k.v.w;          // no such field
+        k.v[0];         // a port may not be array-shaped
+    }
+}

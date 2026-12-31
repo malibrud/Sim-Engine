@@ -1,0 +1,22 @@
+﻿error[SE0266]: old-style `record` body
+ --> tests/err/old_record.se-sim:5:9
+  |
+5 |         file:  "run.csv";
+  |         ^^^^ write `key = value;`
+  = help: write `file = "run.csv";` and `every = 10;`, and each channel as a line of its own, `plant.out.velocity;`, with no `signals { }` around them
+
+error[SE0266]: old-style `log` body
+  --> tests/err/old_record.se-sim:11:9
+   |
+11 |         file:  "run.log";
+   |         ^^^^ write `key = value;`
+   = help: write `file = "run.log";`, `level = info;` and `levels { front.left = debug; }`
+
+error[SE0266]: settings in braces after the root
+  --> tests/err/old_record.se-sim:15:30
+   |
+15 |     sim.root = tests.Vehicle { total_mass = 1500 (kg); };
+   |                              ^ give each its own line
+   = note: a root setting is a line of the sim like any other, `total_mass = 1500 (kg);` (§13.1)
+
+3 errors emitted

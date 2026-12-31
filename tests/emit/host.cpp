@@ -113,7 +113,7 @@ int main() {
     //  Units are the header's: axle_torque in N*m, ground_speed in m/s.
     drivetrain::Sim sim;
     const wall::time_point run_began = wall::now();
-    check(sim.settings().wheel_inertia == 0.95, "settings() start at the .sim's values");
+    check(sim.settings().wheel_inertia == 0.95, "settings() start at the sim's values");
     check(sim.init(), "init() starts the run");
     check(sim.time() == 0.0, "time starts at zero");
     check(!sim.load_settings("whl.radius = 0.3 (m);"), "a load after init() is refused (§6.2b)");

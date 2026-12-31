@@ -1,0 +1,28 @@
+// Drive a cart with a joystick, or with the arrow keys when there is none.
+//
+// Pace it, or a minute of driving is over in an instant:
+//
+//     Drive --realtime 0.01 --debug 8080          and open the page it prints
+//     Drive --realtime 0.01 --set driver.fallback=KEYBOARD_MOUSE
+//     Drive --realtime 0.01 --set driver.source=MOUSE
+sim Drive {
+    sim.root     = user_input.Drive;
+    sim.step     = 10 (ms);
+    sim.solver   = rk4;
+    sim.duration = 60 (s);
+
+    record {
+        file  = "drive.csv";
+        every = 5;
+        driver.joystick.connected;
+        driver.steer_keys.y;
+        driver.pedal_keys.y;
+        driver.mouse.x;
+        driver.mouse.y;
+        driver.select.active;
+        driver.select.x;
+        driver.select.y;
+        cart.speed;
+        cart.heading;
+    }
+}

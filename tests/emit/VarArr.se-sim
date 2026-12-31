@@ -1,0 +1,12 @@
+// §6.5 — array vars in a model with no array state. See lib/vararr/Line.se.
+sim VarArr {
+    sim.root     = vararr.VarArr;
+    sim.step     = 1 (ms);
+    sim.duration = 6 (ms);
+
+    record {
+        file = "vararr.csv";
+        a.count;  a.tail;  a.wsum;
+        b.count;  b.tail;  b.wsum;
+    }
+}

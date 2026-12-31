@@ -1,0 +1,12 @@
+// §5.2 — a record wire converts per field. See lib/recconv/RecConv.se.
+sim RecConv {
+    sim.root     = recconv.RecConv;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 3 (ms);
+
+    record {
+        file = "recconv.csv";
+        s2.y;
+    }
+}

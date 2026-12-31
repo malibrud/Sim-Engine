@@ -1,0 +1,11 @@
+// SE0276 a file that includes itself, by way of another; SE0304 one that is not
+// there. §13.2
+sim IncBad {
+    include "shared/ring_a.se-sim";
+    include "shared/no_such.se-sim";
+
+    sim.root = decay.Decay;
+    sim.step = 1 (ms);
+
+    k = 2.0;
+}

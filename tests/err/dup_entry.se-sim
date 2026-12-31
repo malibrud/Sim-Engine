@@ -1,0 +1,20 @@
+// SE0260 a line given twice, for the run and for the model; SE0261 an unknown
+// `sim.` line (with did-you-mean); SE0275 an `include` after other lines; and the
+// stray `;` warning after a section. §13.1, §13.2
+sim Bad {
+    sim.root     = tests.Vehicle;
+    sim.step     = 1 (ms);
+    sim.step     = 2 (ms);
+    sim.duratoin = 10 (s);
+    sim.solver   = rk4;
+
+    total_mass = 1500 (kg);
+    total_mass = 1800 (kg);
+
+    include "shared.se-sim";
+
+    record {
+        file  = "run.csv";
+        evrey = 10;
+    };
+}

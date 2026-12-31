@@ -1,0 +1,19 @@
+// §5.2a / §7.2a / §13.5 — enumerated types. See lib/enums/Rig.se for what the
+// recorded columns have to read and why.
+sim Enums {
+    include "shared/enums.se-sim";
+
+    sim.root     = enums.Rig;
+    sim.step     = 1 (ms);
+    sim.solver   = rk4;
+    sim.duration = 6 (ms);
+    record {
+        file = "enums.csv";
+        dev.state.link;
+        dev.out.link;
+        w.code;
+        w.up;
+        w.st.link;
+        link;
+    }
+}
