@@ -423,6 +423,11 @@ struct SettingSlot {
     // pinned before the first resolve.
     bool preset = false;
     ExprCode preset_expr;
+    // For an editor: the file whose text gives the value (an override's, the
+    // parent's where it binds the setting, else the node's own), and the file
+    // that says the node is there.
+    std::string given_in;
+    std::string placed_in;
 };
 
 // §6.4a — an extent on a state or a var. The expression is not evaluated
@@ -451,6 +456,8 @@ struct StateSlot {
     bool linked = false;
     std::string link;                  // what it reads: "pid.integral0"
     bool preset = false;
+    std::string given_in;              // as a setting's
+    std::string placed_in;
     std::size_t slot = 0;              // index into Sim::x — continuous only
     // §6.4a — when the model has any array-shaped state, EVERY state's
     // position is settled at configuration rather than here, and `slot` gives

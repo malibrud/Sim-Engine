@@ -1548,6 +1548,11 @@ bool Elaborator::settings_of(const NodeInfo* def,
         }
         slot.linked = !slot.constant;
         if (slot.linked) slot.link = link_names(slot.expr, false);
+        auto from = pinned.find(lf.key);
+        slot.given_in = (from == pinned.end()                         ? def_src
+                         : from->second.overridden && from->second.src ? *from->second.src
+                                                                       : src).path();
+        slot.placed_in = src.path();
         slots_.push_back(std::move(slot));
 
         out.push_back(std::move(sv));
@@ -1859,6 +1864,8 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
         slot.der_unit = bound(st.der_unit);
         slot.scalar = st.type.scalar;
         slot.enm = st.type.enm;
+        slot.given_in = def_src.path();
+        slot.placed_in = src.path();
         if (st.extent) extent_of(st.extent, st.extent_loc, def_src, env, sub(path, st.name),
                                  slot.extent);
         if (st.initial) {
@@ -1907,6 +1914,7 @@ void Elaborator::instantiate(const NodeInfo* def, const std::string& path,
             } else {
                 check_cut(*o);
                 slot.preset = slot.linked;
+                slot.given_in = o->src->path();
                 Value v;
                 if (eval_at(o->value, type, *o->src, Env{}, v))
                     coerce(v, type, *o->src, o->loc,

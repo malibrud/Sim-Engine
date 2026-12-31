@@ -20,7 +20,17 @@ struct SimView
 
 // What the compiler makes of it. `value` is what the run starts with, `model` what it would be
 // without the values given for the run.
-struct SimSlot    { Str path, unit, value, model, follows; bool linked, structural, state; };
+struct SimSlot
+{
+    Str  path, unit, value, model, follows;
+    bool linked, structural, state;
+    Str  owner;                     // the block it belongs to; empty at the top
+    Str  given_in, model_in;        // the file that `value` is in, and `model`
+    Str  placed_in;                 // the file of the composite that the block is in
+};
+// The settings as a person would go through them: block by block, and what follows a setting below
+// it. A row's `kids` are the rows after it that belong under it. `slot` -1: over a block's starting values.
+struct SimRow     { int slot, depth, kids; Str owner; };
 struct SimChannel { Str path, unit; };
 struct SimCheck
 {
@@ -31,6 +41,8 @@ struct SimCheck
     Array<Str> notes;               // what is worth knowing though nothing is wrong
     Str   root_path;                // the file of the node it runs
     Array<SimSlot>    slots;
+    Array<SimRow>     rows;
+    int   settable;                 // the settings that follow no other
     Array<SimChannel> channels;     // everything that can be recorded
     Array<Str> picked;              // the channels that are
     int   shared_by;                // how many simulations use its settings file

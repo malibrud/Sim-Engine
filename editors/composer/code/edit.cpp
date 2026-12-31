@@ -424,6 +424,36 @@ static bool edit_wires( Arena *a, Str text, Str name, Array<int> gone, int link,
     std::sort( want.begin(), want.end() );
     return have == want && keep( a, t, out );
 }
+// A value on an input, `to`: a number, text in quotes, or one of the composite's settings. It takes the
+// place of whatever is wired there, in the same spot when that is a value too. An empty one takes that off.
+// `only`: the block has no other input, so the text may leave the port out.
+static bool edit_put( Arena *a, Str text, Str name, Str to, bool only, Str value, Str *out )
+{
+    using namespace edit;
+    string say;
+    if ( value.n )
+    {
+        const Parsed one = parse( "package t;\nnode X {\n    structure {\n" + text_of( value ) + "\n--> x;\n    }\n}\n", "X" );
+        if ( !one.node || one.node->structure.wires.size() != 1 || one.node->structure.wires[0].dests.size() != 1 ) return false;
+        const se::ast::Endpoint& e = one.node->structure.wires[0].source;
+        say = e.str();
+        if ( !e.is_literal && ( e.is_self || e.segs.size() < 2 || e.segs[0] != "param" ) ) return false;
+    }
+    const Parsed p = parse( text_of( text ), text_of( name ) );
+    if ( !p.node ) return false;
+    const string full = text_of( to ), bare = only ? full.substr( 0, full.find( '.' ) ) : full;
+    Array<int> gone = {};
+    int here = 0, link = -1;
+    for ( const se::ast::Wire& w : p.node->structure.wires )
+        for ( const se::ast::Endpoint& e : w.dests )
+        {
+            const int at = here++;
+            if ( e.str() != full && e.str() != bare ) continue;
+            if ( link < 0 && w.source.is_literal && !say.empty() ) link = at;
+            else push( a, &gone, at );
+        }
+    return edit_wires( a, text, name, gone, link, str( say.c_str() ), link >= 0 || say.empty() ? Str{} : to, out );
+}
 
 // ─── Blocks ──────────────────────────────────────────────────────────────────
 

@@ -1287,6 +1287,7 @@ static void test_edge();
 static void test_project();
 static void test_slots();
 static void test_values();
+static void test_puts();
 static void picture( const char *name );
 // What every test with the mouse needs.
 static void open_window()
@@ -1869,6 +1870,131 @@ static void test_slots()
     CHECK( str_eq( a->file->text, original ), "all the way back:\n%s", a->file->text.p );
 }
 // Values typed on the block.
+// Values on inputs, by hand: typed with the input in the hand, typed over, and taken off.
+static void test_puts()
+{
+    App *a = &g_app;
+    char path[1200];
+    auto holds = [&]( const char *line, const char *when ) { CHECK( strstr( a->file->text.p, line ), "%s: no \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto lacks = [&]( const char *line, const char *when ) { CHECK( !strstr( a->file->text.p, line ), "%s: \"%s\" in\n%s", when, line, a->file->text.p ); };
+    auto type = [&]( const char *s ) { for ( ; *s; ++s ) { add_event( EV_TEXT )->text = (u32)*s; app_frame(); } };
+    auto enter = [&]() { press_key( KEY_ENTER ); wait_doc(); };
+    auto undo = [&]() { press_with( MOD_CTRL, 'Z' ); wait_doc(); };
+    auto pill = [&]( const char *block, const char *port ) { const End e = end_of( block, port, false ); for ( int w = 0; w < a->doc->wires.count; ++w ) if ( goes_to( a->doc->wires[w], e ) && a->doc->items[a->doc->wires[w].src].kind == ITEM_VALUE ) return a->doc->wires[w].src; return -1; };
+    snprintf( path, sizeof path, "%s/Puts.se", g_tmp );
+    write_text( path,
+        "package tmp;\n\nuse se.math;\nuse se.kin;\n\n"
+        "node Puts {\n"
+        "    settings { amp: double(rad) = 2.0; }\n"
+        "    inputs { u: double(rad); }\n"
+        "    outputs { y: double(m); }\n"
+        "    structure {\n"
+        "        node m: math.Merge3 (rad);\n"
+        "        node n: math.Merge3 (rad);\n"
+        "        node s: math.Sum (rad);\n"
+        "        node q: kin.EulerToQuat;\n"
+        "        self.u --> s.a;\n"
+        "        1.0 --> n.x, n.y;   // two\n"
+        "    }\n\n"
+        "    layout {\n"
+        "        m at 14,  0;\n"
+        "        n at 14,  8;\n"
+        "        s at 14, 16;\n"
+        "        q at 34,  0;\n"
+        "    }\n"
+        "}\n" );
+    doc_open( path, false );
+    wait_doc();
+    press_key( 'F' );
+    settle();
+    const Str original = a->file->text;
+    // Three in a row: click, 0, Tab, 0, Tab, 0, Enter.
+    click( port_at( "m", "x", false ) );
+    CHECK( g_canvas.carried && hand_words( a->doc ).more.n, "in the hand, and it says that a number can be typed" );
+    picture( "puts-hand" );
+    type( "0" );
+    CHECK( a->giving && a->give_input && !g_canvas.carried && !strcmp( a->give, "0" ), "the digit opened the box and is in it: `%s`", a->give );
+    picture( "puts-typed" );
+    press_key( KEY_TAB );
+    CHECK( a->giving && !strcmp( a->give_name, "y" ) && !a->give[0], "on to %s", a->give_name );
+    type( "0" );                                    // the drawing may be of before the first one still
+    press_key( KEY_TAB );
+    type( "-5 deg" );
+    enter();
+    CHECK( !a->giving, "done" );
+    holds( "0 --> m.x;", "the first" );
+    holds( "0 --> m.y;", "the second" );
+    holds( "-5 (deg) --> m.z;", "one with a unit" );
+    CHECK( !a->doc->errors && pill( "m", "z" ) >= 0, "and it is drawn: %s", a->doc->log.p );
+    picture( "puts" );
+    // Over the pill.
+    click( to_screen( middle( item_rect( a->doc->items[pill( "m", "z" )] ) ) ) );
+    CHECK( a->giving && !strcmp( a->give, "-5 deg" ), "to type over: `%s`", a->give );
+    type( "3 kg" );
+    enter();
+    CHECK( a->giving && a->give_bad && !strcmp( a->give_why, "3 kg is a mass. z takes an angle, in rad." ), "refused: %s", a->give_why );
+    for ( const char *bad : { "2 * 3", "s.y", "0 --> m.x; 1", "3;", "\"text\"", "param.none", "1, 2" } )
+    {
+        press_with( MOD_CTRL, 'A' );
+        type( bad );
+        enter();
+        CHECK( a->giving && a->give_bad, "not a value for an input: %s", bad );
+    }
+    press_with( MOD_CTRL, 'A' );
+    type( "0.25" );
+    enter();
+    holds( "0.25 --> m.z;", "another" );
+    lacks( "deg", "in place of the first" );
+    // One of two on a line gets its own.
+    click( to_screen( middle( item_rect( a->doc->items[pill( "n", "y" )] ) ) ) );
+    type( "2" );
+    enter();
+    holds( "1.0 --> n.x;", "the other stays" );
+    holds( "2 --> n.y;", "and this one" );
+    holds( "// two", "the comment too" );
+    // In place of a wire, by a click on the input it is on; a setting by its name; and an output of the composite.
+    click( port_at( "s", "a", false ) );
+    type( "4" );
+    enter();
+    holds( "4 --> s.a;", "a number for a wire" );
+    lacks( "self.u -->", "which is gone" );
+    click( port_at( "s", "b", false ) );
+    type( "1" );
+    press_with( MOD_CTRL, 'A' );
+    type( "param.amp" );
+    enter();
+    holds( "param.amp --> s.b;", "a setting" );
+    click( port_at( "y", "y", false ) );
+    type( "7 mm" );
+    enter();
+    holds( "7 (mm) --> self.y;", "an output" );
+    CHECK( !a->doc->errors, "%s", a->doc->log.p );
+    // A record has no one number.
+    click( port_at( "q", a->doc->items[item( a->doc, "q" )].in[0].name.p, false ) );
+    type( "1" );
+    enter();
+    CHECK( a->give_bad && strstr( a->give_why, "can't be typed here" ), "%s", a->give_why );
+    press_key( KEY_ESC );
+    CHECK( !a->giving, "Esc" );
+    // Emptied, or deleted, it goes with its wire.
+    click( to_screen( middle( item_rect( a->doc->items[pill( "s", "a" )] ) ) ) );
+    press_key( KEY_DELETE );
+    CHECK( a->giving && !a->give[0], "the field takes the key: `%s`", a->give );
+    enter();
+    lacks( "s.a;", "emptied" );
+    click( to_screen( middle( item_rect( a->doc->items[pill( "m", "z" )] ) ) ) );
+    press_key( KEY_ESC );
+    press_key( KEY_DELETE );
+    wait_doc();
+    lacks( "m.z;", "deleted" );
+    // The same one again is no change.
+    const int steps = a->file->undo.count;
+    click( to_screen( middle( item_rect( a->doc->items[pill( "m", "x" )] ) ) ) );
+    enter();
+    CHECK( a->file->undo.count == steps && !a->giving, "nothing new" );
+    for ( int i = 0; i < 20 && a->file->undo.count; ++i ) undo();
+    CHECK( str_eq( a->file->text, original ), "all undone" );
+}
 static void test_values()
 {
     App *a = &g_app;
@@ -3992,6 +4118,24 @@ static void test_sim_check()
     for ( int i = 0; i < c->slots.count; ++i ) { if ( str_eq( c->slots[i].path, str( "wash.grav.z" ) ) ) grav = &c->slots[i]; g = c->slots[i].follows.n ? &c->slots[i] : g; }
     CHECK( grav && str_eq( grav->value, str( "9.81" ) ) && str_eq( grav->model, str( "9.80665" ) ) && str_eq( grav->unit, str( "m/s^2" ) ), "%s, the model %s", grav ? grav->value.p : "-", grav ? grav->model.p : "-" );
     CHECK( g && g->linked, "some follow others" );
+    CHECK( grav && !strcmp( file_part( grav->given_in.p ), "RN85.settings" ) && !strcmp( file_part( grav->model_in.p ), "Classical.se" ) && !strcmp( file_part( grav->placed_in.p ), "Ditch.se" ), "from %s, in place of %s's, in %s", grav ? grav->given_in.p : "-", grav ? grav->model_in.p : "-", grav ? grav->placed_in.p : "-" );
+    // Each setting has one row, below the one it follows, and what a row has below it is its own.
+    int seen = 0, free_ones = 0;
+    for ( int r = 0; r < c->rows.count; ++r )
+    {
+        const SimRow& row = c->rows[r];
+        CHECK( row.kids >= 0 && r + row.kids < c->rows.count, "row %d has %d below it", r, row.kids );
+        for ( int k = r + 1; k <= r + row.kids; ++k ) CHECK( c->rows[k].depth > row.depth && str_eq( c->rows[k].owner, row.owner ), "row %d is not below row %d", k, r );
+        CHECK( r + row.kids + 1 >= c->rows.count || c->rows[r + row.kids + 1].depth <= row.depth, "row %d has more below it than it says", r );
+        if ( row.slot < 0 ) continue;
+        ++seen;
+        const SimSlot& one = c->slots[row.slot];
+        free_ones += !one.state && !one.linked;
+        int up = r;
+        while ( up >= 0 && c->rows[up].depth >= row.depth ) --up;
+        if ( one.linked ) CHECK( up >= 0 && c->rows[up].slot >= 0 && !strncmp( one.follows.p, c->slots[c->rows[up].slot].path.p, c->slots[c->rows[up].slot].path.n ), "%s is not below %s", one.path.p, one.follows.p );
+    }
+    CHECK( seen == c->slots.count - 1 && free_ones == c->settable, "%d rows for %d settings, %d of %d to be set", seen, c->slots.count - 1, free_ones, c->settable );
 
     struct { const char *file, *from, *to; bool program, values; } const tries[] =
     {
@@ -4357,6 +4501,74 @@ static void test_simulate()
     for ( WorkFile *f = g_files; f; f = f->next ) f->saved = f->text;
 }
 // Models that go wrong, and a simulation made here.
+// The list of every setting, by hand: folding, finding, a value typed, and taken out again.
+static void test_sim_settings()
+{
+    App *a = &g_app;
+    const char *sim = own_copy( "washout", "Ditch.sim" );
+    doc_open( sim, true );
+    wait_doc();
+    wait_run();
+    CHECK( g_sim.file && g_sim.check && g_sim.check->ok, "open" );
+    g_sim.all = true;
+    const float height = a->side_size[SIDE_BOTTOM];
+    a->side_size[SIDE_BOTTOM] = 700;
+    settle();
+    picture( "settings" );
+    const auto of = [&]( const char *part, const char *path ) { return ui_key( part, ui_key( path, ui_key( "all of" ) ) ); };
+    const auto on_screen = [&]( u64 key ) { for ( int i = 0; i < g_ui.hits.count; ++i ) if ( g_ui.hits[i].key == key ) return true; return false; };
+    copy_text( g_sim.find, "tltGain" );
+    settle();
+    CHECK( on_screen( of( "show", "wash.tltGain" ) ) && !on_screen( of( "show", "wash.grav.z" ) ), "found by a part of its name" );
+    // Enter on what is there is no new value, and another one goes to the settings file.
+    click( box_at( ui_key( "wash.tltGain", ui_key( "all of" ) ) ) );
+    press_key( KEY_ENTER );
+    wait_run();
+    CHECK( !any_dirty() && g_sim.view.values.count == 1, "the same value is nothing new" );
+    click( box_at( ui_key( "wash.tltGain", ui_key( "all of" ) ) ) );
+    for ( const char *t = "0.5"; *t; ++t ) { add_event( EV_TEXT )->text = (u32)*t; app_frame(); }
+    press_key( KEY_ENTER );
+    wait_run();
+    const SimSlot *slot = sim_slot( str( "wash.tltGain" ) );
+    CHECK( file_dirty( g_sim.settings ) && !file_dirty( g_sim.file ) && !file_dirty( a->file ) && slot && str_eq( slot->value, str( "0.5" ) ) && !strcmp( file_part( slot->given_in.p ), "RN85.settings" ), "it is %s, from %s", slot ? slot->value.p : "-", slot ? slot->given_in.p : "-" );
+    click( box_at( of( "off", "wash.tltGain" ) ) );
+    wait_run();
+    slot = sim_slot( str( "wash.tltGain" ) );
+    CHECK( g_sim.view.values.count == 1 && slot && str_eq( slot->value, slot->model ), "taken out again" );
+    // With a mistake there is no list to show, but the line with the mistake is, and then the list again.
+    CHECK( sim_set( str( "wash.nope" ), "1" ), "a setting that is not there" );
+    wait_run();
+    CHECK( !g_sim.check->ok && !g_sim.check->rows.count && on_screen( ui_key( "wash.nope", ui_key( "sim value off" ) ) ), "the mistake is on screen, to be taken out" );
+    sim_set( str( "wash.nope" ), "" );
+    wait_run();
+    CHECK( g_sim.check->ok && on_screen( of( "show", "wash.tltGain" ) ), "and the list is back" );
+    // One that follows another is folded away, and says so when a value cuts it off.
+    g_sim.find[0] = 0;
+    settle();
+    const char *follower = "wash.gLeanK.k";
+    CHECK( !on_screen( of( "show", follower ) ), "folded" );
+    sim_unfold( ui_key( "wash.tltGain", ui_key( "all of" ) ) );
+    copy_text( g_sim.find, "gLeanK" );
+    settle();
+    CHECK( on_screen( of( "show", follower ) ), "there" );
+    CHECK( sim_set( str( follower ), "2" ), "cut off" );
+    wait_run();
+    slot = sim_slot( str( follower ) );
+    CHECK( g_sim.check->ok && slot && str_eq( slot->value, str( "2" ) ) && slot->follows.n, "%s", g_sim.check->problems.count ? g_sim.check->problems[0].p : "a value of its own" );
+    // Its name shows its block, which is one level further in.
+    click( box_at( of( "show", follower ) ) );
+    wait_doc();
+    CHECK( !strcmp( a->inside, "wash" ) && g_canvas.sel_item >= 0 && str_eq( a->doc->items[g_canvas.sel_item].name, str( "gLeanK" ) ) && a->panels[PANEL_DETAILS].open, "inside `%s`", a->inside );
+    CHECK( g_sim.file != nullptr, "and the simulation is still open" );
+    while ( any_dirty() ) { const int before = g_sim.view.values.count; press_with( MOD_CTRL, 'Z' ); wait_run(); if ( before == g_sim.view.values.count ) break; }
+    CHECK( !any_dirty(), "undone" );
+    g_sim.find[0] = 0;
+    g_sim.all = false;
+    g_sim.unfolded_count = 0;
+    a->side_size[SIDE_BOTTOM] = height;
+    sim_close();
+    settle();
+}
 static void test_simulate_new()
 {
     App *a = &g_app;
@@ -4784,8 +4996,8 @@ int main( int argc, char **argv )
     if ( runs( "wiring" ) )  RUN( test_wiring );
     if ( runs( "blocks" ) )  { RUN( test_blocks ); RUN( test_new ); RUN( test_roots ); RUN( test_freeze ); RUN( test_leaf ); RUN( test_leaf_in_place ); }
     if ( runs( "groups" ) )  { RUN( test_groups ); RUN( test_drops ); }
-    if ( runs( "edge" ) )    { RUN( test_edge ); RUN( test_slots ); RUN( test_values ); }
-    if ( runs( "simulate" ) ) { RUN( test_sim_check ); RUN( test_simulate ); RUN( test_simulate_new ); RUN( test_project ); sim_quit(); }
+    if ( runs( "edge" ) )    { RUN( test_edge ); RUN( test_slots ); RUN( test_values ); RUN( test_puts ); }
+    if ( runs( "simulate" ) ) { RUN( test_sim_check ); RUN( test_simulate ); RUN( test_sim_settings ); RUN( test_simulate_new ); RUN( test_project ); sim_quit(); }
     if ( runs( "export" ) )  { RUN( test_export ); sim_quit(); }
 #ifndef _WIN32
     if ( !strcmp( part, "dialogs" ) ) RUN( test_dialogs );      // only by name: it wants a bus of its own

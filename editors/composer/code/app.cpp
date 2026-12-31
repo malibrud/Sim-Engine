@@ -45,6 +45,7 @@ struct App
     // The value of a block's setting being typed over it.
     bool   giving, give_bad, give_due;
     bool   give_units;          // it is the units of the block, not the value of a setting
+    bool   give_input;          // it is a value on an input: of a block, or of one of the composite's outputs, with no `give_name`
     char   give_why[400];       // what is wrong with it
     char   give_block[128], give_name[128], give[256], give_was[256];
     // An input, output or setting being typed in, in a box beside its list.
@@ -143,6 +144,10 @@ struct SimState
     bool      edit_next;                // the one below is to be, once it is there
     char      edit_path[256];
     char      add_value[128], add_pick[128];
+    bool      all;                      // every setting is listed, and not only those that have a value for the run
+    char      find[128];                // of all of them, those that have this in their name
+    u64       unfolded[256];            // the rows that show what is under them, as hashes
+    int       unfolded_count;
     float     from, to;                 // the part of the time that the curves show; both 0: all
     float     at;                       // the time under the mouse, or below 0
     bool      dragging;
@@ -199,8 +204,8 @@ static void state_save()
     App *a = &g_app;
     char path[1100];
     static char text[4096 + 1100 * ( PROJECT_LIBS + 1 )];
-    int n = snprintf( text, sizeof text, "theme %s\nwires %d\ngrid %d\nhints %d\nlibrary %d\nrealtime %d\nsides %g %g %g\n", a->theme_name, g_canvas.wire_style,
-                      g_canvas.grid_style, g_canvas.hints, a->show_library, g_run.paced, a->side_size[0], a->side_size[1], a->side_size[2] );
+    int n = snprintf( text, sizeof text, "theme %s\nwires %d\ngrid %d\nhints %d\nlibrary %d\nrealtime %d\nallsettings %d\nsides %g %g %g\n", a->theme_name, g_canvas.wire_style,
+                      g_canvas.grid_style, g_canvas.hints, a->show_library, g_run.paced, g_sim.all, a->side_size[0], a->side_size[1], a->side_size[2] );
     for ( int i = 0; i < PANEL_COUNT; ++i ) n += snprintf( text + n, sizeof text - n, "panel %d %d %d\n", i, a->panels[i].side, a->panels[i].open );
     n += snprintf( text + n, sizeof text - n, "export %d\n", (int)g_export.kinds[0] + 2 * g_export.kinds[1] + 4 * g_export.kinds[2] );
     if ( g_project.where[0] ) n += snprintf( text + n, sizeof text - n, "projects %s\n", g_project.where );
@@ -230,6 +235,7 @@ static void state_load()
         if ( sscanf( p, "library %d", &i ) == 1 ) a->show_library = i != 0;
         if ( sscanf( p, "export %d", &i ) == 1 ) for ( int k = 0; k < EXPORT_KINDS; ++k ) g_export.kinds[k] = i >> k & 1;
         if ( sscanf( p, "realtime %d", &i ) == 1 ) g_run.paced = i != 0;
+        if ( sscanf( p, "allsettings %d", &i ) == 1 ) g_sim.all = i != 0;
         if ( sscanf( p, "sides %f %f %f", f, f + 1, f + 2 ) == 3 ) for ( int k = 0; k < 3; ++k ) a->side_size[k] = clamp_of( f[k], 120.f, 900.f );
         if ( sscanf( p, "panel %d %d %d", &i, &x, &y ) == 3 && i >= 0 && i < PANEL_COUNT ) { a->panels[i].side = (Side)clamp_of( x, 0, SIDE_COUNT - 1 ); a->panels[i].open = y != 0; }
     }
@@ -1066,6 +1072,32 @@ static bool write_units( const char *block, const char *units )
     return true;
 }
 // The value typed for a block's setting. False, nothing changed and `give_why` said, when it is no good.
+// A value on an input. It goes by the text and not by the drawing, which may be of a moment ago.
+static bool write_put( Str value )
+{
+    App *a = &g_app;
+    Arena *keep = &a->file->arena;
+    const bool edge = !a->give_name[0];
+    const Str to = edge ? str_fmt( ui_arena(), "self.%s", a->give_block ) : str_fmt( ui_arena(), "%s.%s", a->give_block, a->give_name );
+    int others = 0;
+    for ( int i = 0; i < a->doc->items.count; ++i )
+        if ( const Item& it = a->doc->items[i]; edge ? it.kind == ITEM_OUTPUT : it.kind == ITEM_BLOCK && !strcmp( it.name.p, a->give_block ) ) others += edge ? 1 : it.in.count;
+    Str text, placed;
+    snprintf( a->give_why, sizeof a->give_why, "%s", "That does not read as a value for an input. One looks like 9.8, 150 mm or param.name." );
+    if ( !edit_put( keep, a->file->text, a->doc->name, to, others == 1, value, &text ) ) return false;
+    if ( value.n )
+    {
+        const Str why = doc_input_wrong( ui_arena(), a->path, a->stdlib, copies_with( text ), str( edge ? "" : a->give_block ), str( edge ? a->give_block : a->give_name ) );
+        if ( why.n ) { snprintf( a->give_why, sizeof a->give_why, "%s", why.p ); return false; }
+    }
+    if ( value.n && !still_reads( text ) ) return false;
+    a->give_why[0] = 0;
+    text = with_units( text );
+    if ( with_places( text, &placed ) ) text = placed;
+    file_change( a->file, EDIT_MODEL, text, {}, value.n ? str_fmt( keep, "putting %s on %s", a->give, to.p + ( edge ? 5 : 0 ) ) : str_fmt( keep, "taking %s off %s", a->give_was, to.p + ( edge ? 5 : 0 ) ) );
+    doc_request( a->path );
+    return true;
+}
 static bool write_value()
 {
     App *a = &g_app;
@@ -1077,6 +1109,7 @@ static bool write_value()
         snprintf( a->give_why, sizeof a->give_why, "%s", units_bad( *block_named( a->give_block ), a->give ).p );
         return false;
     }
+    if ( a->give_input ) return write_put( value );
     Arena *keep = &a->file->arena;
     Str text, placed;
     if ( !edit_give( keep, a->file->text, a->doc->name, str( a->give_block ), str( a->give_name ), value, &text ) || !still_reads( text ) )
@@ -1120,6 +1153,7 @@ static void delete_selected()
     if ( !can_shape() || canvas_busy() || a->loading ) return;
     if ( g_canvas.many.count || ( item >= 0 && a->doc->items[item].kind == ITEM_BLOCK ) ) { delete_blocks(); return; }
     if ( item >= 0 && a->doc->items[item].kind != ITEM_VALUE ) { delete_member( item ); return; }
+    for ( int w = 0; item >= 0 && w < a->doc->wires.count; ++w ) if ( a->doc->wires[w].src == item ) wire = w;      // a value goes with its wire
     if ( g_canvas.sel_group >= 0 ) { ungroup_selected(); return; }
     if ( wire < 0 ) return;
     write_wire( { true, wire, {}, { -1, 0, false } } );
@@ -1693,7 +1727,7 @@ static void write_left_value()
     App *a = &g_app;
     if ( !a->give_due ) return;
     a->give_due = false;
-    if ( !write_value() ) snprintf( a->notice, sizeof a->notice, "%s%s%s stays as it was. %s", a->give_block, a->give_units ? "" : ".", a->give_units ? "" : a->give_name, a->give_why );
+    if ( !write_value() ) snprintf( a->notice, sizeof a->notice, "%s%s%s stays as it was. %s", a->give_block, a->give_units || !a->give_name[0] ? "" : ".", a->give_units ? "" : a->give_name, a->give_why );
 }
 static void begin_giving( End at )
 {
@@ -1701,6 +1735,7 @@ static void begin_giving( End at )
     write_left_value();             // from one straight to the next
     const Item& it = a->doc->items[at.item];
     a->give_units = at.port >= 0;
+    a->give_input = false;
     const Str name = a->give_units ? Str{} : port_of( a->doc, at ).name;
     const Setting *s = a->give_units ? nullptr : setting_named( it.settings, name );
     if ( s && s->given && s->value.n >= (int)sizeof a->give ) { snprintf( a->notice, sizeof a->notice, "That value is too long to change here. It is on line %d.", it.line ); return; }
@@ -1714,6 +1749,82 @@ static void begin_giving( End at )
     g_ui.caret = (int)strlen( a->give );
     g_ui.all = a->give[0] != 0;
 }
+// The value that is wired to an input as it is, or nothing.
+static Str value_on( const Doc *d, End in )
+{
+    for ( int w = 0; w < d->wires.count; ++w ) if ( goes_to( d->wires[w], in ) && d->items[d->wires[w].src].kind == ITEM_VALUE ) return value_bare( d->items[d->wires[w].src].name );
+    return {};
+}
+// A number, or text, for an input: over the one it has, or in place of what is wired there.
+static void begin_putting( End in )
+{
+    App *a = &g_app;
+    write_left_value();
+    const Item& it = a->doc->items[in.item];
+    const Str now = value_on( a->doc, in );
+    if ( now.n >= (int)sizeof a->give ) { snprintf( a->notice, sizeof a->notice, "That value is too long to change here." ); return; }
+    snprintf( a->give_block, sizeof a->give_block, "%s", it.name.p );
+    snprintf( a->give_name, sizeof a->give_name, "%s", it.kind == ITEM_BLOCK ? it.in[in.port].name.p : "" );
+    snprintf( a->give, sizeof a->give, "%s", now.n ? now.p : "" );
+    memcpy( a->give_was, a->give, sizeof a->give );
+    a->giving = a->give_input = true;
+    a->give_units = a->give_bad = false;
+    g_ui.focus = ui_key( "block value" );
+    g_ui.caret = (int)strlen( a->give );
+    g_ui.all = a->give[0] != 0;
+}
+// The next input of the block that has nothing wired to it, or -1.
+static int next_open( const Item& it, int port, int step )
+{
+    for ( int n = 1; n < it.in.count; ++n )
+        if ( const int k = ( port + n * step + n * it.in.count ) % it.in.count; !it.in[k].wires ) return k;
+    return -1;
+}
+static void input_field( Box *canvas )
+{
+    App *a = &g_app;
+    const Doc *d = a->doc;
+    const u64 key = ui_key( "block value" );
+    const ItemKind kind = a->give_name[0] ? ITEM_BLOCK : ITEM_OUTPUT;
+    int item = 0, port = 0;
+    while ( item < d->items.count && ( d->items[item].kind != kind || strcmp( d->items[item].name.p, a->give_block ) ) ) ++item;
+    const int ports = item < d->items.count ? d->items[item].in.count : 0;
+    while ( a->give_name[0] && port < ports && strcmp( d->items[item].in[port].name.p, a->give_name ) ) ++port;
+    if ( port >= ports || !can_edit() ) { a->giving = false; return; }
+    const Item& it = d->items[item];
+    bool done = false;
+    int step = 0;
+    for ( int i = 0; g_ui.focus == key && i < os_event_count(); ++i )
+    {
+        OS_Event *e = os_event( i );
+        if ( e->kind != EV_KEY ) continue;
+        if ( e->key == KEY_ESC ) { a->giving = false; g_ui.focus = 0; return; }
+        if ( e->key == KEY_ENTER ) done = true;
+        if ( e->key == KEY_TAB ) { done = true; step = e->mods & MOD_SHIFT ? -1 : 1; }
+    }
+    // Left of the port, where the value is going to be.
+    const Port& p = it.in[port];
+    const V2 at = to_screen( end_at( d, { item, port, false } ) );
+    const float wide = S( 190 ), h = S( T().row_height + 2 );
+    ui_push( canvas );
+    Box *box = ui_box( BOX_FLOAT | BOX_SHADOW | BOX_COLUMN, px( wide ), sum_size() );
+    box->fill = T().tooltip_bg;
+    box->radius = S( T().ui_radius );
+    box->at = float_at( at.x - S( 12 ) - wide, at.y - h * 0.5f, wide, h + S( 24 ) );
+    ui_push( box );
+    if ( ui_field( "block value", a->give, sizeof a->give, "a number" ) ) a->give_bad = false;
+    const int next = next_open( it, port, step ? step : 1 );
+    if ( a->give_bad ) ui_prose( str( a->give_why ), wide - S( 8 ), T().warn );
+    else ui_label( str_fmt( ui_arena(), "%s  %s%s", it.kind == ITEM_BLOCK ? p.name.p : it.name.p, untoned( member_text( {}, p.type, p.scalar ) ).p, next >= 0 ? "   Tab: next" : "" ), T().text_muted, S( 7 ) )->font_size = S( T().small_size );
+    ui_pop();
+    ui_pop();
+    if ( g_ui.focus != key ) { a->giving = false; a->give_due = true; return; }
+    if ( !done ) return;
+    if ( !write_value() ) { a->give_bad = true; return; }
+    a->giving = false;
+    g_ui.focus = 0;
+    if ( step && next >= 0 ) begin_putting( { item, next, false } );
+}
 // Over the value. Enter or a click elsewhere keeps what was typed, Tab does and goes to the next
 // setting, Esc does not. Nothing at all is the default.
 static void value_field( Box *canvas )
@@ -1722,6 +1833,7 @@ static void value_field( Box *canvas )
     if ( !a->giving ) return;
     g_ui.tip_hold = true;
     g_ui.tip_held_at = g_ui.mouse;
+    if ( a->give_input ) { input_field( canvas ); return; }
     const Doc *d = a->doc;
     const u64 key = ui_key( "block value" );
     int item = 0, slot = 0;
@@ -2181,6 +2293,9 @@ static void hotkeys()
             e->text = 0xffff;                       // not into the field that this opens
             open_find();
         }
+        // With an input in the hand, a number goes there. The box it opens takes the key itself.
+        if ( e->kind == EV_TEXT && !g_ui.focus && a->doc && can_edit() && !a->loading && ( ( e->text >= '0' && e->text <= '9' ) || e->text == '-' || e->text == '+' || e->text == '.' || e->text == '"' ) )
+            if ( const End in = hand_input( a->doc ); in.item >= 0 ) { canvas_let_go(); begin_putting( in ); }
         if ( e->kind != EV_KEY ) continue;
         char path[1024];
         if ( e->mods & MOD_CTRL )
@@ -2261,12 +2376,12 @@ static void app_frame()
         if ( a->fit_next && rect_w( g_canvas.view ) > 10 ) { a->fit_next = false; canvas_frame_rect( a->doc->bounds, 1.5f, true, S( 60 ) ); }
         canvas_build( a->doc );
         g_canvas.stale = a->loading;
-        auto [open, moved, wired, add, give] = canvas_input( a->doc, canvas, can_edit() );
+        auto [open, moved, wired, add, give, put] = canvas_input( a->doc, canvas, can_edit() );
         if ( ui_signal( canvas ).clicked && !g_ui.moved ) end_peek();
         if ( moved ) write_places();
         if ( wired.any ) write_wire( wired );
         if ( is_new( add ) ) begin_adding( new_kind( add ), "", "" );
-        if ( give.item >= 0 ) begin_giving( give );
+        if ( give.item >= 0 ) put ? begin_putting( give ) : begin_giving( give );
         follow_held( released );
         find_popup( canvas );
         member_popup( canvas );

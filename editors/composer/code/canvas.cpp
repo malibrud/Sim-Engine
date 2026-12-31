@@ -269,7 +269,8 @@ static bool follow_press( Doc *d, const Signal& s, bool editable, WireAsk *wired
 // An item to open or -1; blocks or a wire to write down; the list on the edge to add to, by hand;
 // the setting of a block to type a value for.
 // `give`: the setting of a block to type a value for, or, when it is no setting, the block to type units for.
-struct CanvasAsk { int open; bool moved; WireAsk wired; End add, give; };
+// Or the input that a value is on, to type another.
+struct CanvasAsk { int open; bool moved; WireAsk wired; End add, give; bool put = false; };
 static CanvasAsk canvas_input( Doc *d, const Box *box, bool editable )
 {
     Canvas *c = &g_canvas;
@@ -285,7 +286,7 @@ static CanvasAsk canvas_input( Doc *d, const Box *box, bool editable )
     canvas_cool();
     if ( s.hover && !s.dragging && !carried ) find_hot( d, to_world( g_ui.mouse ), editable );
     if ( is_end( c->hot_end ) ) g_ui.cursor = CURSOR_HAND;
-    if ( c->hot_value || c->hot_units ) g_ui.cursor = CURSOR_TEXT;
+    if ( c->hot_value || c->hot_units || ( editable && c->hot_item >= 0 && d->items[c->hot_item].kind == ITEM_VALUE ) ) g_ui.cursor = CURSOR_TEXT;
     if ( s.pressed )
     {
         c->press_world = to_world( g_ui.mouse );
@@ -305,6 +306,11 @@ static CanvasAsk canvas_input( Doc *d, const Box *box, bool editable )
     {
         canvas_select( c->hot_item );
         return { -1, moved, wired, none, { c->hot_item, c->hot_units ? 0 : -1 - c->hot_slot, false } };
+    }
+    if ( s.clicked && editable && !d->leaf && c->hot_item >= 0 && d->items[c->hot_item].kind == ITEM_VALUE && !( os_mods() & ( MOD_CTRL | MOD_SHIFT ) ) )
+    {
+        canvas_select( c->hot_item );
+        for ( int w = 0; w < d->wires.count; ++w ) if ( d->wires[w].src == c->hot_item ) return { -1, moved, wired, none, { d->wires[w].dst, d->wires[w].dst_port, false }, true };
     }
     if ( s.clicked && ( os_mods() & ( MOD_CTRL | MOD_SHIFT ) ) )
     {
@@ -557,7 +563,7 @@ static void draw_hand_words( const Doc *d )
     if ( !canvas_wiring() || c->press == Canvas::PRESS_PAN || !rect_has( c->view, g_ui.mouse ) ) return;
     HandWords words = hand_words( d );
     float size = S( T().small_size ), row = S( 19 ), pad = S( 8 );
-    float w = max_of( toned_width( FONT_UI, size, words.what ), text_width( FONT_UI, size, words.where ) ) + 2 * pad + 2, h = 2 * row + pad;
+    float w = max_of( toned_width( FONT_UI, size, words.what ), max_of( text_width( FONT_UI, size, words.where ), text_width( FONT_UI, size, words.more ) ) ) + 2 * pad + 2, h = ( words.more.n ? 3 : 2 ) * row + pad;
     float x = c->wire_end.output ? g_ui.mouse.x - S( 16 ) - w : g_ui.mouse.x + S( 16 ), y = g_ui.mouse.y + S( 18 );
     x = floorf( clamp_of( x, c->view.x0 + pad, max_of( c->view.x0 + pad, c->view.x1 - pad - w ) ) );
     if ( y + h > c->view.y1 - pad ) y = g_ui.mouse.y - S( 18 ) - h;
@@ -567,6 +573,7 @@ static void draw_hand_words( const Doc *d )
     y += pad * 0.5f;
     d_toned( FONT_UI, size, { x + pad, y, x + w, y + row }, words.what );
     d_text_in( FONT_UI, size, { x + pad, y + row, x + w, y + 2 * row }, words.bad ? T().error : T().select, words.where );
+    if ( words.more.n ) d_text_in( FONT_UI, size, { x + pad, y + 2 * row, x + w, y + 3 * row }, T().text_muted, words.more );
 }
 
 // Beside the mouse: what letting go of blocks would do, besides putting them there.
@@ -633,7 +640,7 @@ static void draw_hints( const Doc *d )
         { "+ on the edge", "add a setting, input or output: click, or drag to a block", IN_COMPOSITE },
         { "Click a +",    "add a setting, input, output or state", IN_LEAF },
         { "Click a value", "type over it, or over the units below a block's name", IN_COMPOSITE },
-        { "Click a port", "carry a wire to the next click, pan and zoom on the way", IN_COMPOSITE },
+        { "Click a port", "carry a wire to the next click, or type a number for an input", IN_COMPOSITE },
         { "Click",        "select, trace its wires", IN_COMPOSITE },
         { "Click",        "select, and see what belongs with it", IN_LEAF },
         { "Ctrl+click",   "select one more, or Shift+drag a box around some", IN_COMPOSITE },

@@ -42,6 +42,7 @@ Under WSL it draws in software unless told to use the graphics card:
 | Drag from a block's port to the edge | make an input or output of the composite, wired to it |
 | + on the edge | add an input, output or setting: click and type it in, or drag to a block's port. In a leaf, a state too |
 | Click a port | the same as a drag from it, carried to the next click, with pan and zoom on the way |
+| Click an input, then type | put a number on it, with no block or setting to make it; Tab goes on to the next open input |
 | Drag from Nodes, Space | add a block: from the list, or by part of its name, at the mouse. Space makes a new leaf too |
 | Ctrl+G, Ctrl+Shift+G | put a group around the selected blocks, take the selected group away |
 | F2 | rename the selected block, group, input, output, setting or state |
@@ -340,6 +341,15 @@ click the port it goes to. Any other click leaves it in the hand, and so does on
 far out to show its ports. Esc, or the port it came from, puts it back. Opening another file does
 too. The wheel also zooms while a wire is dragged.
 
+An input that is to have a fixed number needs no block for it: click the input, and type. The first digit
+or minus sign puts the wire down and opens a box at the port. Enter or a click elsewhere keeps the number,
+Tab keeps it and goes on to the block's next input with nothing on it, and Esc does not. As for a setting,
+the number is in the input's own unit or has one of its own, `5 deg`, and one that the input can't have is
+refused with the reason. It takes the place of a wire that was there. An output of the composite can have
+one too. In the drawing the number is a pill beside the port: click it to type another, or empty the
+box, or press Delete, to take it off. An input for text takes it in quotes. A record, such as a
+vector, has no one number, and gets a setting instead. In the text it is `0 --> merge.x;`.
+
 In the text a new wire is a line of its own, below the last wire into the same block, or else the
 last one out of the block it comes from. One that moves or goes changes its own line where
 nothing else hangs on it, and a chain is split where a link is taken out of the middle.
@@ -358,6 +368,13 @@ recorded channels. Click a value to change it, x takes a line out, and part of a
 the drawing, a setting that the simulation gives another value says so in orange. A value typed on a
 block goes into the model, as always. Undo goes back over all of the files in the order things were
 done, and Save writes those that have changed, with their comments as they were.
+
+*Changed* lists those values. *All* lists every setting of the model instead, block by block, with its value
+and the file that gives it: the `.settings` file, the `.sim`, the composite that sets it on the block, or the block's
+own `.se`. A setting that follows another one is folded under that one, and + shows it. A block's starting
+values are folded too. A value typed here goes to the same place as one in *Changed*, x takes it out
+again, and a click on the name shows the block in the drawing. The mouse over a row says what the value would be without
+the one for the run. A setting that decides the size of something can't be changed here, only in the model.
 
 After the first run, another value runs it again at once, as does another duration or curve. Anything
 that needs the compiler waits for Run: blocks, wires, the step, the solver, and settings that decide the

@@ -161,6 +161,8 @@ void doc_settled( Arena *a, const char *path, const char *stdlib, Array<WorkText
 // Whether a setting's value is one its type can have: of a block, or of the open node itself when
 // `block` is empty, or what one of its states starts at. The front end only says so once a whole simulation is put together.
 Str  doc_value_wrong( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Str block, Str setting, bool state = false );
+// The same of what is wired to an input as a value: of a block, or an output of the open node when `block` is empty.
+Str  doc_input_wrong( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Str block, Str port );
 // The types of its blocks that no root has, each once. False when the node itself does not resolve.
 bool doc_missing( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Array<Str> *out );
 // Whether the composite at `path`, one of `copies`, has itself somewhere inside, which nothing can build.

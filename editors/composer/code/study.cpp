@@ -486,26 +486,65 @@ static u64 own_files( const se::Model& m )
     return all;
 }
 
+// Puts the settings in the order the panel lists them in. `under`: 0 for one that follows another, else -1.
+static void arrange( SimCheck *out, std::vector<int>& under )
+{
+    const Array<SimSlot>& slots = out->slots;
+    std::map<string, int> at;
+    for ( int i = 0; i < slots.count; ++i ) at[slots[i].path.p] = i;
+    std::vector<std::vector<int>> kids( slots.count );
+    std::vector<string> owners;
+    std::map<string, std::vector<int>> of, starts;
+    for ( int i = 1; i < slots.count; ++i )             // the first is the duration, which has its own place
+    {
+        const string owner = slots[i].owner.p, follows = slots[i].follows.n ? slots[i].follows.p : "";
+        const auto to = under[i] < 0 ? at.end() : at.find( follows.substr( 0, follows.find_first_of( " ," ) ) );
+        if ( to != at.end() ) { kids[to->second].push_back( i ); continue; }
+        if ( !of.count( owner ) && !starts.count( owner ) ) owners.push_back( owner );
+        ( slots[i].state ? starts : of )[owner].push_back( i );
+        out->settable += !slots[i].state;
+    }
+    std::function<void( int, int, const string& )> add = [&]( int i, int depth, const string& owner )
+    {
+        const int row = out->rows.count;
+        push( &out->arena, &out->rows, SimRow{ i, depth, 0, put( &out->arena, owner ) } );
+        for ( int k : kids[i] ) add( k, depth + 1, owner );
+        out->rows[row].kids = out->rows.count - row - 1;
+    };
+    for ( const string& owner : owners )
+    {
+        for ( int i : of[owner] ) add( i, 0, owner );
+        if ( starts[owner].empty() ) continue;
+        const int row = out->rows.count;
+        push( &out->arena, &out->rows, SimRow{ -1, 0, 0, put( &out->arena, owner ) } );
+        for ( int i : starts[owner] ) add( i, 1, owner );
+        out->rows[row].kids = out->rows.count - row - 1;
+    }
+}
+
 // Everything about it that the panel shows, and what tells one program from another.
 static void describe( const Whole& w, const Whole& plain, SimCheck *out )
 {
     Arena *a = &out->arena;
     const se::Model& m = w.model;
-    std::map<string, string> model;
+    std::map<string, std::pair<string, string>> model;
     if ( plain.ok )
     {
-        for ( const se::SettingSlot& s : plain.model.settings ) model[s.path] = slot_text( s );
-        for ( const se::Leaf& l : plain.model.leaves ) for ( const se::StateSlot& s : l.states ) model[join( l.path, s.name )] = state_text( s );
-        model["sim.duration"] = short_number( plain.model.duration );
+        for ( const se::SettingSlot& s : plain.model.settings ) model[s.path] = { slot_text( s ), s.given_in };
+        for ( const se::Leaf& l : plain.model.leaves ) for ( const se::StateSlot& s : l.states ) model[join( l.path, s.name )] = { state_text( s ), s.given_in };
+        model["sim.duration"] = { short_number( plain.model.duration ), "" };
     }
-    auto was = [&]( const string& path ) { auto at = model.find( path ); return at == model.end() ? Str{} : put( a, at->second ); };
+    auto was = [&]( const string& path ) { auto at = model.find( path ); return at == model.end() ? Str{} : put( a, at->second.first ); };
+    auto was_in = [&]( const string& path ) { auto at = model.find( path ); return at == model.end() ? Str{} : put( a, at->second.second ); };
+    std::vector<int> under{ -1 };           // for each slot, the one it follows
     string orders, links, fixed = m.solver + " " + number( m.step ) + " " + entry( *w.sim, "root" )->root.str() + "\n";
     push( a, &out->slots, SimSlot{ str( "sim.duration" ), str( "s" ), put( a, short_number( m.duration ) ), was( "sim.duration" ) } );
     auto order = [&]( bool cut, bool text, const string& path, const string& value ) { orders += string( text ? "t" : cut ? "d" : "v" ) + " " + path + " " + value + "\n"; };
     for ( const se::SettingSlot& s : m.settings )
     {
         const string text = slot_text( s ), unit = s.is_text || s.enm ? "" : s.unit.str();
-        push( a, &out->slots, SimSlot{ put( a, s.path ), put( a, unit == "-" ? "" : unit ), put( a, text ), was( s.path ), put( a, s.link ), s.linked, s.structural, false } );
+        push( a, &out->slots, SimSlot{ put( a, s.path ), put( a, unit == "-" ? "" : unit ), put( a, text ), was( s.path ), put( a, s.link ), s.linked, s.structural, false, put( a, s.owner ), put( a, s.given_in ), was_in( s.path ), put( a, s.placed_in ) } );
+        under.push_back( s.linked && !s.preset ? 0 : -1 );
         if ( s.structural ) { fixed += s.path + "=" + text + "\n"; continue; }
         if ( s.linked ) links += s.path + "\n";
         if ( s.linked && !s.preset ) continue;
@@ -524,9 +563,11 @@ static void describe( const Whole& w, const Whole& plain, SimCheck *out )
                 links += path + "=" + ( s.linked && !s.preset ? "" : number( s.initial ) ) + "\n";
                 continue;
             }
-            push( a, &out->slots, SimSlot{ put( a, path ), put( a, unit == "-" ? "" : unit ), put( a, state_text( s ) ), was( path ), put( a, s.link ), s.linked, false, true } );
+            push( a, &out->slots, SimSlot{ put( a, path ), put( a, unit == "-" ? "" : unit ), put( a, state_text( s ) ), was( path ), put( a, s.link ), s.linked, false, true, put( a, l.path ), put( a, s.given_in ), was_in( path ), put( a, s.placed_in ) } );
+            under.push_back( s.linked && !s.preset ? 0 : -1 );
             if ( !s.linked || s.preset ) order( s.linked, false, path, number( s.initial ) );
         }
+    arrange( out, under );
     orders += "v sim.duration " + number( m.duration ) + "\n";
     // The rest goes in as a settings source, where `clear` starts each list afresh.
     string rest = "inputs { clear; file = " + se::ast::string_literal( m.inputs.file ) + ";";

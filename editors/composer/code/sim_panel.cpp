@@ -446,6 +446,144 @@ static Str sim_finder( const char *id, char *typed, int cap, const char *hint, c
 // The problem the compiler has with one line of a file, of those it wrote "(name:line)" behind.
 static bool problem_at( Str problem, const WorkFile *f, int line ) { return f && strstr( problem.p, str_fmt( ui_arena(), "(%s:%d)", file_part( f->path.p ), line ).p ) != nullptr; }
 
+// Shows a setting's block in the drawing, selected, with all there is to say about it in Details.
+static void sim_show( const SimSlot& slot )
+{
+    App *a = &g_app;
+    const char *owner = slot.owner.p, *dot = strrchr( owner, '.' );
+    const bool top = !slot.owner.n;
+    const Str inside = dot ? str_copy( ui_arena(), owner, (int)( dot - owner ) ) : str( "" );
+    const Str name = top ? str_copy( ui_arena(), slot.path.p, (int)strcspn( slot.path.p, "." ) ) : str( dot ? dot + 1 : owner );
+    const ItemKind kind = top ? ITEM_SETTING : ITEM_BLOCK;
+    const Str file = top ? g_sim.check->root_path : slot.placed_in;
+    if ( !file.n || a->loading ) return;
+    a->panels[PANEL_DETAILS].open = true;
+    if ( a->doc && os_same_path( a->path, file.p ) && !strcmp( a->inside, inside.p ) )
+    {
+        for ( int i = 0; i < a->doc->items.count; ++i )
+            if ( a->doc->items[i].kind == kind && str_eq( a->doc->items[i].name, name ) ) { canvas_select( i ); canvas_show_item( a->doc, i ); }
+        return;
+    }
+    a->keep_kind = kind;
+    copy_text( a->keep_sel, name.p );
+    doc_open( file.p, true, inside.p );
+}
+static bool sim_unfolded( u64 key ) { for ( int i = 0; i < g_sim.unfolded_count; ++i ) if ( g_sim.unfolded[i] == key ) return true; return false; }
+static void sim_unfold( u64 key )
+{
+    SimState *s = &g_sim;
+    for ( int i = 0; i < s->unfolded_count; ++i ) if ( s->unfolded[i] == key ) { s->unfolded[i] = s->unfolded[--s->unfolded_count]; return; }
+    if ( s->unfolded_count == (int)( sizeof s->unfolded / sizeof s->unfolded[0] ) ) s->unfolded_count = 0;
+    s->unfolded[s->unfolded_count++] = key;
+}
+// Without the part of the name that the heading above says already.
+static const char *below( Str path, Str owner ) { return owner.n && path.n > owner.n && !memcmp( path.p, owner.p, owner.n ) && path.p[owner.n] == '.' ? path.p + owner.n + 1 : path.p; }
+// Every setting there is: its value, and the file that gives it.
+static void sim_all( float width )
+{
+    SimState *s = &g_sim;
+    const SimCheck *c = s->check;
+    const SimView& v = s->view;
+    ui_push( ui_box( 0, px( width ), sum_size() ) );
+    ui_field( "find a setting", s->find, sizeof s->find, "Find: part of a setting's name" );
+    ui_pop();
+    const float h = S( T().row_height ), mark = S( 16 ), off = S( 20 ), value_w = floorf( width * 0.27f ), from_w = floorf( width * 0.27f ), name_w = width - mark - off - value_w - from_w;
+    const char *group = nullptr;
+    int shown = 0;
+    for ( int r = 0; r < c->rows.count; ++r )
+    {
+        const SimRow& row = c->rows[r];
+        const SimSlot *slot = row.slot >= 0 ? &c->slots[row.slot] : nullptr;
+        if ( s->find[0] && ( !slot || !str_has_nocase( slot->path, str( s->find ) ) ) ) continue;
+        ++shown;
+        if ( !group || strcmp( group, row.owner.p ) )
+        {
+            group = row.owner.p;
+            ui_gap( S( 5 ) );
+            Box *b = small_label( row.owner.n ? row.owner : v.root, T().text_muted, S( 2 ) );
+            b->font = FONT_BOLD;
+        }
+        const u64 key = slot ? ui_key( slot->path.p, ui_key( "all of" ) ) : ui_key( row.owner.p, ui_key( "starts of" ) );
+        const bool open = s->find[0] || !row.kids || sim_unfolded( key );
+        const int skip = open ? 0 : row.kids;
+        const float in = s->find[0] ? 0 : S( 12 ) * row.depth;
+        ui_push( ui_box( 0, px( width ), px( h ) ) );
+        Box *fold = ui_box( row.kids && !s->find[0] ? BOX_CLICK | BOX_HOT | BOX_CENTER : 0, px( mark + in ), px( h ), ui_key( "fold", key ) );
+        if ( row.kids && !s->find[0] )
+        {
+            fold->text = str( open ? "-" : "+" );
+            fold->color = T().text_muted;
+            const Signal sig = ui_signal( fold );
+            if ( sig.hover ) tip_line( TONE_PLAIN, slot ? str_fmt( ui_arena(), "%d %s it", row.kids, row.kids == 1 ? "follows" : "follow" ) : str( "What its states begin at" ) );
+            if ( sig.clicked ) sim_unfold( key );
+        }
+        if ( !slot )
+        {
+            ui_label( str_fmt( ui_arena(), "starting values, %d", row.kids ), T().text_muted, S( 2 ) );
+            ui_pop();
+            r += skip;
+            continue;
+        }
+        const SimValue *given = nullptr;
+        for ( int i = 0; i < v.values.count; ++i ) if ( str_eq( v.values[i].path, slot->path ) ) given = &v.values[i];
+        const bool follows = slot->follows.n && !given;
+        const Str now = given ? value_bare( given->value ) : with_unit( slot->value, slot->unit );
+        const Str file = given ? str( file_part( ( given->in_root ? s->file : s->settings )->path.p ) ) : str( file_part( slot->given_in.p ? slot->given_in.p : "" ) );
+        const Str whence = follows ? str_fmt( ui_arena(), "follows %s", below( slot->follows, row.owner ) ) : file;
+        // In words, for the name and for the file.
+        Str says = follows ? str_fmt( ui_arena(), "%s follows %s, as %s says.", slot->path.p, slot->follows.p, file.p ) : str_fmt( ui_arena(), "%s is %s, from %s.", slot->path.p, now.p, file.p );
+        if ( given && slot->follows.n ) says = str_fmt( ui_arena(), "%s Without that it follows %s.", says.p, slot->follows.p );
+        else if ( given && slot->model.n ) says = str_fmt( ui_arena(), "%s Without that it is %s, from %s.", says.p, with_unit( slot->model, slot->unit ).p, file_part( slot->model_in.p ? slot->model_in.p : "" ) );
+        Box *name = ui_box( BOX_CLICK | BOX_HOT | BOX_CLIP, px( max_of( name_w - in, S( 40 ) ) ), px( h ), ui_key( "show", key ) );
+        name->text = str( below( slot->path, row.owner ) );
+        name->pad = S( 2 );
+        name->radius = S( T().ui_radius );
+        name->color = given ? T().warn : follows ? T().text_muted : slot->state ? T().text_state : T().text;
+        const Signal sig = ui_signal( name );
+        if ( sig.hover ) { tip_line( TONE_PLAIN, says ); tip_line( TONE_PLAIN, str( "Click to see it in the drawing" ) ); }
+        const bool show = sig.clicked;
+        const char *typed = nullptr;
+        if ( slot->structural )
+        {
+            Box *b = ui_box( BOX_CLIP, px( value_w ), px( h ), ui_key( "fixed", key ) );
+            b->text = now;
+            b->color = T().text_muted;
+            b->pad = S( 7 );
+            if ( ui_signal( b ).hover ) tip_line( TONE_PLAIN, str( "It decides how much of something there is, so only the model can say it" ) );
+        }
+        else typed = sim_value_cell( key, now, given ? T().warn : follows ? T().text_muted : T().text_value, value_w );
+        Box *from = ui_box( BOX_CLIP, px( from_w ), px( h ), ui_key( "from", key ) );
+        from->text = whence;
+        from->font_size = S( T().small_size );
+        from->color = given ? T().warn : T().text_muted;
+        from->pad = S( 4 );
+        if ( ui_signal( from ).hover ) tip_line( TONE_PLAIN, says );
+        bool out = false;
+        if ( given )
+        {
+            Box *x = ui_box( BOX_CLICK | BOX_HOT | BOX_CENTER, px( off ), px( h ), ui_key( "off", key ) );
+            x->text = str( "x" );
+            x->color = T().text_muted;
+            const Signal gone = ui_signal( x );
+            if ( gone.hover ) tip_line( TONE_PLAIN, str( "Take it out, so that the model's own value counts" ) );
+            out = gone.clicked;
+        }
+        ui_pop();
+        for ( int p = 0; given && p < c->problems.count; ++p )
+            if ( problem_at( c->problems[p], given->in_root ? s->file : s->settings, given->line ) ) { ui_push( ui_box( BOX_COLUMN, px( width ), sum_size() ) ); ui_prose( c->problems[p], width - S( 8 ), T().warn, S( T().small_size ) ); ui_pop(); }
+        r += skip;
+        // What is above has changed the text, and with it what this list is made of.
+        if ( out ) { sim_set( slot->path, "" ); break; }
+        if ( typed && *typed && strcmp( typed, now.p ) )
+        {
+            if ( !sim_set( slot->path, typed ) ) snprintf( g_app.notice, sizeof g_app.notice, "%s stays as it was. %s", slot->path.p, value_unread( typed ) );
+            break;
+        }
+        if ( show ) { sim_show( *slot ); break; }
+    }
+    if ( !shown ) small_label( str( "Nothing has that in its name." ), T().warn, S( 7 ) );
+}
+
 static void sim_values( float width )
 {
     SimState *s = &g_sim;
@@ -458,7 +596,27 @@ static void sim_values( float width )
         if ( others > 1 ) beside = str_fmt( ui_arena(), "%s   shared by %d sims", beside.p, others );
         if ( !s->settings ) beside = str_fmt( ui_arena(), "%s can't be read", beside.p );
     }
-    sim_section( "VALUES FOR THIS RUN", beside, width );
+    const SimCheck *c = s->check;
+    if ( !c || c->rows.count )              // none: it is still being looked at
+    {
+        ui_gap( S( 8 ) );
+        ui_push( ui_box( 0, px( width ), px( S( T().row_height ) ) ) );
+        small_label( str( "SETTINGS" ), T().text_muted )->font = FONT_BOLD;
+        ui_space( S( 10 ) );
+        const bool was = s->all;
+        if ( ui_button( str_fmt( ui_arena(), "Changed %d", v.values.count ).p, "Those that have a value for this run", !s->all ) ) s->all = false;
+        if ( ui_button( "All", str_fmt( ui_arena(), "Every setting, with its value and the file that gives it: %d to set, and below them those that follow one", c ? c->settable : 0 ).p, s->all ) ) s->all = true;
+        if ( was != s->all ) { s->editing = 0; state_save(); }
+        ui_pop();
+        if ( beside.n ) small_label( beside, T().text_muted, S( 2 ) );
+        if ( s->all && c ) sim_all( width );
+        if ( s->all ) return;
+    }
+    else
+    {
+        sim_section( "VALUES FOR THIS RUN", beside, width );
+        if ( s->all && !c->ok ) ui_prose( str( "All of the settings are here again once what is wrong is put right." ), width, T().text_muted, S( T().small_size ) );
+    }
     const float cell = floorf( width * 0.36f ), off = S( 26 );
     for ( int i = 0; i < v.values.count; ++i )
     {
@@ -659,7 +817,7 @@ static void sim_panel( float width )
     // Two columns: across the bottom there is room for both, at a side they go one above the other.
     const float pad = S( T().pad );
     const bool wide = g_app.panels[PANEL_SIM].side == SIDE_BOTTOM;
-    const float left = wide ? clamp_of( floorf( width * 0.36f ), S( 300 ), S( 520 ) ) : width;
+    const float left = wide ? s->all && s->file ? clamp_of( floorf( width * 0.46f ), S( 380 ), S( 680 ) ) : clamp_of( floorf( width * 0.36f ), S( 300 ), S( 520 ) ) : width;
     ui_push( ui_box( wide ? 0 : BOX_COLUMN, fill(), fill() ) );
     Box *list = ui_box( BOX_COLUMN | BOX_SCROLL | BOX_CLIP, wide ? px( left ) : fill(), wide ? fill() : pct( 0.5f ), ui_key( "sim setup" ) );
     list->pad = pad;

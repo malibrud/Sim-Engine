@@ -92,7 +92,16 @@ static bool item_takes( const Doc *d, int item )        // whether anything on i
 }
 
 // What is said beside the mouse: what is in the hand, and what it fits or what letting go does.
-struct HandWords { Str what, where; bool bad; };
+struct HandWords { Str what, where; bool bad; Str more; };
+// The input that was clicked to take the wire in the hand, where a number can be typed instead.
+static End hand_input( const Doc *d )
+{
+    const Canvas *c = &g_canvas;
+    const End none = { NO_ITEM, 0, false };
+    if ( !c->carried || c->wire_end.item < 0 ) return none;
+    if ( c->wire_lifted >= 0 ) { const Wire& w = d->wires[c->wire_lifted]; return w.sets ? none : End{ w.dst, w.dst_port, false }; }
+    return c->wire_end.output || c->wire_end.port < 0 || d->items[c->wire_end.item].missing ? none : c->wire_end;
+}
 static HandWords hand_words( const Doc *d )
 {
     const Canvas *c = &g_canvas;
@@ -151,6 +160,7 @@ static HandWords hand_words( const Doc *d )
     int n = 0;
     for ( int i = 0; i < d->items.count; ++i )
         for ( int k = first_end( d->items[i], out ); k < ( out ? d->items[i].out : d->items[i].in ).count; ++k ) n += port_call( d, { i, k, out } ) == CALL_FITS;
+    if ( hand_input( d ).item >= 0 ) w.more = str( "or type a number for it" );
     const char *kind = c->wire_end.port < 0 ? "setting" : out ? "output" : is_setting( d, c->wire_end ) ? "place" : "input";
     w.where = n ? str_fmt( ui_arena(), "fits %d %s%s", n, kind, n == 1 ? "" : "s" ) : str_fmt( ui_arena(), "fits no %s here", kind );
     return w;

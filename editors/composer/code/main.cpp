@@ -38,6 +38,7 @@ int main( int argc, char **argv )
         else if ( is( "--log" ) )            log = true;
         else if ( is( "--run" ) )            run = true;
         else if ( is( "--library" ) )        library = true;
+        else if ( is( "--settings" ) )       g_sim.all = true;
         else if ( argv[i][0] != '-' )        file = argv[i];
         else { fprintf( stderr, "composer: unknown option %s\n", argv[i] ); return 2; }
     }

@@ -82,6 +82,13 @@ because trim and batch runs build on it.
     unchanged. It needs the style guide first, and a rule for which comments belong
     to which line.
 
+14. **An icon for the composer.** Themed like the EnginPlot icon, so that the
+    applications look like one family. It waits for that icon, which is being
+    designed separately; what carries over (shape, colors, line weight) is taken
+    from the finished one. It has to read at 16 pixels, and goes into the Windows
+    program (title bar, taskbar, Explorer) and a Linux desktop entry.
+    *Asked for 2026-12-30.*
+
 ## Parked
 
 11. ~~**FMU export.**~~ Built (§14.5). Left out of it: saving and restoring a

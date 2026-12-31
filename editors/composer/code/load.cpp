@@ -1389,6 +1389,46 @@ Str doc_value_wrong( Arena *a, const char *path, const char *stdlib, Array<WorkT
     return str_copy( a, why.data(), (int)why.size() );
 }
 
+Str doc_input_wrong( Arena *a, const char *path, const char *stdlib, Array<WorkText> copies, Str block, Str port )
+{
+    using namespace load;
+    string why = "It can't be read there.";
+    const string of( block.p ? block.p : "", block.n ), name( port.p, port.n );
+    with_node( path, stdlib, copies, [&]( const se::NodeInfo& node, se::Diagnostics& diag )
+    {
+        const se::NodeInfo *to = &node;
+        if ( auto child = node.children.find( of ); !of.empty() ) to = child != node.children.end() ? child->second : nullptr;
+        const se::Field *f = !to ? nullptr : of.empty() ? to->output( name ) : to->input( name );
+        if ( !f ) return;
+        const se::Type t = of.empty() ? f->type : se::bind_type( f->type, units_of( node, diag )[of].of );
+        for ( const se::ast::Wire& w : node.def->structure.wires )
+            for ( const se::ast::Endpoint& e : w.dests )
+            {
+                if ( e.is_self != of.empty() || ( !e.is_self && ( e.segs.empty() || e.segs[0] != of ) ) ) continue;
+                const size_t at = e.is_self ? 0 : 1;
+                if ( e.segs.size() > at ? e.segs[at] != name : ( of.empty() ? to->outputs : to->inputs ).size() != 1 ) continue;
+                se::ast::Expr value;                // as a setting would be given it
+                value.loc = w.source.loc;
+                if ( !w.source.is_literal )
+                {
+                    value.kind = se::ast::Expr::Kind::Param;
+                    for ( size_t i = 1; i < w.source.segs.size(); ++i ) value.text += ( i > 1 ? "." : "" ) + w.source.segs[i];
+                }
+                else if ( t.is_record || t.enm || t.buffer )
+                {
+                    why = name + " takes a " + ( t.buffer ? "buffer" : last_segment( t.enm ? t.enm->fq : t.record->fq ) ) + ", which can't be typed here." + ( t.buffer ? "" : " Drag from it to the + of the settings, and give the new setting the value." );
+                    return;
+                }
+                else if ( w.source.is_text ) { value.kind = se::ast::Expr::Kind::String; value.text = w.source.str_value; }
+                else { value.number = w.source.value; value.text = w.source.text.substr( 0, w.source.text.find( ' ' ) ); value.unit.reset( w.source.unit.get() ); }
+                why = value_wrong( &value, t, name, node, diag );
+                value.unit.release();               // the wire's own
+                return;
+            }
+    } );
+    return str_copy( a, why.data(), (int)why.size() );
+}
+
 int doc_errors( const char *path, const char *stdlib, Array<WorkText> copies )
 {
     Doc *d = doc_load( path, stdlib, copies, true );
