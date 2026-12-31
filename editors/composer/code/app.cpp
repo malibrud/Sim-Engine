@@ -2126,59 +2126,98 @@ static void dock( Side side )
     if ( side == SIDE_LEFT ) splitter();
 }
 
+static void open_dialog()
+{
+    char path[1024];
+    if ( os_open_dialog( path, sizeof path ) || dialog_refused() ) doc_open( path, true );
+}
+static void next_wires()  { g_canvas.wire_style = ( g_canvas.wire_style + 1 ) % WIRE_STYLES; state_save(); }
+static void next_grid()   { g_canvas.grid_style = ( g_canvas.grid_style + 1 ) % GRID_STYLES; state_save(); }
+static void next_theme()  { theme_load( strcmp( g_app.theme_name, "dark" ) ? "dark" : "light", true ); state_save(); }
+static void switch_keys() { g_canvas.hints = !g_canvas.hints; state_save(); }
 static void toolbar()
 {
     App *a = &g_app;
-    Box *bar = ui_box( 0, fill(), px( S( T().row_height + 14 ) ), ui_key( "toolbar" ) );
+    const Doc *d = a->doc;
+    Box *bar = ui_box( 0, fill(), px( tool_height() + S( 14 ) ), ui_key( "toolbar" ) );
     bar->fill = T().panel_bg;
     ui_push( bar );
     ui_space( S( 6 ) );
-    char path[1024];
-    if ( ui_button( "New", "Ctrl+N: an empty composite. It gets its name and folder when it is first saved" ) ) doc_new();
-    if ( ui_button( "New leaf", "Ctrl+Shift+N: a node with code of its own. Its ports, settings and states are made here, its code in your editor" ) ) doc_new( true );
-    if ( ui_button( "New project", "A folder with a model, a simulation and the libraries it uses" ) ) project_begin();
-    if ( ui_button( "Open", "Ctrl+O, or drop a .se file on the window" ) && ( os_open_dialog( path, sizeof path ) || dialog_refused() ) ) doc_open( path, true );
-    if ( ui_button( "Back", "Alt+Left or Backspace", false, a->back_count > 0 ) ) go_back();
+    Tool make = { "New", ICON_NEW, "A composite, a leaf or a whole project", WORDS_FIRST };
+    make.menu = MENU_NEW;
+    tool_button( make );
+    if ( tool_button( { "Open", ICON_OPEN, "Ctrl+O, or drop a .se file on the window", WORDS_FIRST } ) ) open_dialog();
+    const bool mine = d && !d->library && a->file;
+    const WorkFile *undo = mine ? history_file( true ) : nullptr, *redo = mine ? history_file( false ) : nullptr;
+    if ( tool_button( { "Save", ICON_SAVE, mine && a->file->untitled ? "Ctrl+S: asks for its name and folder" : "Ctrl+S: whatever has changed, the simulation's files too", WORDS_FIRST, false, !( mine && ( a->file->untitled || any_dirty() ) ) } ) ) save_all();
+    if ( tool_button( { "Export", ICON_EXPORT, "The model as a program, a DLL or a static library", WORDS_FIRST, false, !can_export() || g_project.open } ) ) export_begin();
+    ui_space( S( 8 ) );
+    if ( tool_button( { "Undo", ICON_UNDO, undo ? str_fmt( ui_arena(), "Ctrl+Z: undo %s", edit_name( undo->undo[undo->undo.count - 1] ) ).p : nullptr, WORDS_NONE, false, !undo } ) ) history( true );
+    if ( tool_button( { "Redo", ICON_REDO, redo ? str_fmt( ui_arena(), "Ctrl+Shift+Z or Ctrl+Y: redo %s", edit_name( redo->redo[redo->redo.count - 1] ) ).p : nullptr, WORDS_NONE, false, !redo } ) ) history( false );
     ui_space( S( 10 ) );
-    if ( a->doc )
+    run_buttons();
+    ui_space( S( 10 ) );
+    if ( tool_button( { "Back", ICON_BACK, "Alt+Left or Backspace", WORDS_NONE, false, a->back_count == 0 } ) ) go_back();
+    ui_space( S( 6 ) );
+    if ( d )
     {
-        if ( !a->doc->untitled )
+        if ( !d->untitled && d->package.n )
         {
-            ui_label( str_fmt( ui_arena(), "%s%s", a->doc->package.p, a->doc->package.n ? " /" : "" ), T().text_muted );
-            ui_space( S( 6 ) );
+            ui_label( str_fmt( ui_arena(), "%s /", d->package.p ), T().text_muted );
+            ui_space( S( 5 ) );
         }
-        ui_label( a->file && file_dirty( a->file ) ? str_fmt( ui_arena(), "%s *", a->doc->name.p ) : a->doc->name, T().text )->font = FONT_BOLD;
-        ui_space( S( 10 ) );
-        if ( a->doc->library ) ui_label( str( a->doc->frozen ? "frozen copy, read-only" : "library, read-only" ), T().text_muted )->font_size = S( T().small_size );
-        else if ( a->file )
-        {
-            const WorkFile *undo = history_file( true ), *redo = history_file( false );
-            if ( ui_button( "Save", a->file->untitled ? "Ctrl+S: asks for its name and folder" : "Ctrl+S: whatever has changed, the simulation's files too", false, a->file->untitled || any_dirty() ) ) save_all();
-            if ( ui_button( "Undo", undo ? str_fmt( ui_arena(), "Ctrl+Z: undo %s", edit_name( undo->undo[undo->undo.count - 1] ) ).p : nullptr, false, undo != nullptr ) ) history( true );
-            if ( ui_button( "Redo", redo ? str_fmt( ui_arena(), "Ctrl+Shift+Z or Ctrl+Y: redo %s", edit_name( redo->redo[redo->redo.count - 1] ) ).p : nullptr, false, redo != nullptr ) ) history( false );
-            if ( a->doc->has_layout && ui_button( "Reset layout", "Back to the automatic arrangement: takes the layout section out", false, can_edit() ) ) reset_layout();
-        }
-        if ( a->doc->unreadable )
-        {
-            ui_space( S( 12 ) );
-            ui_label( str( "The text doesn't parse yet; showing the last good drawing" ), T().warn );
-        }
+        ui_label( a->file && file_dirty( a->file ) ? str_fmt( ui_arena(), "%s *", d->name.p ) : d->name, T().text )->font = FONT_BOLD;
+        ui_space( S( 12 ) );
+        if ( d->library ) { small_label( str( d->frozen ? "frozen copy, read-only" : "library, read-only" ), T().text_muted ); ui_space( S( 12 ) ); }
+        if ( d->unreadable ) { small_label( str( "The text doesn't parse yet; showing the last good drawing" ), T().warn ); ui_space( S( 12 ) ); }
     }
-    ui_space( S( 10 ) );
-    run_button();
+    // Room is kept for this whether it has something to say or not, or the words would come and go with it.
+    Box *says = ui_box( 0, sum_size(), fill() );
+    ui_push( says );
+    run_says();
+    ui_pop();
+    const float kept = max_of( S( 110 ) - tools_width( says ), 0.f );
     ui_fill();
-    if ( ui_button( "Export", "The model as a program, a DLL or a static library", false, can_export() && !g_project.open ) ) export_begin();
-    ui_space( S( 10 ) );
-    if ( ui_button( "Fit", "F: the whole drawing. With a selection, Z zooms to it" ) && a->doc ) canvas_frame_rect( a->doc->bounds, 1.5f, false, S( 60 ) );
-    if ( ui_button( WIRE_NAMES[g_canvas.wire_style], "W: rounded, curved, square" ) ) { g_canvas.wire_style = ( g_canvas.wire_style + 1 ) % WIRE_STYLES; state_save(); }
-    if ( ui_button( GRID_NAMES[g_canvas.grid_style], "G: dots, lines, off" ) ) { g_canvas.grid_style = ( g_canvas.grid_style + 1 ) % GRID_STYLES; state_save(); }
-    if ( ui_button( "Keys", "H: what the mouse and the keys do, in the corner of the drawing", g_canvas.hints ) ) { g_canvas.hints = !g_canvas.hints; state_save(); }
-    bool dark = !strcmp( a->theme_name, "dark" );
-    if ( ui_button( dark ? "Dark" : "Light", "T: switch theme. Edit themes/*.theme to change one; it reloads when saved" ) ) { theme_load( dark ? "light" : "dark", true ); state_save(); }
-    ui_space( S( 10 ) );
-    for ( Panel& p : a->panels ) if ( ui_button( p.title, p.tip, p.open ) ) { p.open = !p.open; state_save(); }
+    if ( tool_button( { "Fit", ICON_FIT, "F: the whole drawing. With a selection, Z zooms to it", WORDS_FIRST } ) && d ) canvas_frame_rect( d->bounds, 1.5f, false, S( 60 ) );
+    ui_space( S( 8 ) );
+    const char *icons[PANEL_COUNT] = {};
+    icons[PANEL_BROWSER] = ICON_NODES;
+    icons[PANEL_DETAILS] = ICON_DETAILS;
+    icons[PANEL_SIM]     = ICON_SIMULATE;
+    icons[PANEL_LOG]     = ICON_LOG;
+    for ( int i = 0; i < PANEL_COUNT; ++i )
+    {
+        Panel *p = &a->panels[i];
+        if ( tool_button( { p->title, icons[i], p->tip, WORDS_LAST, p->open } ) ) { p->open = !p->open; state_save(); }
+        ui_space( S( 2 ) );
+    }
+    ui_space( S( 6 ) );
+    Tool more = { "More", ICON_MORE, "Wires, grid, theme, the list of keys", WORDS_NONE };
+    more.menu = MENU_MORE;
+    tool_button( more );
     ui_space( S( 6 ) );
     ui_pop();
+    tools_fit( bar, g_ui.root->size[0].value - kept );
+}
+static void tool_menus()
+{
+    App *a = &g_app;
+    if ( menu_begin( MENU_NEW, 230 ) )
+    {
+        if ( menu_row( "Composite", "Ctrl+N", "An empty drawing. It gets its name and folder when it is first saved" ) ) doc_new();
+        if ( menu_row( "Leaf", "Ctrl+Shift+N", "A node with code of its own. Its ports, settings and states are made here, its code in your editor" ) ) doc_new( true );
+        if ( menu_row( "Project", "", "A folder with a model, a simulation and the libraries it uses" ) ) project_begin();
+        menu_end();
+    }
+    if ( menu_begin( MENU_MORE, 210 ) )
+    {
+        if ( menu_row( "Wires", WIRE_NAMES[g_canvas.wire_style], "W: rounded, curved, square", true ) ) next_wires();
+        if ( menu_row( "Grid", GRID_NAMES[g_canvas.grid_style], "G: dots, lines, off", true ) ) next_grid();
+        if ( menu_row( "Theme", a->theme_name, "T: dark or light. Edit themes/*.theme to change one; it reloads when saved", true ) ) next_theme();
+        if ( menu_row( "Key list", g_canvas.hints ? "on" : "off", "H: what the mouse and the keys do, in the corner of the drawing", true ) ) switch_keys();
+        if ( menu_row( "Reset layout", "", "Back to the automatic arrangement: takes the layout section out", false, !a->doc || !a->doc->has_layout || !can_edit() ) ) reset_layout();
+        menu_end();
+    }
 }
 
 // Something to decide, across the top of the drawing. One at a time.
@@ -2297,13 +2336,13 @@ static void hotkeys()
         if ( e->kind == EV_TEXT && !g_ui.focus && a->doc && can_edit() && !a->loading && ( ( e->text >= '0' && e->text <= '9' ) || e->text == '-' || e->text == '+' || e->text == '.' || e->text == '"' ) )
             if ( const End in = hand_input( a->doc ); in.item >= 0 ) { canvas_let_go(); begin_putting( in ); }
         if ( e->kind != EV_KEY ) continue;
-        char path[1024];
+        if ( e->key == KEY_ESC && g_tools.menu ) { g_tools.menu = MENU_NONE; continue; }
         if ( e->mods & MOD_CTRL )
         {
             if ( e->key == 'S' && a->giving && write_value() ) { a->giving = false; g_ui.focus = 0; }
             if ( e->key == 'S' && a->naming && !name_taken() && !name_wrong() ) { a->naming = false; g_ui.focus = 0; write_name(); }
             if ( e->key == 'N' && !canvas_busy() ) doc_new( e->mods & MOD_SHIFT );
-            if ( e->key == 'O' && ( os_open_dialog( path, sizeof path ) || dialog_refused() ) ) doc_open( path, true );
+            if ( e->key == 'O' ) open_dialog();
             if ( e->key == 'S' ) save_all();
             if ( e->key == 'R' && !canvas_busy() ) sim_run();
             if ( e->key == 'Z' ) history( !( e->mods & MOD_SHIFT ) );
@@ -2317,10 +2356,10 @@ static void hotkeys()
         {
             case 'F': if ( a->doc ) canvas_frame_rect( a->doc->bounds, 1.5f, false, S( 60 ) ); break;
             case 'Z': if ( a->doc && g_canvas.sel_item >= 0 ) canvas_show_item( a->doc, g_canvas.sel_item ); break;
-            case 'W': g_canvas.wire_style = ( g_canvas.wire_style + 1 ) % WIRE_STYLES; state_save(); break;
-            case 'G': g_canvas.grid_style = ( g_canvas.grid_style + 1 ) % GRID_STYLES; state_save(); break;
-            case 'H': g_canvas.hints = !g_canvas.hints; state_save(); break;
-            case 'T': theme_load( strcmp( a->theme_name, "dark" ) ? "dark" : "light", true ); state_save(); break;
+            case 'W': next_wires(); break;
+            case 'G': next_grid(); break;
+            case 'H': switch_keys(); break;
+            case 'T': next_theme(); break;
             case KEY_F2:
                 if ( a->doc && can_add() && !canvas_busy() && g_canvas.sel_group >= 0 ) begin_title( g_canvas.sel_group );
                 if ( a->doc && can_shape() && !canvas_busy() && g_canvas.sel_item >= 0 && a->doc->items[g_canvas.sel_item].kind != ITEM_VALUE && a->doc->items[g_canvas.sel_item].kind != ITEM_METHOD ) begin_naming( g_canvas.sel_item );
@@ -2408,6 +2447,7 @@ static void app_frame()
     ui_pop();
     ui_box( 0, fill(), px( S( 1 ) ) )->fill = T().panel_line;
     status_bar();
+    tool_menus();
     ui_end( released );
     os_events_clear();
 

@@ -7,8 +7,8 @@
 
 enum WireStyle { WIRE_ROUNDED, WIRE_CURVED, WIRE_SQUARE, WIRE_STYLES };
 enum GridStyle { GRID_DOTS, GRID_LINES, GRID_NONE, GRID_STYLES };
-static const char *WIRE_NAMES[] = { "Wires: rounded", "Wires: curved", "Wires: square" };
-static const char *GRID_NAMES[] = { "Grid: dots", "Grid: lines", "Grid: off" };
+static const char *WIRE_NAMES[] = { "rounded", "curved", "square" };
+static const char *GRID_NAMES[] = { "dots", "lines", "off" };
 
 static const float MIN_ZOOM = 0.004f;
 static const float NAMES_ONLY = 9.5f;       // pixels per unit below which a block is only its name

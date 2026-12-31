@@ -2,7 +2,7 @@
 // The Simulate panel: what a `.sim` and its `.settings` file say, on the left, and the curves of the
 // last run on the right. Part of app.cpp. The files are the master here too: whatever is typed goes
 // into their text, and what is shown is read back from it.
-#include "plot.cpp"
+#include "tools.cpp"
 
 static const char *file_part( const char *path ) { const char *slash = strrchr( path, '/' ); return slash ? slash + 1 : path; }
 static u64 text_stamp( const WorkFile *f ) { return f ? hash_bytes( &f->text.p, sizeof f->text.p, (u64)f->text.n + 7 ) : 1; }
@@ -766,37 +766,52 @@ static void sim_none( float width )
     ui_pop();
     if ( open.n ) sim_open( str_copy( ui_arena(), open.p, open.n ).p, true );
 }
-// In the toolbar: always the same button, whatever is open.
-static void run_button()
+// In the toolbar, in a frame of their own: always the same buttons, whatever is open.
+static void run_buttons()
 {
     App *a = &g_app;
     const bool on = g_run.busy && g_run.phase >= RUN_BUILDING, can = a->doc && !a->doc->library && !a->doc->unreadable;
-    Box *b = ui_box( on || can || g_sim.file ? BOX_CLICK | BOX_HOT | BOX_CENTER : BOX_CENTER, px( S( 58 ) ), px( S( T().row_height ) ), ui_key( "run", g_ui.top->key ) );
     // One that is over in a moment does not flash up as another button.
     const bool running = g_run.busy && g_run.phase == RUN_RUNNING, paused = running && g_run.paused, stop = running && ( paused || os_time() - g_run.began > 0.2 );
-    b->text = str( stop ? "Stop" : "Run" );
-    b->font = FONT_BOLD;
-    b->radius = S( T().ui_radius );
-    b->fill = color_fade( stop ? T().warn : T().wire_out, on && !running ? 0.12f : 0.26f );
-    if ( !( b->flags & BOX_CLICK ) ) { b->fill = 0; b->color = color_fade( T().text_muted, 0.5f ); }
-    const Signal s = ui_signal( b );
-    if ( s.hover ) tip_line( TONE_PLAIN, str( stop ? "End the run here" : "Ctrl+R: run the simulation. After that, a value that changes runs it again" ) );
-    if ( s.clicked && stop ) g_run.stop = true;
-    else if ( s.clicked && !on ) sim_run();
     const RunData *d = g_sim.data;
-    if ( ui_button( paused ? "Continue" : "Pause", paused ? "Go on from here" : "Hold the run where it is", false, stop ) ) run_until( paused ? INFINITY : -1 );
-    if ( ui_button( "Real time", "On: a second of the model takes a second, and the curves grow as it goes. Off: as fast as it can. Also while it runs", g_run.paced ) )
+    Box *frame = ui_box( 0, sum_size(), px( tool_height() + S( 6 ) ) );
+    frame->fill = T().field_bg;
+    frame->border = T().panel_line;
+    frame->radius = S( T().ui_radius + 3 );
+    frame->pad = S( 3 );
+    ui_push( frame );
+    Tool run = { "run", stop ? ICON_STOP : ICON_RUN, stop ? "End the run here" : "Ctrl+R: run the simulation. After that, a value that changes runs it again", WORDS_STAY };
+    run.word = stop ? "Stop" : "Run";
+    run.least = max_of( tool_word( "Stop" ), tool_word( "Run" ) );
+    run.off = !on && !can && !g_sim.file;
+    run.fill = run.off ? 0 : color_fade( stop ? T().warn : T().wire_out, on && !running ? 0.15f : 0.32f );
+    if ( tool_button( run ) )
+    {
+        if ( stop ) g_run.stop = true;
+        else if ( !on ) sim_run();
+    }
+    Tool hold = { "Pause", paused ? ICON_RUN : ICON_PAUSE, paused ? "Go on from here" : "Hold the run where it is", WORDS_LAST, false, !stop };
+    if ( paused ) hold.word = "Continue";
+    if ( tool_button( hold ) ) run_until( paused ? INFINITY : -1 );
+    if ( tool_button( { "Step", ICON_STEP, "On by one row of the curves, and wait there. With nothing running, it begins a run that waits at the start", WORDS_LAST, false, !( paused || ( !on && ( can || g_sim.file ) ) ) } ) )
+    {
+        if ( paused && d ) run_until( d->rows * d->dt );
+        else sim_run( 0 );
+    }
+    if ( tool_button( { "Real time", ICON_CLOCK, "On: a second of the model takes a second, and the curves grow as it goes. Off: as fast as it can. Also while it runs", WORDS_LAST, g_run.paced } ) )
     {
         g_run.paced = !g_run.paced;
         ++g_run.asked;
         state_save();
     }
-    if ( ui_button( "Step", "On by one row of the curves, and wait there. With nothing running, it begins a run that waits at the start", false, paused || ( !on && ( can || g_sim.file ) ) ) )
-    {
-        if ( paused && d ) run_until( d->rows * d->dt );
-        else sim_run( 0 );
-    }
-    ui_space( S( 6 ) );
+    ui_pop();
+}
+// How the run is doing, after everything that must not move when it says something else.
+static void run_says()
+{
+    const bool on = g_run.busy && g_run.phase >= RUN_BUILDING, running = g_run.busy && g_run.phase == RUN_RUNNING;
+    const bool paused = running && g_run.paused, stop = running && ( paused || os_time() - g_run.began > 0.2 );
+    const RunData *d = g_sim.data;
     if ( paused && d ) small_label( str_fmt( ui_arena(), "paused at %.6g s", max_of( d->rows - 1, 0 ) * d->dt ), T().accent );
     else if ( on )
     {

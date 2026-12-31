@@ -53,6 +53,9 @@ Under WSL it draws in software unless told to use the graphics card:
 | Ctrl+N, Ctrl+Shift+N | a new composite, a new leaf |
 | Ctrl+O, Ctrl+F | open, filter the node list |
 
+The toolbar's words go when the window has no room for them, and its icons stay. The three dots have what is
+set once and left: wires, grid, theme and the list of keys.
+
 The open `.se` file and the theme reload when they are saved. Every color, size and speed is
 in `themes/*.theme`. The button in a panel's title moves it to the next side of the window.
 
@@ -67,6 +70,7 @@ which is compiled only when something in `src/` has changed. Each file includes 
 | `study.cpp` | reads and changes `.sim` and `.settings` files, puts the model together, and tells a new value from a new program |
 | `run.cpp` | the worker that builds and runs a model, and the hidden process that hosts it |
 | `sim_panel.cpp`, `plot.cpp` | the Simulate panel, and its curves |
+| `tools.cpp` | the toolbar's icons, buttons and menus |
 | `files.cpp` | the working copies: unsaved changes, undo, saving, a file changed on disk |
 | `layout.cpp` | places blocks and routes wires by itself, in grid units |
 | `place.cpp` | the same drawing when the author has placed the blocks: routes the wires around them |
@@ -91,7 +95,7 @@ is Sean Barrett's (MIT or public domain).
 ## Moving blocks
 
 The first drag, or the first change to a block or a wire, writes a `layout` section (SPECIFICATION.md §6.9.4)
-with a line for every block, so from then on only what is dragged moves. *Reset layout* takes the section out again. The
+with a line for every block, so from then on only what is dragged moves. *Reset layout*, under the three dots, takes the section out again. The
 composite's own ports and settings (each kind one tight list under a heading), and the boxes of
 the groups, follow the blocks. Wires are routed again as a block moves, around blocks and around
 any group they have no end in and the titles of the groups they do enter; in a drawing where that
@@ -132,7 +136,7 @@ either can undo the other.
 
 ## Starting a new project
 
-*New project* asks for a name, a location, the libraries to use besides the standard one, and whether to start from a small
+*Project*, under *New*, asks for a name, a location, the libraries to use besides the standard one, and whether to start from a small
 example that runs or from nothing. For `Cart` it makes a folder
 
     Cart/
@@ -182,7 +186,7 @@ not allow, or a folder from which the blocks in it can't be found.
 
 ## Writing a leaf
 
-A leaf is a node with code of its own instead of blocks. *New leaf*, or Ctrl+Shift+N, opens an empty
+A leaf is a node with code of its own instead of blocks. *Leaf* under *New*, or Ctrl+Shift+N, opens an empty
 one, which is saved the way a composite is. One of the project's leaves opens the same way: settings
 and inputs on the left edge, outputs on the right, and inside a box with its states and its methods.
 A leaf of the library is shown as the block it is.

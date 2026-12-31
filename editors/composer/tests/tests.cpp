@@ -1288,6 +1288,7 @@ static void test_project();
 static void test_slots();
 static void test_values();
 static void test_puts();
+static void test_toolbar();
 static void picture( const char *name );
 // What every test with the mouse needs.
 static void open_window()
@@ -1870,6 +1871,67 @@ static void test_slots()
     CHECK( str_eq( a->file->text, original ), "all the way back:\n%s", a->file->text.p );
 }
 // Values typed on the block.
+// The toolbar: its words go when there is no room for them, and its menus.
+static void test_toolbar()
+{
+    App *a = &g_app;
+    char path[1200];
+    snprintf( path, sizeof path, "%s/examples/washout/Ditch.se", g_repo );
+    doc_open( path, false );
+    wait_doc();
+    auto tool = [&]( const char *id ) { return ui_key( id, ui_key( "toolbar" ) ); };
+    auto row = [&]( const char *id ) { return ui_key( id, ui_key( "menu" ) ); };
+    auto wide = [&]( u64 key ) { for ( int i = 0; i < g_ui.hits.count; ++i ) if ( g_ui.hits[i].key == key ) return rect_w( g_ui.hits[i].rect ); return 0.f; };
+    frames( 3 );
+    CHECK( g_tools.level == 0 && wide( tool( "Open" ) ) > S( 50 ), "room for all of the words: %d", g_tools.level );
+    const float all = tools_width( g_ui.root->first );
+    picture( "toolbar" );
+    // The same sum for a narrower window.
+    int last = 0;
+    for ( float room : { all + S( 200 ), all - S( 20 ), all * 0.6f } )
+    {
+        g_tools.level = 0;
+        app_frame();
+        float words[WORDS_COUNT] = {};
+        for ( const char *w : { "New", "Open", "Save", "Export", "Fit" } ) words[WORDS_FIRST] += S( 6 ) + tool_word( w );
+        for ( const char *w : { "Pause", "Step", "Real time", "Nodes", "Details", "Simulate", "Log" } ) words[WORDS_LAST] += S( 6 ) + tool_word( w );
+        memcpy( g_tools.words, words, sizeof words );
+        tools_fit( g_ui.root->first, room );
+        CHECK( g_tools.level >= last, "fewer words in less room" );
+        last = g_tools.level;
+    }
+    CHECK( last == WORDS_STAY, "all but Run's: %d", last );
+    app_frame();
+    app_frame();
+    CHECK( g_tools.level == 0, "and back when there is room: %d", g_tools.level );
+    // The menus.
+    const int style = g_canvas.wire_style;
+    click( box_at( tool( "More" ) ) );
+    CHECK( g_tools.menu == MENU_MORE, "open" );
+    app_frame();
+    picture( "toolbar-more" );
+    click( box_at( row( "Wires" ) ) );
+    CHECK( g_canvas.wire_style == ( style + 1 ) % WIRE_STYLES && g_tools.menu == MENU_MORE, "changes, and stays open to change again" );
+    for ( int i = 1; i < WIRE_STYLES; ++i ) click( box_at( row( "Wires" ) ) );
+    CHECK( g_canvas.wire_style == style, "all the way round" );
+    press_key( KEY_ESC );
+    CHECK( !g_tools.menu, "Esc closes it" );
+    const int sel = item( a->doc, "wash" );
+    click( box_at( tool( "New" ) ) );
+    app_frame();
+    picture( "toolbar-new" );
+    click( item_at( "wash" ) );
+    CHECK( !g_tools.menu && g_canvas.sel_item != sel, "a click beside it closes it, and selects nothing" );
+    click( item_at( "wash" ) );
+    CHECK( g_canvas.sel_item == sel, "the next one does" );
+    press_key( KEY_ESC );
+    // A panel's button.
+    const bool open = a->panels[PANEL_LOG].open;
+    click( box_at( tool( "Log" ) ) );
+    CHECK( a->panels[PANEL_LOG].open != open, "a panel" );
+    click( box_at( tool( "Log" ) ) );
+    CHECK( a->panels[PANEL_LOG].open == open, "and back" );
+}
 // Values on inputs, by hand: typed with the input in the hand, typed over, and taken off.
 static void test_puts()
 {
@@ -3925,7 +3987,8 @@ static void test_editing()
     CHECK( str_eq( a->file->text, mine ) && a->doc->placed, "and undo comes back to mine" );
 
     // The layout goes, and the text is the original's again.
-    click( box_at( ui_key( "Reset layout", ui_key( "toolbar" ) ) ) );
+    click( box_at( ui_key( "More", ui_key( "toolbar" ) ) ) );
+    click( box_at( ui_key( "Reset layout", ui_key( "menu" ) ) ) );
     wait_doc();
     CHECK( str_eq( a->file->text, original ) && !a->doc->has_layout, "reset" );
     press_with( MOD_CTRL, 'Z' );
@@ -4201,7 +4264,7 @@ static void test_project()
     write_text( path, "package mark;\nnode Trim {\n    inputs { u: double(m); }\n    outputs { y: double(m); }\n    output() { out.y = in.u; }\n}\n" );
     auto type = [&]( const char *text ) { press_with( MOD_CTRL, 'A' ); for ( const char *c = text; *c; ++c ) { add_event( EV_TEXT )->text = (u32)*c; app_frame(); } settle(); };
     auto press = [&]( const char *row, const char *label ) { settle(); click( box_at( ui_key( label, ui_key( row ) ) ) ); };
-    auto begin = [&] { settle(); click( box_at( ui_key( "New project", ui_key( "toolbar" ) ) ) ); CHECK( p->open && g_ui.focus == ui_key( "project name" ), "open, and the name to be typed" ); };
+    auto begin = [&] { settle(); click( box_at( ui_key( "New", ui_key( "toolbar" ) ) ) ); click( box_at( ui_key( "Project", ui_key( "menu" ) ) ) ); CHECK( p->open && g_ui.focus == ui_key( "project name" ), "open, and the name to be typed" ); };
     auto has = [&]( const char *file, const char *what )
     {
         Str t = {};
@@ -4391,7 +4454,7 @@ static void test_simulate()
     press_with( MOD_CTRL, 'Z' );
     wait_pause();
     CHECK( g_sim.data->rows == 251 && value_of( "wash.aout.z", 2.5 ) == whole, "and back" );
-    click( box_at( ui_key( "Continue", ui_key( "toolbar" ) ) ) );
+    click( box_at( ui_key( "Pause", ui_key( "toolbar" ) ) ) );      // which says Continue now
     wait_run();
     CHECK( g_sim.data->done && g_sim.data->rows == 2001 && g_sim.data->took < 2, "on to the end, %d rows, %g s", g_sim.data->rows, g_sim.data->took );
     // A long one is held on its way, by the button, and then ended there. What it has stays.
@@ -4996,7 +5059,7 @@ int main( int argc, char **argv )
     if ( runs( "wiring" ) )  RUN( test_wiring );
     if ( runs( "blocks" ) )  { RUN( test_blocks ); RUN( test_new ); RUN( test_roots ); RUN( test_freeze ); RUN( test_leaf ); RUN( test_leaf_in_place ); }
     if ( runs( "groups" ) )  { RUN( test_groups ); RUN( test_drops ); }
-    if ( runs( "edge" ) )    { RUN( test_edge ); RUN( test_slots ); RUN( test_values ); RUN( test_puts ); }
+    if ( runs( "edge" ) )    { RUN( test_edge ); RUN( test_slots ); RUN( test_values ); RUN( test_puts ); RUN( test_toolbar ); }
     if ( runs( "simulate" ) ) { RUN( test_sim_check ); RUN( test_simulate ); RUN( test_sim_settings ); RUN( test_simulate_new ); RUN( test_project ); sim_quit(); }
     if ( runs( "export" ) )  { RUN( test_export ); sim_quit(); }
 #ifndef _WIN32
